@@ -35,11 +35,13 @@ async def User():
     return filled_position, Open_Order, Porto
 
 @router.get("/coin/{ticker}", response_class=HTMLResponse)
+
 async def Coin(ticker: str):
     snapshot = candles_snapshot(ticker, "1h", "2026-02-21") 
      
-    html_content = get_snapshot_convert_to_html(snapshot)
-    return HTMLResponse(content=html_content)
+    # html_content = get_snapshot_convert_to_html(snapshot)
+    # return HTMLResponse(content=html_content)
+    return snapshot
     
  
    
