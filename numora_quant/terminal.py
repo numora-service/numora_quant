@@ -2,13 +2,13 @@ import reflex as rx
 from .base_state import State
 from .terminal_state import TerminalState
 
-@rx.page(route="/terminal", title="Terminal | Numora Quant")
+@rx.page(route="/exchange/[terminal]/", title="Terminal | Numora Quant")
 def terminal_page() -> rx.Component:
     return rx.box(
         rx.vstack(
             # --- HEADER ---
             rx.hstack(
-                rx.heading(f"Terminal: {State.selected_exchange}", size="6", color="cyan"),
+                rx.heading(f"Terminal: {rx.State.terminal}", size="6", color="cyan"),
                 rx.spacer(),
                 rx.button("Switch Exchange", on_click=rx.redirect("/exchange"), variant="ghost"),
                 width="100%", padding="1em", border_bottom="1px solid #131722"

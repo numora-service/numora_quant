@@ -4,17 +4,19 @@ import plotly.graph_objects as go
 # Panggil API Hyperliquid lama kamu
 from app.data.hype_api.candle import candles_snapshot 
 
-class State(rx.State):
+# current_path = rx.State.router.page.raw_path
+
+class Exchange_State(rx.State):
     """Memori pusat untuk seluruh halaman Numora_Quant"""
     ticker: str = "HYPE"
     raw_data: list = []
     selected_exchange: str = ""
 
-    def select_exchange(self, name: str):
+    def select_exchange(self, current_path:str ,name: str):
         # Simpan nama exchange yang diklik
         self.selected_exchange = name
         # Langsung pindah ke halaman terminal!
-        return rx.redirect("/terminal")
+        return rx.redirect(f"{current_path}/{self.selected_exchange}")
 
     def fetch_data(self):
         try:
@@ -22,7 +24,7 @@ class State(rx.State):
         except Exception as e:
             print(f"Error fetching data: {e}")
 
-    @rx.var
+    @rx.var 
     def candlestick_chart(self) -> go.Figure:
         if not self.raw_data:
             return go.Figure(layout=dict(template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722"))

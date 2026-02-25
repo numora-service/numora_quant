@@ -7,7 +7,24 @@
 # reflex run
 
 import reflex as rx
-from app.data.hype_api._hype_routers import router as hype_router
-from . import index, exchange, terminal
+from fastapi import FastAPI
+# from app.data.hype_api._hype_routers import router as hype_router
+from . import index, exchange, terminal, canvas_chart
 
-app = rx.App(theme=rx.theme(appearance="dark", accent_color="cyan"))
+fast_api = FastAPI()
+
+
+app = rx.App(
+    theme=rx.theme(
+        appearance="dark", 
+        accent_color="teal"
+        ), 
+    
+    api_transformer=fast_api,
+    head_components=[
+        rx.script(src=rx.asset("chart.js")), 
+        rx.script(src=rx.asset("lightweight_chart.js")),
+        ]
+    )
+
+# app.api.include_router(hype_router)

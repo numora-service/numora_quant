@@ -31,14 +31,14 @@ def candles_snapshot( symbol, timeframe="12h", date_str=None, tz="Asia/Singapore
     sn              = sn.drop(labels='t', axis=1)
     sn              = sn.drop(labels='s', axis=1)
     sn              = sn.drop(labels='i', axis=1)
-    sn['RAWtime']   = sn["T"]
-    sn.columns      = ['Time', "O", "C", "H", "L", "Vol", "N", "RAWtime"]
+    # sn['RAWtime']   = sn["T"]
+    sn.columns      = ['Time', "o", "c", "h", "l", "Vol", "N" ] # RAWtime
     
-    cols_to_convert = ["O", "C", "H", "L", "Vol"]
+    cols_to_convert = ["o", "c", "h", "l", "Vol"]
     sn[cols_to_convert] = sn[cols_to_convert].apply(pd.to_numeric, errors='coerce')
     
-    sn["Time"]      = pd.to_datetime(sn["Time"], unit='ms')
-    sn['ISOtime']   = sn["Time"].dt.tz_localize('UTC').dt.tz_convert('Asia/Singapore').dt.ceil('s')
+    # sn["Time"]      = pd.to_datetime(sn["Time"], unit='ms')
+    # sn['ISOtime']   = sn["Time"].dt.tz_localize('UTC').dt.tz_convert('Asia/Singapore').dt.ceil('s')
     
     
     # kl = kl.set_index("Time")
