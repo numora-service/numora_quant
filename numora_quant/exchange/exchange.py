@@ -1,5 +1,5 @@
 import reflex as rx
-from .state import Exchange_State # Wajib nyala agar otaknya terhubung!
+from ._state.exchange_state import Exchange_State # Wajib nyala agar otaknya terhubung!
 
 current_path = rx.State.router.page.raw_path
 

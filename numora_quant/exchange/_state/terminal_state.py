@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from datetime import datetime
 from app.data.hype_api.candle import candles_snapshot 
-from .base_state import State 
+from ...base_state import State 
 
 class TerminalState(State):
     ticker: str = "HYPE"

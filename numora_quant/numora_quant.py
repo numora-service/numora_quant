@@ -8,8 +8,11 @@
 
 import reflex as rx
 from fastapi import FastAPI
+
+from numora_quant.exchange import  exchange, terminal, user, analytic
+
 # from app.data.hype_api._hype_routers import router as hype_router
-from . import index, exchange, terminal, canvas_chart
+from . import index, canvas_chart
 
 fast_api = FastAPI()
 
