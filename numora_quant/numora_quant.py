@@ -20,7 +20,9 @@ fast_api = FastAPI()
 app = rx.App(
     theme=rx.theme(
         appearance="dark", 
-        accent_color="teal"
+        accent_color="indigo",
+        panel_background="solid",
+        radius="large"
         ), 
     
     api_transformer=fast_api,

@@ -8,20 +8,29 @@ from numora_quant._components.template.terminal_template import terminal_templat
 @terminal_template
 def index() -> rx.Component:
     return rx.fragment(
-        rx.heading("Ringkasan Pasar", size="7"),
-        rx.text("Pantau metrik utama dan sinyal algoritma Anda di sini."),
         
-        # Contoh grid untuk metrik
-        rx.grid(
-            rx.card(rx.text("BTC/USDT", weight="bold"), rx.text("$64,200")),
-            rx.card(rx.text("ETH/USDT", weight="bold"), rx.text("$3,450")),
-            columns="2",
-            spacing="4",
-            width="100%",
-            margin_top="1em"
+        rx.card(
+            "Balance",
+            size="2",
+            # background = 
         ),
+        # rx.theme_panel()
+        # rx.heading("Ringkasan Pasar", size="7"),
+        # rx.text("Pantau metrik utama dan sinyal algoritma Anda di sini."),
+        
+        # # Contoh grid untuk metrik
+        # rx.grid(
+        #     rx.card(rx.text("BTC/USDT", weight="bold"), rx.text("$64,200")),
+        #     rx.card(rx.text("ETH/USDT", weight="bold"), rx.text("$3,450")),
+        #     columns="2",
+        #     spacing="4",
+        #     width="100%",
+        #     margin_top="1em"
+        # ),
         
     )
+    
+    
 # current_path = rx.State.router.page.raw_path
 # current_only_path = rx.State.router.page.path
 
