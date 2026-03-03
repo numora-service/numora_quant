@@ -9,7 +9,7 @@ class State(rx.State):
 @rx.page(route="/exchange/[terminal]/user", title="Numora Quant User")
 @terminal_template
 def index() -> rx.Component:
-    return rx.center(
+    return rx.grid(
         rx.vstack(
             rx.heading("Numora Quant User", size="9", color="white", letter_spacing="2px"),
             # rx.text("Professional Algorithmic Trading Terminal", color="gray", size="5"),
@@ -17,6 +17,7 @@ def index() -> rx.Component:
             # spacing="5",
             # align="center",
         ),
-        background_color="#0b0e14",
-        min_height="100vh",
+        columns="1",
+        background_color="red",
+        # min_height="100vh",
     )

@@ -1,33 +1,153 @@
 import reflex as rx
 from ._state.terminal_state import TerminalState
 from numora_quant._components.template.terminal_template import terminal_template
+# from numora_quant.exchange._state.user_state import get_data_chosed_terminal
+from app.data.hype_api.user import user_packed_information 
 
+# tentative
+class User_State(rx.State):
+    Portofolio_Summaries:dict = {}
+    Selected_Porto_Segment:str ="day"
+    
+     
+    @rx.event
+    def get_data_chosed_terminal(self):
+        if(len(self.Portofolio_Summaries) == 0):
+            self.Portofolio_Summaries   = user_packed_information()
+            print(self.Portofolio_Summaries)
+   
+        
+    @rx.var
+    def Selected_Porto_ChartData(self)->list:
+        if(len(self.Portofolio_Summaries) == 0):
+            return[]
+        try:
+            return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory_raw']
+        except(KeyError, TypeError):
+            return []
+    
+    @rx.var
+    def Selected_Porto_EndValue(self)->str:
+        if(len(self.Portofolio_Summaries) == 0):
+            return "0"
+        try:
+            return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory']
+        except(KeyError, TypeError):
+            return "0"
+        
+        
 
-
-@rx.page(route="/exchange/[terminal]/", title="Terminal | Numora Quant")
+@rx.page(
+    route="/exchange/[terminal]/", 
+    title="Terminal | Numora Quant", 
+    on_load=User_State.get_data_chosed_terminal
+    )
 @terminal_template
 def index() -> rx.Component:
-    return rx.fragment(
-        
-        rx.card(
-            "Balance",
-            size="2",
-            # background = 
+    return rx.fragment( 
+        rx.grid(
+            rx.card(
+                    rx.grid(
+                        rx.heading(
+                            "Balance",
+                            as_ = "h2",
+                            size="5"
+                        ),
+                        rx.text(
+                            User_State.Selected_Porto_EndValue,
+                            size="8",
+                            align="right",
+                        ),
+                        
+                        grid_template_columns   = "1fr 1fr", 
+                        spacing="1",
+                        padding="19px",
+                        position="relative"
+                    ),
+
+               
+               
+                rx.box(
+                    rx.recharts.area_chart(
+                        rx.recharts.area(
+                            data_key="value",
+                            type_="natural",
+                            hide=True,
+                            animation_duration=800,
+                            stroke_width=3,
+                            base_line=0
+                        ),
+                        rx.recharts.x_axis(
+                            data_key="time", 
+                            hide=True
+                        ),
+                        rx.recharts.y_axis(
+                            hide=True
+                        ),
+                        rx.recharts.graphing_tooltip(),
+                        
+                        data=User_State.Selected_Porto_ChartData,
+                        width="100%",
+                        height=250,
+                        # fill="#00FFFF",         # Warna isian area bawahnya
+                        # fill_opacity=0.2,       # Transparansi 20% agar tidak norak (Elegan!)
+                        
+                        
+                        
+                        margin={"top": 0, "right": 0, "bottom": 0, "left": 0},
+                    ),
+                    # background = "white"
+                     
+                ),
+                
+                 rx.box(
+                    rx.segmented_control.root(
+                        rx.segmented_control.item("1D", value="day"),
+                        rx.segmented_control.item("1W", value="week"),
+                        rx.segmented_control.item("1M", value="month"),
+                        rx.segmented_control.item("All", value="all"),
+                        on_change=User_State.setvar("Selected_Porto_Segment"),
+                        default_value="day",
+                        value=User_State.Selected_Porto_Segment
+                    ),
+
+                    position="absolute", # ganti ke Grid
+                    bottom = "0",
+                    left="0",
+                    padding="15px",
+                ),
+                
+                
+                size="2",
+                padding="0",
+            ),
+            
+            
+            
+            rx.card(
+                rx.heading(
+                    "Future PNL",
+                    as_ = "h2",
+                    size="5"
+                ),
+                size="2",
+            ),
+                        
+            rx.card(
+                rx.heading(
+                    "Volume",
+                    as_ = "h2",
+                    size="5"
+                ),
+                size="2",
+            ),
+            columns="3",
+            spacing="6",
+            # background="blue"
         ),
-        # rx.theme_panel()
-        # rx.heading("Ringkasan Pasar", size="7"),
-        # rx.text("Pantau metrik utama dan sinyal algoritma Anda di sini."),
-        
-        # # Contoh grid untuk metrik
-        # rx.grid(
-        #     rx.card(rx.text("BTC/USDT", weight="bold"), rx.text("$64,200")),
-        #     rx.card(rx.text("ETH/USDT", weight="bold"), rx.text("$3,450")),
-        #     columns="2",
-        #     spacing="4",
-        #     width="100%",
-        #     margin_top="1em"
-        # ),
-        
+
+   
+        key="User_Dash"
     )
     
     

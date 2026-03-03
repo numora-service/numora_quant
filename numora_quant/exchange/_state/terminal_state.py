@@ -9,6 +9,8 @@ class TerminalState(State):
     ticker: str = "HYPE"
     raw_data: list = []
     selected_date: str = datetime.today().strftime('%Y-%m-%d') 
+     
+    # user: = ""
     
     # --- INGATAN BARU UNTUK CHART 5 MENIT ---
     raw_data_5m: list = []
