@@ -1,41 +1,50 @@
 import reflex as rx
-from ._state.terminal_state import TerminalState
+# from ._state.terminal_state import TerminalState
+# Template
 from numora_quant._components.template.terminal_template import terminal_template
+
+# Global State
+from ._state.user_state import User_State
+
+# Component
+from numora_quant._components.card.portofolio_card_cmp import Portofolio_Card
 # from numora_quant.exchange._state.user_state import get_data_chosed_terminal
-from app.data.hype_api.user import user_packed_information 
+# from app.data.hype_api.user import user_packed_information 
 
 # tentative
-class User_State(rx.State):
-    Portofolio_Summaries:dict = {}
-    Selected_Porto_Segment:str ="day"
+# class User_State(rx.State):
+#     Portofolio_Summaries:dict = {}
+#     Selected_Porto_Segment:str ="day"
     
      
-    @rx.event
-    def get_data_chosed_terminal(self):
-        if(len(self.Portofolio_Summaries) == 0):
-            self.Portofolio_Summaries   = user_packed_information()
-            print(self.Portofolio_Summaries)
+#     @rx.event
+#     def get_data_chosed_terminal(self):
+#         if(len(self.Portofolio_Summaries) == 0):
+#             self.Portofolio_Summaries   = user_packed_information()
+#             print(self.Portofolio_Summaries)
    
         
-    @rx.var
-    def Selected_Porto_ChartData(self)->list:
-        if(len(self.Portofolio_Summaries) == 0):
-            return[]
-        try:
-            return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory_raw']
-        except(KeyError, TypeError):
-            return []
+#     @rx.var
+#     def Selected_Porto_ChartData(self)->list:
+#         if(len(self.Portofolio_Summaries) == 0):
+#             return[]
+#         try:
+#             return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory_raw']
+#         except(KeyError, TypeError):
+#             return []
     
-    @rx.var
-    def Selected_Porto_EndValue(self)->str:
-        if(len(self.Portofolio_Summaries) == 0):
-            return "0"
-        try:
-            return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory']
-        except(KeyError, TypeError):
-            return "0"
+#     @rx.var
+#     def Selected_Porto_EndValue(self)->str:
+#         if(len(self.Portofolio_Summaries) == 0):
+#             return "0"
+#         try:
+#             return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory']
+#         except(KeyError, TypeError):
+#             return "0"
         
-        
+Portofolio_Card_CMP = Portofolio_Card.create
+
+# print(User_State.Selected_Porto_EndValue )
 
 @rx.page(
     route="/exchange/[terminal]/", 
@@ -70,9 +79,9 @@ def index() -> rx.Component:
                 rx.box(
                     rx.recharts.area_chart(
                         rx.recharts.area(
-                            data_key="value",
-                            type_="natural",
-                            hide=True,
+                            data_key    = "value",
+                            type_       = "natural",
+                            hide        = True,
                             animation_duration=800,
                             stroke_width=3,
                             base_line=0
@@ -123,15 +132,19 @@ def index() -> rx.Component:
             ),
             
             
-            
-            rx.card(
-                rx.heading(
-                    "Future PNL",
-                    as_ = "h2",
-                    size="5"
-                ),
-                size="2",
-            ),
+            Portofolio_Card_CMP(
+                title_data          = "PNL", 
+                porto_data          = User_State.Portofolio_Summaries,
+                ChartVal_data_Key   = "pnlHistory_raw"
+            ), 
+            # rx.card(
+            #     rx.heading(
+            #         "Future PNL",
+            #         as_ = "h2",
+            #         size="5"
+            #     ),
+            #     size="2",
+            # ),
                         
             rx.card(
                 rx.heading(

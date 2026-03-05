@@ -136,8 +136,8 @@ def user_packed_information():
             Portofolio_Summaries_Dict[Key[i]]["accountValueHistory_raw"].append(Ditc)
             
         for c in x[1]["pnlHistory"]:
-            Ditc = {"time": datetime.fromtimestamp(z[0] / 1000).strftime('%d %b %H:%M'), "value": z[1]}
-            Portofolio_Summaries_Dict[Key[i]]["pnlHistory_raw"].append(Ditc)
+            pnl = {"time": datetime.fromtimestamp(c[0] / 1000).strftime('%d %b %H:%M'), "value": c[1]}
+            Portofolio_Summaries_Dict[Key[i]]["pnlHistory_raw"].append(pnl)
 
     
             
@@ -148,7 +148,8 @@ def user_packed_information():
     User_state = info.user_state(address)
     User_open_order = info.frontend_open_orders(address)
     
-    return Portofolio_Summaries_Dict
+    # coba ubah ke JSON
+    return json.dumps(Portofolio_Summaries_Dict)
     
     
 # PRICE
