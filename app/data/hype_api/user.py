@@ -2,6 +2,7 @@ from hyperliquid.utils import constants
 from ._hype_utils import setup
 import json
 from datetime import datetime
+from pydantic import BaseModel
 
 address, info, exchange = setup(base_url=constants.MAINNET_API_URL, skip_ws=True)
 
@@ -106,7 +107,7 @@ def historical_orders():
 # def All_User_Information():
 
 def user_packed_information():
-    Portofolio_Summaries_Dict = {}
+    Portofolio_Summaries_Dict: dict[str, dict[str,str]] = {}
     data = info.portfolio(address)
     
     Key = {
@@ -138,6 +139,9 @@ def user_packed_information():
         for c in x[1]["pnlHistory"]:
             pnl = {"time": datetime.fromtimestamp(c[0] / 1000).strftime('%d %b %H:%M'), "value": c[1]}
             Portofolio_Summaries_Dict[Key[i]]["pnlHistory_raw"].append(pnl)
+            
+        # Portofolio_Summaries_Dict[Key[i]]["accountValueHistory_raw"] = json.dumps(Portofolio_Summaries_Dict[Key[i]]["accountValueHistory_raw"])
+        # Portofolio_Summaries_Dict[Key[i]]["pnlHistory_raw"]         = json.dumps(Portofolio_Summaries_Dict[Key[i]]["pnlHistory_raw"])
 
     
             
@@ -149,7 +153,8 @@ def user_packed_information():
     User_open_order = info.frontend_open_orders(address)
     
     # coba ubah ke JSON
-    return json.dumps(Portofolio_Summaries_Dict)
+    # return json.dumps(Portofolio_Summaries_Dict)
+    return Portofolio_Summaries_Dict
     
     
 # PRICE

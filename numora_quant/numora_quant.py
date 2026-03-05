@@ -14,14 +14,14 @@ from numora_quant.exchange import  exchange, terminal, user, analytic
 # from app.data.hype_api._hype_routers import router as hype_router
 from . import index, canvas_chart
 
-from app.data.hype_api.user import user_packed_information 
+from app.data.hype_api.user import user_state 
 
 fast_api = FastAPI()
 
 # Fast API External
 @fast_api.get("/exchange/HYPE/user")
 async def get_user():
-    Data = user_packed_information()
+    Data = user_state()
     
     return Data
 
