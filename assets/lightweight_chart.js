@@ -74,6 +74,8 @@
          */
         LineStyle[LineStyle["SparseDotted"] = 4] = "SparseDotted";
     })(LineStyle || (LineStyle = {}));
+
+
     function setLineStyle(ctx, style) {
         const dashPatterns = {
             [0 /* LineStyle.Solid */]: [],
@@ -85,6 +87,8 @@
         const dashPattern = dashPatterns[style];
         ctx.setLineDash(dashPattern);
     }
+
+    
     function drawHorizontalLine(ctx, y, left, right) {
         ctx.beginPath();
         const correction = (ctx.lineWidth % 2) ? 0.5 : 0;

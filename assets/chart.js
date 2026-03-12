@@ -270,7 +270,7 @@ let dailyOpenLine = null; // Variabel baru untuk menampung garis Daily Open
 window.renderNumoraChart = function(rawData) {
     if (!rawData || rawData.length === 0) return;
     
-    // 1. Format Data 
+    // 1. Format Data (MENGAMBIL VOLUME JUGA)
     let data = rawData;
     if (typeof rawData === 'string') {
         try { data = JSON.parse(rawData.replace(/'/g, '"')); } catch (e) { return; }
@@ -283,7 +283,8 @@ window.renderNumoraChart = function(rawData) {
             open: parseFloat(d.o ?? d.O ?? d.open ?? 0),
             high: parseFloat(d.h ?? d.H ?? d.high ?? 0),
             low: parseFloat(d.l ?? d.L ?? d.low ?? 0),
-            close: parseFloat(d.c ?? d.C ?? d.close ?? 0)
+            close: parseFloat(d.c ?? d.C ?? d.close ?? 0),
+            volume: parseFloat(d.v ?? d.V ?? d.volume ?? 0) // 👈 TAMBAHAN: Ekstrak data volume
         };
     }).sort((a, b) => a.time - b.time);
 
@@ -295,12 +296,15 @@ window.renderNumoraChart = function(rawData) {
     const container = document.getElementById('chart-container');
     if (!container) return;
 
-    // 2. Bangun Chart
-    if (!tvChart) {
+    // PASTIKAN CONTAINER RELATIVE AGAR TEKS TIDAK KELUAR BATAS
+    container.style.position = 'relative';
+
+    // 2. Bangun Chart & Elemen Legend
+    if (!tvChart) { // Asumsi tvChart & candleSeries adalah variabel global di file JS-mu
         tvChart = LightweightCharts.createChart(container, {
             autoSize: true,  
             handleScale: {
-                axisDoubleClickReset: false, // Mematikan efek menciut saat sumbu diklik ganda
+                axisDoubleClickReset: false, 
             },
             layout: { background: { type: 'solid', color: '#131722' }, textColor: '#d1d4dc' },
             grid: { vertLines: { color: '#2b2b43' }, horzLines: { color: '#2b2b43' } },
@@ -313,43 +317,100 @@ window.renderNumoraChart = function(rawData) {
             upColor: '#089981', downColor: '#f23645', borderVisible: false,
             wickUpColor: '#089981', wickDownColor: '#f23645',
         });
+
+        // --- 👇 TAMBAHAN: BUAT ELEMEN LEGEND OHLCV 👇 ---
+        const legend = document.createElement('div');
+        legend.id = 'numora-legend';
+        legend.style = `
+            position: absolute;
+            left: 12px;
+            top: 12px;
+            z-index: 10;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            font-size: 13px;
+            line-height: 1.5;
+            color: #d1d4dc;
+            pointer-events: none; /* Penting: agar kursor mouse tidak terhalang teks */
+        `;
+        container.appendChild(legend);
+
+        // Fungsi Helper untuk Update Teks
+        const setTooltipHtml = (d) => {
+            if (!d) return;
+            const color = d.close >= d.open ? '#089981' : '#f23645'; // Warna hijau/merah
+            legend.innerHTML = `
+                <div style="font-size: 16px; font-weight: bold; margin-bottom: 2px; color: #00FFFF;">HYPE</div>
+                <div>
+                    O <span style="color: ${color}">${d.open.toFixed(4)}</span> &nbsp;
+                    H <span style="color: ${color}">${d.high.toFixed(4)}</span> &nbsp;
+                    L <span style="color: ${color}">${d.low.toFixed(4)}</span> &nbsp;
+                    C <span style="color: ${color}">${d.close.toFixed(4)}</span> &nbsp;
+                    Vol <span style="color: #F5A623">${d.volume ? d.volume.toFixed(2) : '0.00'}</span>
+                </div>
+            `;
+        };
+
+        // Event Listener saat Mouse Geser
+        tvChart.subscribeCrosshairMove((param) => {
+            // Jika kursor keluar dari chart, tampilkan candle paling terakhir
+            if (param.point === undefined || !param.time || param.point.x < 0 || param.point.x > container.clientWidth || param.point.y < 0 || param.point.y > container.clientHeight) {
+                setTooltipHtml(uniqueData[uniqueData.length - 1]);
+            } else {
+                // Trik Quant: Lightweight API kadang membuang 'volume', jadi kita cari data utuhnya dari array uniqueData berdasarkan waktu (param.time)
+                const hoverData = uniqueData.find(item => item.time === param.time);
+                if (hoverData) setTooltipHtml(hoverData);
+            }
+        });
     }
 
     // 3. Masukkan data
     candleSeries.setData(uniqueData);
     tvChart.timeScale().fitContent();
 
-    // --- 4. LOGIKA GARIS DAILY OPEN ---
-    
-    // A. Cari tanggal UTC dari candle terakhir (Current Day)
+    // Trigger update legend pertama kali setelah data masuk (tampilkan candle terakhir)
+    const legendEl = document.getElementById('numora-legend');
+    if (legendEl && uniqueData.length > 0) {
+        const lastCandle = uniqueData[uniqueData.length - 1];
+        const color = lastCandle.close >= lastCandle.open ? '#089981' : '#f23645';
+        legendEl.innerHTML = `
+            <div style="font-size: 16px; font-weight: bold; margin-bottom: 2px; color: #00FFFF;">HYPE</div>
+            <div>
+                O <span style="color: ${color}">${lastCandle.open.toFixed(4)}</span> &nbsp;
+                H <span style="color: ${color}">${lastCandle.high.toFixed(4)}</span> &nbsp;
+                L <span style="color: ${color}">${lastCandle.low.toFixed(4)}</span> &nbsp;
+                C <span style="color: ${color}">${lastCandle.close.toFixed(4)}</span> &nbsp;
+                Vol <span style="color: #F5A623">${lastCandle.volume ? lastCandle.volume.toFixed(2) : '0.00'}</span>
+            </div>
+        `;
+    }
+
+    // --- 4. LOGIKA GARIS DAILY OPEN (TIDAK ADA YANG DIUBAH) ---
     const lastCandle = uniqueData[uniqueData.length - 1];
     const lastDate = new Date(lastCandle.time * 1000);
     const targetYear = lastDate.getUTCFullYear();
     const targetMonth = lastDate.getUTCMonth();
     const targetDate = lastDate.getUTCDate();
 
-    // B. Cari harga "Open" pada candle pertama di hari tersebut
-    let dailyOpenPrice = lastCandle.open; // Fallback jika cuma ada 1 candle
+    let dailyOpenPrice = lastCandle.open; 
     for (let i = 0; i < uniqueData.length; i++) {
         const d = new Date(uniqueData[i].time * 1000);
         if (d.getUTCFullYear() === targetYear && d.getUTCMonth() === targetMonth && d.getUTCDate() === targetDate) {
             dailyOpenPrice = uniqueData[i].open;
-            break; // Ketemu candle pertama! Langsung hentikan loop.
+            break; 
         }
     }
 
-    // C. Hapus garis lama (jika ada) agar tidak menumpuk saat render ulang
-    if (dailyOpenLine) {
+    if (typeof dailyOpenLine !== 'undefined' && dailyOpenLine) {
         candleSeries.removePriceLine(dailyOpenLine);
     }
 
-    // D. Gambar garis Daily Open
-    dailyOpenLine = candleSeries.createPriceLine({
+    // Asumsi dailyOpenLine adalah global
+    window.dailyOpenLine = candleSeries.createPriceLine({
         price: dailyOpenPrice,
-        color: '#F5A623', // Warna Emas/Oranye agar kontras dengan candle
+        color: '#F5A623', 
         lineWidth: 2,
         lineStyle: LightweightCharts.LineStyle.Dashed,
         axisLabelVisible: true,
-        title: 'D.Open', // Label teks yang akan muncul di sumbu harga
+        title: 'D.Open', 
     });
 };

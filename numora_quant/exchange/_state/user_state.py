@@ -40,13 +40,9 @@ class User_State(rx.State):
     def get_data_chosed_terminal(self): 
         if(len(self.Portofolio_Summaries) == 0): 
             self.Portofolio_Summaries   = user_packed_information()
+        
             # print(self.Portofolio_Summaries) 
             
-    # def Serialized_Portofolio_Summaries(self, data: dict)->str:
-    #     try:
-    #         return json.dumps(data)
-    #     except(KeyError, TypeError):
-    #         return "[]"
    
         
     @rx.var

@@ -1,7 +1,7 @@
 import reflex as rx
 import json
 
-from app.data.hype_api.candle import candles_snapshot 
+from app.data.hype_api.candle import candles_snapshot_1D 
 
 class CanvasState(rx.State):
     raw_data: list[dict] = [
@@ -12,26 +12,15 @@ class CanvasState(rx.State):
         {"o": 105, "h": 150, "l": 100, "c": 140},
     ] 
      
-    raw_data = candles_snapshot("HYPE", "1h", "2026-02-23")
+    raw_data = candles_snapshot_1D("HYPE", "1h", "2026-02-23")
 
     def draw_on_canvas(self):
         data_list = self.raw_data
         return rx.call_script(f"renderNumoraChart({data_list})")
 
-
-# class CanvasState(rx.State):
-#     raw_data: list[dict] = [] # Data dari algoritma tradingmu
-
-#     def draw_on_canvas(self):
-#         df = self.raw_data.copy()
-#         if "Time" in df.columns:
-#             df["Time"] = df["Time"].astype(str)
-            
-#         data_list = df.to_dict(orient="records")
-#         return rx.call_script(f"renderNumoraChart({data_list})")
     
 
-@rx.page(route="/canvas", title="Numora Terminal")
+@rx.page(route="/canvas", title="Numora Terminal", on_load=CanvasState.draw_on_canvas)
 def canvas_page() -> rx.Component:
     return rx.center(
         rx.vstack(

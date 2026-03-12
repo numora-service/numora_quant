@@ -2,7 +2,7 @@ import reflex as rx
 import pandas as pd
 import plotly.graph_objects as go
 # Panggil API Hyperliquid lama kamu
-from app.data.hype_api.candle import candles_snapshot 
+# from app.data.hype_api.candle import candles_snapshot 
 
 # current_path = rx.State.router.page.raw_path
 
@@ -18,11 +18,11 @@ class Exchange_State(rx.State):
         # Langsung pindah ke halaman terminal!
         return rx.redirect(f"{current_path}/{self.selected_exchange}")
 
-    def fetch_data(self):
-        try:
-            self.raw_data = candles_snapshot(self.ticker, "1h", "2026-02-21") 
-        except Exception as e:
-            print(f"Error fetching data: {e}")
+    # def fetch_data(self):
+    #     try:
+    #         self.raw_data = candles_snapshot(self.ticker, "1h", "2026-02-21") 
+    #     except Exception as e:
+    #         print(f"Error fetching data: {e}")
 
     @rx.var 
     def candlestick_chart(self) -> go.Figure:

@@ -15,7 +15,7 @@ def exchange_page() -> rx.Component:
                         # rx.text(current_path),
                         rx.text(f"Hyperliquid" , size="6", weight="bold"),
                         rx.badge("Active", color_scheme="green"),
-                        rx.button("Connect", on_click=Exchange_State.select_exchange(current_path,"HYPE"), width="100%"),
+                        rx.button("Connect", on_click=Exchange_State.select_exchange(current_path,"HYPE/"), width="100%"),
                         align="center",
                         
                     ),

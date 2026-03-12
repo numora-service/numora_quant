@@ -5,41 +5,47 @@ from pydantic import BaseModel
     
 class Portofolio_Card(rx.ComponentState):
     title_data              : str = "Balance"
-    porto_data              : dict[str, dict[str, list[dict[str, str]]]] = {}
+    porto_data              : dict[str, dict[str, list[dict[str, str]]]] = None
     ChartVal_data_Key       : str = "accountValueHistory_raw"
     Selected_Porto_Segment  : str = "day"
     
     Chart_data              : list[dict[str, str]] = []
-    Last_Value              : str = "0"
+    Last_Value              : float = 0
+    Porto_Color             : str = "accent"
+     
+    @rx.event
+    def init(self, segment: str, chart_key: str, porto_data):
+        self.porto_data = porto_data
+        # print("Mounting Portofolio Card 2", porto_data)
+        
+        if self.porto_data and len(self.porto_data) != 0:
+            self.Selected_Porto_Segment = segment
+            self.ChartVal_data_Key = chart_key
+            self.Chart_data = self.porto_data[self.Selected_Porto_Segment][self.ChartVal_data_Key]
+            self.Last_Value = round(float(self.Chart_data[-1]["value"]),1)
+            if(self.Last_Value < 0):
+                self.Porto_Color = "red"
+            else:
+                self.Porto_Color = "accent"
     
     @rx.event
-    def TestClick(self, value, ChartVal_data_Key, porto_data):
+    def TestClick(self, value: str, ChartVal_data_Key: str, porto_data: dict):
         self.porto_data = porto_data
         
         if(len(self.porto_data) != 0):
             self.Selected_Porto_Segment = value
             self.ChartVal_data_Key = ChartVal_data_Key
             self.Chart_data = self.porto_data[self.Selected_Porto_Segment][self.ChartVal_data_Key]
-            self.Last_Value = self.porto_data[self.Selected_Porto_Segment][self.ChartVal_data_Key][-1]['value']
-  
-    @rx.event
-    def Mounting(self, Segment, ChartVal_data_Key, porto_data):
-        self.porto_data                 = porto_data
-        
-        if(len(self.porto_data) != 0):
-            self.Selected_Porto_Segment     = Segment
-            self.ChartVal_data_Key          = ChartVal_data_Key
-            self.Chart_data = self.porto_data[self.Selected_Porto_Segment][self.ChartVal_data_Key]
-            self.Last_Value = self.porto_data[self.Selected_Porto_Segment][self.ChartVal_data_Key][-1]['value']
-    
-            
+            self.Last_Value = round(float(self.Chart_data[-1]["value"]),1)
+            if(self.Last_Value < 0):
+                self.Porto_Color = "red"
+            else:
+                self.Porto_Color = "accent"
+
     @rx.event
     def setvar(self, var_name: str):
         def setter(value): 
-            setattr(self, var_name, value)
-        #     self.Selected_Porto_Segment = value
-            
-        # self.TestClick(ChartVal_data_Key, porto_data)
+            setattr(self, var_name, value) 
         return setter
 
     @classmethod
@@ -51,7 +57,8 @@ class Portofolio_Card(rx.ComponentState):
 
 
         CMP = rx.fragment(
-            rx.card(
+           
+                rx.card(
                     rx.grid(
                         rx.heading(
                             title_data,
@@ -81,6 +88,8 @@ class Portofolio_Card(rx.ComponentState):
                             data_key            = "value",
                             type_               = "natural",
                             hide                = True,
+                            stroke              = rx.color( cls.Porto_Color, 11),
+                            fill                = rx.color( cls.Porto_Color, 5),
                         ),
                         rx.recharts.x_axis(
                             data_key            = "time", 
@@ -89,11 +98,12 @@ class Portofolio_Card(rx.ComponentState):
                         rx.recharts.y_axis(
                             hide                = True
                         ),
-
+                        
                         data    = cls.Chart_data,
                         width   = "100%",
                         height  = 250,
                         margin  = {"top": 0, "right": 0, "bottom": 0, "left": 0},
+               
                     ),
                      
                 ),
@@ -116,12 +126,13 @@ class Portofolio_Card(rx.ComponentState):
                     padding     = "15px", 
                 ),
                 
-                
                 size    = "2",
                 padding = "0",
                 
-            ),
-            on_mount=cls.Mounting("day", ChartVal_data_Key, porto_data)
+                ),
+        
+            on_mount=[cls.init("day", ChartVal_data_Key, porto_data)],
+            grid_area=title_data,
         )
         return CMP
            

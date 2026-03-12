@@ -8,130 +8,43 @@ from ._state.user_state import User_State
 
 # Component
 from numora_quant._components.card.portofolio_card_cmp import Portofolio_Card
-# from numora_quant.exchange._state.user_state import get_data_chosed_terminal
-# from app.data.hype_api.user import user_packed_information 
-
-# tentative
-# class User_State(rx.State):
-#     Portofolio_Summaries:dict = {}
-#     Selected_Porto_Segment:str ="day"
-    
-     
-#     @rx.event
-#     def get_data_chosed_terminal(self):
-#         if(len(self.Portofolio_Summaries) == 0):
-#             self.Portofolio_Summaries   = user_packed_information()
-#             print(self.Portofolio_Summaries)
-   
-        
-#     @rx.var
-#     def Selected_Porto_ChartData(self)->list:
-#         if(len(self.Portofolio_Summaries) == 0):
-#             return[]
-#         try:
-#             return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory_raw']
-#         except(KeyError, TypeError):
-#             return []
-    
-#     @rx.var
-#     def Selected_Porto_EndValue(self)->str:
-#         if(len(self.Portofolio_Summaries) == 0):
-#             return "0"
-#         try:
-#             return self.Portofolio_Summaries[self.Selected_Porto_Segment]['accountValueHistory']
-#         except(KeyError, TypeError):
-#             return "0"
+# from numora_quant._components.chart.numora_chart_cmp import Numora_Chart
         
 Portofolio_Card_CMP = Portofolio_Card.create
 
-# print(User_State.Selected_Porto_EndValue )
+
+
+# class CanvasState(rx.State):
+#     raw_data: list[dict] = [
+#         {"o": 100, "h": 130, "l": 90,  "c": 120},
+#         {"o": 120, "h": 140, "l": 110, "c": 115},
+#         {"o": 115, "h": 125, "l": 80,  "c": 85},
+#         {"o": 85,  "h": 110, "l": 80,  "c": 105},
+#         {"o": 105, "h": 150, "l": 100, "c": 140},
+#     ] 
+     
+#     raw_data = candles_snapshot("HYPE", "1h", "2026-02-23")
+
+#     def draw_on_canvas(self):
+#         data_list = self.raw_data
+#         return rx.call_script(f"renderNumoraChart({data_list})")
+    
+
 
 @rx.page(
     route="/exchange/[terminal]/", 
     title="Terminal | Numora Quant", 
-    on_load=User_State.get_data_chosed_terminal
+    on_load=[
+        User_State.get_data_chosed_terminal, 
+        # CanvasState.draw_on_canvas
+        ]
     )
 @terminal_template
 def index() -> rx.Component:
     return rx.fragment( 
         rx.grid(
             
-            # rx.card(
-            #         rx.grid(
-            #             rx.heading(
-            #                 "Balance",
-            #                 as_ = "h2",
-            #                 size="5"
-            #             ),
-            #             rx.text(
-            #                 User_State.Selected_Porto_EndValue,
-            #                 size="8",
-            #                 align="right",
-            #             ),
-                        
-            #             grid_template_columns   = "1fr 1fr", 
-            #             spacing="1",
-            #             padding="19px",
-            #             position="relative"
-            #         ),
-
-               
-               
-            #     rx.box(
-            #         rx.recharts.area_chart(
-            #             rx.recharts.area(
-            #                 data_key    = "value",
-            #                 type_       = "natural",
-            #                 hide        = True,
-            #                 animation_duration=800,
-            #                 stroke_width=3,
-            #                 base_line=0
-            #             ),
-            #             rx.recharts.x_axis(
-            #                 data_key="time", 
-            #                 hide=True
-            #             ),
-            #             rx.recharts.y_axis(
-            #                 hide=True
-            #             ),
-            #             rx.recharts.graphing_tooltip(),
-                        
-            #             data=User_State.Selected_Porto_ChartData,
-            #             width="100%",
-            #             height=250,
-            #             # fill="#00FFFF",         # Warna isian area bawahnya
-            #             # fill_opacity=0.2,       # Transparansi 20% agar tidak norak (Elegan!)
-                        
-                        
-                        
-            #             margin={"top": 0, "right": 0, "bottom": 0, "left": 0},
-            #         ),
-            #         # background = "white"
-                     
-            #     ),
-                
-            #      rx.box(
-            #         rx.segmented_control.root(
-            #             rx.segmented_control.item("1D", value="day"),
-            #             rx.segmented_control.item("1W", value="week"),
-            #             rx.segmented_control.item("1M", value="month"),
-            #             rx.segmented_control.item("All", value="all"),
-            #             on_change=User_State.setvar("Selected_Porto_Segment"),
-            #             default_value="day",
-            #             value=User_State.Selected_Porto_Segment
-            #         ),
-
-            #         position="absolute", # ganti ke Grid
-            #         bottom = "0",
-            #         left="0",
-            #         padding="15px",
-            #     ),
-                
-                
-            #     size="2",
-            #     padding="0",
-            # ),
-             Portofolio_Card_CMP(
+            Portofolio_Card_CMP(
                 title_data          = "Balance", 
                 porto_data          = User_State.Portofolio_Summaries,
                 ChartVal_data_Key   = "accountValueHistory_raw"
@@ -143,27 +56,53 @@ def index() -> rx.Component:
                 porto_data          = User_State.Portofolio_Summaries,
                 ChartVal_data_Key   = "pnlHistory_raw"
             ),
-            # rx.card(
-            #     rx.heading(
-            #         "Future PNL",
-            #         as_ = "h2",
-            #         size="5"
-            #     ),
-            #     size="2",
-            # ),
                         
-            rx.card(
-                rx.heading(
-                    "Volume",
-                    as_ = "h2",
-                    size="5"
-                ),
-                size="2",
+            Portofolio_Card_CMP(
+                title_data          = "Volume", 
+                porto_data          = User_State.Portofolio_Summaries,
+                ChartVal_data_Key   = "pnlHistory_raw"
             ),
+            
+
+            rx.card(
+                rx.vstack(
+  
+                    # rx.el.div(
+                    #     id="chart-container", 
+                    #     style={
+                    #         "width": "100%",          
+                    #         "height": "70vh",         
+                    #         "position": "relative",   # <-- SANGAT PENTING!
+                    #         "border": "1px solid #2a2e39",
+                    #         "border_radius": "8px",
+                    #         "overflow": "hidden"      
+                    #     }
+                    # ),
+                    # Numora_Chart(),
+                    
+                    # rx.button("Render Data", on_click=CanvasState.draw_on_canvas, color_scheme="cyan"),
+                    
+                    width="100%",                   
+                    padding="2em",
+                    spacing="4",
+                 
+                ),
+            
+                grid_area="chart",
+                padding = "0",
+            ),
+            
             columns="3",
             spacing="6",
-            # background="blue"
+            grid_template_columns   = "1fr 1fr 1fr", 
+            grid_template_rows      = "auto 1fr",
+            grid_template_areas     = """ 
+            "Balance PNL Volume" 
+            "chart chart chart" 
+            """,
         ),
+        
+        
 
    
         key="User_Dash"
@@ -280,7 +219,7 @@ def index() -> rx.Component:
     #                 # 2. GRAFIK 5 MENIT DI BAWAHNYA
     #                 rx.plotly(
     #                     data=TerminalState.candlestick_chart_5m, 
-    #                     width="1000px", 
+    #                     width="1000px",  
     #                     height="350px"
     #                 ),
                     
