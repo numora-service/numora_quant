@@ -30,7 +30,7 @@ def terminal_template( page: Callable[[], rx.Component] ) -> rx.components:
                 
                 rx.vstack(
                      rx.image(
-                        src= "/" + terminal_template_state.terminal_slug+'.png',
+                        src= '/HYPE.png',
                         width="auto", 
                         height="75px",
                         border_radius="100%",

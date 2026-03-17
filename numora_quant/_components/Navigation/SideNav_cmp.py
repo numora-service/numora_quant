@@ -37,7 +37,7 @@ class SideNav_Menu(rx.ComponentState):
             ),
             
             on_click=terminal_template_state.set_Header(tooltip_page),
-            href=f"/exchange/{terminal_template_state.terminal_params}/{target_page}{tab_page}",
+            href=f"/terminal/{target_page}{tab_page}",
             
         ),
         return RedirButton

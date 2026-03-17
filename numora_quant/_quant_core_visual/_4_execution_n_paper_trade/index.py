@@ -6,7 +6,7 @@ class State(rx.State):
     """The app state."""
 
 
-@rx.page(route="/exchange/[terminal]/execution", title="Numora | Paper Trading & Execution")
+@rx.page(route="/terminal/execution", title="Numora | Paper Trading & Execution")
 @terminal_template
 def index() -> rx.Component:
     return rx.grid(

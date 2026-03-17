@@ -2,45 +2,92 @@ import reflex as rx
 from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
 
-from ._components.Upload_cmp import Tab_Data
-from ._states import Analytic_State
+from ._components.Upload_cmp import upload_cmp
+from ._research_states import Research_State
 
-
-def Tab_Research():
+def Tab_Data()->rx.Component:
     return rx.fragment(
-         rx.button(
-            rx.icon("refresh-cw", size=16),
-            "Refresh Data", 
-            on_click=Analytic_State.Get_Session_Data_Snapshot("2026-03-07"),
-            variant="surface",
-            color_scheme="cyan",
-            cursor="pointer",
+        upload_cmp(),
+        
+    )
+
+def Tab_Research()->rx.Component:
+    return rx.vstack( # Menggunakan vstack agar tombol dan chart tersusun rapi atas-bawah
+        
+        # --- BARIS TOMBOL KENDALI ---
+        rx.hstack(
+            rx.button(
+                rx.icon("refresh-cw", size=16),
+                "Refresh Data (12 Mar)", 
+                # 👈 Tombol ini sekarang aktif! Memanggil data lokal Parquet
+                on_click=Research_State.Get_Session_Data_Snapshot("2026-01-30"),
+                variant="surface",
+                color_scheme="cyan",
+                cursor="pointer",
+            ),
+            rx.button(
+                rx.icon("zap", size=16),
+                "Test Klik Chart", 
+                on_click=Research_State.PlotlyPrint,
+                variant="surface",
+            ),
+            width="100%",
+            spacing="3",
+            padding_bottom="1em"
         ),
-        rx.button(
-            rx.icon("zap", size=16),
-            "Test Klik Chart", 
-            on_click=Analytic_State.PlotlyPrint,
-            variant="surface",
+        
+        rx.hstack(
+             rx.input(
+                type="text",
+                placeholder="Masukkan simbol (contoh: HYPEUSDT)",
+                default_value=Research_State.Selected_Coin,
+                on_blur=Research_State.set_Selected_Coin,
+                margin_bottom="1em"
+            ),          
+        
+            rx.input(
+                type="date",
+                on_blur=Research_State.set_Selected_date,
+                margin_bottom="1em"
+            ),          
             
+            rx.button(
+                rx.icon("zap", size=16),
+                "Proses",
+                on_click=Research_State.Get_Session_Data_Snapshot(Research_State.Selected_date),
+                variant="surface",
+            ),
         ),
-       rx.box(
+        
+        rx.hstack(
+            rx.text(
+                Research_State.Selected_Coin
+            ),          
+            rx.text(
+                Research_State.Selected_date
+            ),    
+        
+          
+        ),
+       
+        
+        # --- AREA CHART PLOTLY ---
+        rx.box(
             rx.cond(
-                Analytic_State.is_loading_history,
+                Research_State.is_loading_history,
+                
+                # Jika True: Tampilkan Animasi Loading
                 rx.center(rx.spinner(color="cyan", size="3"), height="400px"),
+                
+                # Jika False: Tampilkan Chart Plotly
                 rx.plotly(
-                    data=Analytic_State.plotly_candle_chart, # Memanggil data ringan dari @rx.var
-                    layout={
-                        "template": "plotly_dark",
-                        "paper_bgcolor": "#131722",
-                        "plot_bgcolor": "#131722",
-                        "xaxis": {"rangeslider": {"visible": False}},
-                        "yaxis": {"side": "right"}, # Ala TradingView
-                        "margin": {"l": 20, "r": 50, "t": 20, "b": 20},
-                        "clickmode": "event+select"
-                    },
-                    height="400px",
+                    # 👈 Cukup panggil state-nya! 
+                    # Layout (warna, margin, clickmode) otomatis terbawa dari go.Figure di backend
+                    data=Research_State.plotly_candle_chart, 
+                    height="400px", 
                     width="100%",
-                    on_click=Analytic_State.handle_candle_click # Menangkap event klik
+                    on_click=Research_State.handle_candle_click # Menangkap titik X/Y yang diklik
+                    
                 )
             ),
             
@@ -48,20 +95,9 @@ def Tab_Research():
             border="1px solid #2b2b43",
             border_radius="8px",
             overflow="hidden"
-            
         ),
-
-        # --- HASIL KLIK (UNIX TIME STRING) ---
-        rx.box(
-            rx.text("Unix Time dari Candle yang diklik:", color="gray"),
-            rx.heading(Analytic_State.clicked_unix_time_str, color="#00FFFF"),
-            
-            width="100%",
-            padding="1em",
-            border="1px solid #00FFFF",
-            border_radius="8px",
-            margin_top="2em"
-        ),
+        
+        width="100%"
     )
     
     
@@ -70,9 +106,9 @@ def Tab_Research():
 
 
 @rx.page(
-    route="/exchange/[terminal]/data_n_research", 
+    route="/terminal/data_n_research", 
     title="Numora | Data & Research",
-    on_load=Analytic_State.Get_Session_Data_Snapshot("2026-03-07")
+    # on_load=Research_State.Get_Session_Data_Snapshot("2026-03-12")
 )
 @terminal_template
 def index() -> rx.Component:

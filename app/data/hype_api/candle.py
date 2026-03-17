@@ -7,7 +7,7 @@ import pandas as pd
 address, info, exchange = setup(base_url=constants.MAINNET_API_URL, skip_ws=True)
 
 # Direktori Utama Offline Data
-DATA_DIR = "app/_quant_core_calculation/_1_data_n_research/_offline_data"
+DATA_DIR = "numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data"
 
 def all_mids():
     data = info.all_mids("")

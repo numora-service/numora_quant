@@ -7,7 +7,10 @@
 # reflex run
 
 import reflex as rx
-from fastapi import FastAPI
+from fastapi import FastAPI, BackgroundTasks
+from pydantic import BaseModel
+
+from numora_quant._quant_core_calculation._1_data_n_research._api.parquete_manager import process_from_api_path, download_and_process_binance_vision, download_and_process_binance_vision_daily
 
 from numora_quant.exchange import exchange
 
@@ -49,10 +52,68 @@ async def get_mids():
     Data = all_mids()
     return Data
 
+DATA_DIR = "numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data"
+
+# Skema penangkap JSON dari Reflex
+class UploadReceiverRequest(BaseModel):
+    file_path: str
+    symbol: str = "HYPEUSDT"
+    exchange: str = "Binance"
+    
 @fast_api.post("/fast_api/upload_reciever")
-async def upload_reciever():
-    Data = all_mids()
-    return Data
+async def upload_reciever(request: UploadReceiverRequest, background_tasks: BackgroundTasks):
+    
+    # Lempar path file DAN lokasi direktori tujuan ke background worker
+    background_tasks.add_task(
+        process_from_api_path, 
+        request.file_path, 
+        request.symbol, 
+        request.exchange,
+        DATA_DIR # Lempar dari root ke worker
+        
+    )
+    
+    return {"status": "success", "message": "Proses berjalan di background"}
+
+
+
+# 1. Schema khusus penangkap instruksi Download
+class DownloadVisionRequest(BaseModel):
+    symbol: str
+    interval: str = "1m"
+    start_date: str
+    end_date: str
+    download_type: str  # Isinya "monthly" atau "daily"
+
+
+@fast_api.post("/fast_api/download_vision")
+async def download_vision(request: DownloadVisionRequest, background_tasks: BackgroundTasks):
+    """
+    Menerima instruksi dari Reflex dan menjalankan download di Background Tasks FastAPI.
+    """
+    if request.download_type == "monthly":
+        background_tasks.add_task(
+            download_and_process_binance_vision,
+            request.symbol, 
+            request.interval, 
+            request.start_date, 
+            request.end_date, 
+            DATA_DIR
+        )
+    else:
+        background_tasks.add_task(
+            download_and_process_binance_vision_daily,
+            request.symbol, 
+            request.interval, 
+            request.start_date, 
+            request.end_date, 
+            DATA_DIR
+        )
+        
+    return {
+        "status": "success", 
+        "message": f"Instruksi diterima! Sedang mengunduh data {request.download_type} untuk {request.symbol} di latar belakang."
+    }
 
 # @fast_api.get("/exchange/HYPE/Get_m_candle")
 # async def TestCandle():
@@ -60,8 +121,8 @@ async def upload_reciever():
 #     return Data
 
 # PENTING
-# jumat, kita pakai Fast API Internal untuk mengambil data dari upload / api exchange yang sudah di-cache di disk (Parquet) lalu kita kirim ke UI untuk ditampilkan.
-
+# 1  jumat, kita pakai Fast API Internal untuk mengambil data dari upload / api exchange yang sudah di-cache di disk (Parquet) lalu kita kirim ke UI untuk ditampilkan.
+# 2  kita tidak memilih terminal pada exchange, eksekusi exchange dilakukan pada page execution yang dapat dipilih user seperti Binance, Hyperliquid, atau lainnya. Jadi Fast API Internal ini sifatnya hanya sebagai "jembatan" untuk mengirim data dari backend ke frontend, bukan untuk mengeksekusi perintah trading.
 
 
 app = rx.App(

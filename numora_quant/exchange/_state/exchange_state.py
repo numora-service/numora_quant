@@ -12,11 +12,11 @@ class Exchange_State(rx.State):
     raw_data: list = []
     selected_exchange: str = ""
 
-    def select_exchange(self, current_path:str ,name: str):
-        # Simpan nama exchange yang diklik
-        self.selected_exchange = name
-        # Langsung pindah ke halaman terminal!
-        return rx.redirect(f"{current_path}/{self.selected_exchange}")
+    # def select_exchange(self, current_path:str ,name: str):
+    #     # Simpan nama exchange yang diklik
+    #     self.selected_exchange = name
+    #     # Langsung pindah ke halaman terminal!
+    #     return rx.redirect(f"{current_path}/{self.selected_exchange}")
 
     # def fetch_data(self):
     #     try:

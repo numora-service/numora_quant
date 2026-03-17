@@ -3,7 +3,7 @@ from ._state.exchange_state import Exchange_State # Wajib nyala agar otaknya ter
 
 current_path = rx.State.router.page.raw_path
 
-@rx.page(route="/exchange", title="Select Exchange")
+@rx.page(route="/login", title="Select Exchange")
 def exchange_page() -> rx.Component:
     return rx.center(
         rx.vstack(
@@ -15,7 +15,7 @@ def exchange_page() -> rx.Component:
                         # rx.text(current_path),
                         rx.text(f"Hyperliquid" , size="6", weight="bold"),
                         rx.badge("Active", color_scheme="green"),
-                        rx.button("Connect", on_click=Exchange_State.select_exchange(current_path,"HYPE/"), width="100%"),
+                        rx.button("Connect", on_click=rx.redirect("/terminal"), width="100%"),
                         align="center",
                         
                     ),

@@ -24,7 +24,7 @@ def Terminal_Tab():
                             opacity=rx.cond(terminal_template_state.tab_params == tab, "1", "0.5"),
                             
                         ),
-                        href=f"/exchange/{terminal_template_state.terminal_slug}/{terminal_template_state.segment_params}?tab={tab}",
+                        href=f"/terminal/{terminal_template_state.segment_params}?tab={tab}",
                     
                     )
                 ),

@@ -1,70 +1,101 @@
 import reflex as rx
-import os
 import pandas as pd
 import httpx
 import io
+from typing import Any
+from numora_quant._quant_core_visual._1_data_n_research._components.Binance_Downloader_cmp import binance_downloader
+
+binance_vision = binance_downloader.create
 
 class PreviewUploadState(rx.State):
-    is_loading: bool = False
-    status_message: str = ""
+    status_message: str         = "Upload Data"
+    symbol:str                  = "BTCUSDT"
     
-    # State untuk Preview
-    preview_ready: bool = False
-    total_rows: int = 0
-    columns: list[str] = []
-    preview_data: list[list[str]] = []
+    # Preview
+    data_frame: pd.DataFrame 
+    is_loading: bool                = False
+    preview_ready: bool             = False
+    preview_data: list[list[str]]   = []
+    total_rows: int                 = 0
+    columns: list[str]              = [] 
+    filename_parquet:str            = ""
+    progress:int                    = 0
+    
+    # Validate
     temp_file_path: str = ""
-
-    async def handle_preview(self, files: list[rx.UploadFile]):
-        """Tahap 1: Konversi CSV ke Parquet, Simpan Temp, dan Ambil 5 Baris Preview"""
+    parquete_ready:bool = False
+    
+    
+    rx.event
+    async def Preview(self, files: list[rx.UploadFile]):
+        self.is_loading = True
+        self.progress   = 50
+        
         if not files:
             return
-            
-        self.is_loading = True
-        self.status_message = "Membaca dan mengonversi data ke Parquet..."
-        self.preview_ready = False
-        yield 
-
-        file = files[0]
-        # 1. Baca data mentah (bytes) dari upload
-        upload_data = await file.read()
         
         try:
-         
-            df                  = pd.read_csv(io.BytesIO(upload_data))
-            filename_parquet    = file.filename.rsplit(".", 1)[0] + ".parquet"
+            file = files[0]
+            upload_data         = await file.read()
+            self.data_frame     = pd.read_csv(io.BytesIO(upload_data))
+            self.total_rows     = len(self.data_frame)
+            self.filename_parquet    = file.filename.rsplit(".", 1)[0] + ".parquet"
+            self.symbol         = file.filename.rsplit(".", 1)[0].split("-")[0]
+            
+            df_prev             = self.data_frame.head(5)
+            self.columns        = df_prev.columns.tolist()
+            self.preview_data   = df_prev.astype(str).values.tolist()
+            self.preview_ready  = True
+            self.status_message = f"Coin: { self.symbol }, file siap dijadikan {self.filename_parquet}"
+            
+            self.is_loading = False
+            
+        except Exception as e:
+            self.status_message = f"Gagal memproses file: {str(e)}"
+            self.is_loading = False
+    
+    
+    rx.event
+    async def Cancel_Upload(self):
+
+        self.preview_ready  = False
+        self.is_loading     = False
+        self.parquete_ready = False
+        self.status_message = "Upload Data"
+        self.progress       = 0
+            
+            
+            
+    rx.event
+    async def validate_n_create_parquete(self):
+        
+        try:
             upload_dir          = rx.get_upload_dir()
             
             # Pastikan folder ada
             if not upload_dir.exists():
                 upload_dir.mkdir(parents=True)
                 
-            dest_path = upload_dir / filename_parquet
+            dest_path = upload_dir / self.filename_parquet
             self.temp_file_path = str(dest_path)
 
-            # 4. Simpan DataFrame ke format Parquet
-            # index=False agar tidak menambah kolom index tambahan
-            df.to_parquet(self.temp_file_path, index=False)
+            self.data_frame.to_parquet(self.temp_file_path, index=False)
 
-            # 5. Hitung total baris
-            self.total_rows = len(df)
-
-            # 6. Ambil 5 baris pertama untuk Preview UI
-            df_prev = df.head(5)
-            self.columns = df_prev.columns.tolist()
-            self.preview_data = df_prev.astype(str).values.tolist()
+            self.status_message = f"File Berhasil dikonversi ke Parquet pada: {self.temp_file_path} next: Kirim ke Background Task"
             
-            self.preview_ready = True
-            self.status_message = f"Preview siap! File dikonversi ke Parquet ({self.total_rows:,} baris). pada: {self.temp_file_path}"
+            self.is_loading     = False
+            self.parquete_ready = True
+            self.progress       = 100
             
         except Exception as e:
-            self.status_message = f"Gagal memproses file: {str(e)}"
+            self.status_message = f"Gagal dikonversi: {str(e)}"
+            self.is_loading = False
             
         self.is_loading = False
         yield
         
 
-    async def handle_save(self):
+    async def Send_dir_to_upload_receiver(self):
         """Tahap 2: Mengeksekusi penyimpanan jika user sudah setuju"""
         self.is_loading = True
         self.status_message = "Mengirim instruksi penyimpanan ke backend..."
@@ -77,7 +108,11 @@ class PreviewUploadState(rx.State):
             try:
                 response = await client.post(
                     url,
-                    json={"file_path": self.temp_file_path},
+                    json={
+                        "file_path": self.temp_file_path,
+                        "symbol":  self.symbol, # Bisa diubah dinamis jika nanti UI memungkinkan pilihan simbol
+                        "exchange": "Binance" # Bisa diubah dinamis jika nanti UI memungkinkan pilihan
+                        },
                     timeout=10.0
                 )
                 if response.status_code == 200:
@@ -92,95 +127,103 @@ class PreviewUploadState(rx.State):
 
 
 
-def Tab_Data()->rx.Component:
-    return rx.grid(
-
-
-        rx.vstack(
-            rx.heading("Upload & Validasi Data Binance", size="6"),
-            rx.text("Tahap 1: Upload file", color="gray"),
-            rx.text("Tahap 2: Validasi Data", color="gray"),
-            rx.text("Tahap 3: Simpan.", color="gray"),
-            
-            # --- BLOK UPLOAD ---
-            rx.upload(
-                rx.vstack(
-                    rx.icon(tag="upload", size=32),
-                    rx.text("Seret dan lepas file CSV di sini"),
-                    align_items="center",
-                ),
-                id="csv_upload",
-                multiple=False,
-                accept={"text/csv": [".csv"]},
-                padding="2em",
-                border=f"2px dashed {rx.color("accent", 7)}",
+def upload_cmp()->rx.Component:
+    return  rx.fragment(
+               
+                # rx.link(
+                #     rx.heading("Upload Data CSV From"),
+                #     ref="https://data.binance.vision/?prefix=data/futures/um/",
+                #     is_external=True,
+                # ),
+                rx.grid(
+                    rx.vstack(
+                        rx.upload(
+                            rx.vstack(
+                                rx.icon(tag="upload", size=32),
+                                rx.text("Seret dan lepas file CSV dari Binance Vision Data di sini"),
+                                align_items="center",
+                            ),
+                            id="csv_upload",
+                            multiple=False,
+                            accept={"text/csv": [".csv"]},
+                            border=f"2px dashed {rx.color("accent", 7)}",
+                            on_drop=PreviewUploadState.Preview(rx.upload_files(upload_id="csv_upload")),
+                        ),
+                    ),
+                
+                    rx.vstack(
+                        rx.text(PreviewUploadState.status_message),
+                        rx.progress( value=PreviewUploadState.progress, max_height="20px"),
+                        rx.cond(
+                                PreviewUploadState.preview_ready,
+                                rx.vstack(
+                                    rx.scroll_area(
+                                        rx.table.root(
+                                            rx.table.header(
+                                                rx.table.row(
+                                                    rx.foreach(PreviewUploadState.columns, lambda col: rx.table.column_header_cell(col))
+                                                )
+                                            ),
+                                            rx.table.body(
+                                                rx.foreach(PreviewUploadState.preview_data, lambda row: rx.table.row(
+                                                    rx.foreach(row, lambda cell: rx.table.cell(cell))
+                                                ))
+                                            ), 
+                                            size="1",
+                                            variant="surface"
+                                        
+                                        ),
+                                        type="always", scrollbars="both", 
+                                        style={"maxWidth": "100%", "maxHeight": "250px"}
+                                    ),
+                                    
+                                    rx.hstack(
+                                      
+                                        rx.button(
+                                            rx.icon("trash"),
+                                            "Delete",
+                                            on_click=PreviewUploadState.Cancel_Upload,
+                                        
+                                            color_scheme="red", 
+                                            size="3",
+                                            
+                                        ),
+                                        rx.cond(
+                                            PreviewUploadState.parquete_ready,
+                                            
+                                            rx.button(
+                                                rx.icon("send"),
+                                                "Send to Background Task",
+                                                on_click=PreviewUploadState.Send_dir_to_upload_receiver,
+                                                loading=PreviewUploadState.is_loading,
+                                                color_scheme="green", # Warna hijau untuk menandakan aksi final
+                                                size="3",
+                                            ),
+                                            
+                                            rx.button(
+                                                rx.icon("save"),
+                                                "Save and Create Parquete Data",
+                                                on_click=PreviewUploadState.validate_n_create_parquete,
+                                                color_scheme="green", 
+                                                size="3",
+                                            ),
+                                        ),
+                                        
+                                        spacing="4"
+                                    ),
+                                
+                                    # width="100%",
+                                    # align_items="start",
+                                    # background="blue" # Hanya untuk debugging, bisa dihapus nanti
+                                ),
+                        ),
+                        spacing="2"
+                    ),
+                    
+                columns="2",
+                spacing="4",
+                grid_template_columns="auto 1fr",
                 width="100%",
             ),
-            
-            # Tombol Preview
-            rx.button(
-                "Preview Data",
-                on_click=PreviewUploadState.handle_preview(rx.upload_files(upload_id="csv_upload")),
-                loading=PreviewUploadState.is_loading,
-                color_scheme="blue"
-            ),
-
-            # --- BLOK PREVIEW & TOMBOL SIMPAN (Hanya muncul jika preview_ready == True) ---
-
-        ),
-        rx.cond(
-                PreviewUploadState.preview_ready,
-                rx.vstack(
-                   
-                 
-                    rx.cond(
-                            PreviewUploadState.status_message != "",
-                            rx.callout(rx.text(PreviewUploadState.status_message), icon="circle", width="100%")
-                    ),
-                    
-                    # Tabel Preview
-                    rx.scroll_area(
-                        rx.table.root(
-                            rx.table.header(
-                                rx.table.row(
-                                    rx.foreach(PreviewUploadState.columns, lambda col: rx.table.column_header_cell(col))
-                                )
-                            ),
-                            rx.table.body(
-                                rx.foreach(PreviewUploadState.preview_data, lambda row: rx.table.row(
-                                    rx.foreach(row, lambda cell: rx.table.cell(cell))
-                                ))
-                            ),
-                            size="1",
-                            variant="surface"
-                        ),
-                        type="always", scrollbars="both", 
-                        style={"maxWidth": "90%", "maxHeight": "250px"}
-                    ),
-                    
-                    # Tombol Simpan Final
-                    rx.button(
-                        "Data Sudah Benar, Simpan & Pecah Parquet",
-                        on_click=PreviewUploadState.handle_save,
-                        loading=PreviewUploadState.is_loading,
-                        color_scheme="green", # Warna hijau untuk menandakan aksi final
-                        size="3",
-                        # width="100%",
-                        margin_top="1em"
-                    ),
-                    # width="100%",
-                    # align_items="start",
-                    # background="blue" # Hanya untuk debugging, bisa dihapus nanti
-                ),
-                
-            ),
-            
-            # Pesan Status Umum
-            
-        
-        columns="2",
-        grid_template_columns="1fr 1fr",
-        spacing="4",
-        width="100%",
-        # background_color=rx.color("red", 1),
+            binance_vision(),
     )
