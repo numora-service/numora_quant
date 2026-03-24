@@ -33,7 +33,7 @@ class terminal_template_state(rx.State):
     
     @rx.var
     def terminal_slug(self) -> str:
-        return self.router.page.params.get("terminal", "default_image")
+        return self.router._page.params.get("terminal", "default_image")
     
     @rx.event
     def set_Header(self, title:str):
@@ -41,15 +41,15 @@ class terminal_template_state(rx.State):
         
     @rx.var
     def tab_params(self) -> str:
-        return self.router.page.params.get("tab", "")
+        return self.router._page.params.get("tab", "")
     
     @rx.var
     def terminal_params(self) -> str:
-        return self.router.page.params.get("terminal", "No slug found") 
+        return self.router._page.params.get("terminal", "No slug found") 
     
     @rx.var
     def segment_params(self) -> str:
-        current_path    = self.router.page.full_raw_path
+        current_path    = self.router._page.full_raw_path
         segments        = current_path.split("/") 
         segment         = segments[-1].split("?")[0] 
         return segment
@@ -57,13 +57,4 @@ class terminal_template_state(rx.State):
     @rx.var
     def show_segment_tabs(self) -> list[str]:
         return self.Tab_Segment.get(self.segment_params, [])
-    
-    # @rx.var
-    
-    # @rx.var
-    # def segment_tabs_icon(self) -> str:
-    #     return self.Tab_Segment_icon.get(self.tab_params, "circle")
-  
-    
-    
     

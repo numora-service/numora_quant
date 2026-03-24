@@ -10,7 +10,7 @@ import reflex as rx
 from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 
-from numora_quant._quant_core_calculation._1_data_n_research._api.parquete_manager import process_from_api_path, download_and_process_binance_vision, download_and_process_binance_vision_daily
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import process_from_api_path, download_and_process_binance_vision, download_and_process_binance_vision_daily
 
 from numora_quant.exchange import exchange
 
@@ -84,6 +84,8 @@ class DownloadVisionRequest(BaseModel):
     start_date: str
     end_date: str
     download_type: str  # Isinya "monthly" atau "daily"
+    DATA_DIR:str
+    derivative:str
 
 
 @fast_api.post("/fast_api/download_vision")
@@ -98,7 +100,8 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
             request.interval, 
             request.start_date, 
             request.end_date, 
-            DATA_DIR
+            request.DATA_DIR,
+            request.derivative
         )
     else:
         background_tasks.add_task(
@@ -107,7 +110,8 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
             request.interval, 
             request.start_date, 
             request.end_date, 
-            DATA_DIR
+            request.DATA_DIR,
+            request.derivative
         )
         
     return {
@@ -121,14 +125,14 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
 #     return Data
 
 # PENTING
-# 1  jumat, kita pakai Fast API Internal untuk mengambil data dari upload / api exchange yang sudah di-cache di disk (Parquet) lalu kita kirim ke UI untuk ditampilkan.
+
 # 2  kita tidak memilih terminal pada exchange, eksekusi exchange dilakukan pada page execution yang dapat dipilih user seperti Binance, Hyperliquid, atau lainnya. Jadi Fast API Internal ini sifatnya hanya sebagai "jembatan" untuk mengirim data dari backend ke frontend, bukan untuk mengeksekusi perintah trading.
 
 
 app = rx.App(
     theme=rx.theme(
         appearance="dark", 
-        accent_color="indigo",
+        accent_color="jade",
         panel_background="solid",
         radius="full"
         ), 
