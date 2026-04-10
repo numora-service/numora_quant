@@ -9,163 +9,402 @@ from numora_quant._quant_core_visual._1_data_n_research._research_states import 
 
 
 # ==========================================
-# 2. STRUKTUR DATA PEMBANTU
-# ==========================================
-class CalendarDay(rx.Base):
-    label: str      
-    full_date: str  
-    is_empty: bool  
-
-
-# ==========================================
-# 3. STATE KHUSUS TAMPILAN KALENDER (DENGAN DROPDOWN)
+# 2. STATE KHUSUS KALENDER (Tanpa rx.Base)
 # ==========================================
 class CalendarViewState(rx.State):
     view_date: datetime.date = datetime.date.today()
-
-    # Daftar nama bulan untuk Dropdown UI
+    
+    view_today: datetime.date = datetime.date.today()
+    
+    data_day:str    = view_date.day
+    data_month:str  = view_date.month
+    data_year:str   = view_date.year
+    
     months_list: list[str] = [
         "Januari", "Februari", "Maret", "April", "Mei", "Juni", 
         "Juli", "Agustus", "September", "Oktober", "November", "Desember"
     ]
-
-    # Dinamis membuat rentang tahun (Contoh: 10 tahun ke belakang, 5 tahun ke depan)
+    
+   
+    
     @rx.var
-    def years_list(self) -> list[str]:
-        current_year = datetime.date.today().year
-        return [str(y) for y in range(current_year - 10, current_year + 5)]
+    def date_str(self) -> str:
+        return self.view_date.strftime("%Y-%m-%d")
+    
+    @rx.event
+    def set_view_date(self, date_type:str="day", value:str=1):
+        int_val = 1
+        new_date = None
+        
+        # global_state = await self.get_state(Research_State)
+        # target_date = global_state.research_date
+        try:
+            if(date_type == "day"):
+                int_val         = int(value)
+                new_date        = self.view_date.replace(day=int_val) 
+            elif(date_type == "month"):
+                int_val         = int(value)
+                new_date        = self.view_date.replace(month=int_val) 
+               
+            elif(date_type == "year"):
+                int_val         = int(value)
+                new_date        = self.view_date.replace(year=int_val) 
+        
+                # self.view_date  = new_date
+        
+            # return  Research_State.set_date(self.date_str)
+        except:
+            
+            if(date_type == "month"):
+                int_val         = int(value)
+                new_date        = self.view_date.replace(month=int_val, day=1) 
+            
+        self.view_date  = new_date
+            
+        return  Research_State.set_date(self.date_str)
+            
 
-    # Mengambil value untuk ditampilkan di Dropdown saat ini
+    
+
+    # --- VARIABEL UNTUK HEADER & DROPDOWN ---
     @rx.var
     def current_month_name(self) -> str:
-        return self.months_list[self.view_date.month - 1]
+        return self.months_list[self.view_today.month - 1]
 
     @rx.var
     def current_year_str(self) -> str:
-        return str(self.view_date.year)
-
-    # --- LOGIKA PENANGKAP PERUBAHAN DROPDOWN ---
-    @rx.event
-    def set_month_from_dropdown(self, month_name: str):
-        # Cari angka bulan (1-12) berdasarkan namanya dari list
-        month_index = self.months_list.index(month_name) + 1
-        self.view_date = datetime.date(self.view_date.year, month_index, 1)
-
-    @rx.event
-    def set_year_from_dropdown(self, year_str: str):
-        year_number = int(year_str)
-        self.view_date = datetime.date(year_number, self.view_date.month, 1)
-
-    # --- LOGIKA MESIN KALENDER & TOMBOL NEXT/PREV ---
+        return str(self.view_today.year)
+        
     @rx.var
-    def flat_calendar(self) -> list[CalendarDay]:
+    def decade_range_str_old(self) -> str:
+        start_year = self.view_date.year - (self.view_date.year % 10)
+        return f"{start_year - 11} - {start_year}"
+    
+    @rx.var
+    def decade_range_str(self) -> str:
+        # start_year = self.view_date.year - (self.view_date.year % 10)
+        end_year = self.view_today.year
+        return f"{end_year - 7} - {end_year}"
+
+    @rx.var
+    def years_list(self) -> list[str]:
+        current_year = datetime.date.today().year
+        return [str(y) for y in range(current_year - 10, current_year + 1)]
+    
+    
+       
+
+    # --- FUNGSI PEMBENTUK GRID (MENGGUNAKAN DICTIONARY MURNI) ---
+    @rx.var
+    def day_grid(self) -> list[dict[str, str]]:
         year = self.view_date.year
         month = self.view_date.month
         cal = calendar.monthcalendar(year, month)
-        
         result = []
         for week in cal:
             for day in week:
                 if day == 0:
-                    result.append(CalendarDay(label="", full_date="", is_empty=True))
+                    # Gunakan string "true"/"false" agar aman di-parsing ke UI Reflex
+                    result.append({"label": "", "full_date": "", "is_empty": "true"})
                 else:
-                    # Format "YYYY-MM-DD" tetap aman untuk dioper ke Research_State
                     full_date_str = datetime.date(year, month, day).strftime("%Y-%m-%d")
-                    result.append(CalendarDay(label=str(day), full_date=full_date_str, is_empty=False))
+                    result.append({"label": str(day), "full_date": full_date_str, "is_empty": "false"})
         return result
 
-    @rx.event
-    def next_month(self):
+    @rx.var
+    def month_grid(self) -> list[dict[str, str]]:
         year = self.view_date.year
-        month = self.view_date.month
-        if month == 12:
-            self.view_date = datetime.date(year + 1, 1, 1)
-        else:
-            self.view_date = datetime.date(year, month + 1, 1)
+        result = []
+        short_months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Ags", "Sep", "Okt", "Nov", "Des"]
+        for i, month_name in enumerate(short_months):
+            month_number = i + 1
+            full_date_str = datetime.date(year, month_number, 1).strftime("%Y-%m-%d")
+            result.append({"label": month_name, "full_date": full_date_str})
+        return result
+
+
+    @rx.var
+    def year_grid_old(self) -> list[dict[str, str]]:
+        start_year = self.view_date.year - (self.view_date.year % 10)
+        result = []
+        for y in range(start_year, start_year + 12):
+            full_date_str = datetime.date(y, 1, 1).strftime("%Y-%m-%d")
+            result.append({"label": str(y), "full_date": full_date_str})
+        return result
+    
+    @rx.var
+    def year_grid(self) -> list[dict[str, str]]:
+        end_year = self.view_today.year
+        start_year = end_year  - 7
+        result = []
+        for y in range(start_year, end_year + 1):
+            full_date_str = datetime.date(y, 1, 1).strftime("%Y-%m-%d")
+            result.append({"label": str(y), "full_date": full_date_str})
+        return result 
+
+
+    # --- LOGIKA NAVIGASI YANG MENYESUAIKAN MODE ---
+    @rx.event
+    def next_view(self, mode: str):
+        year = self.view_today.year
+        month = self.view_today.month
+        if mode == "day":
+            self.view_date = datetime.date(year + 1, 1, 1) if month == 12 else datetime.date(year, month + 1, 1)
+        elif mode == "month":
+            if(datetime.date.today().year != year):
+                self.view_today = datetime.date(year + 1, month, 1)
+                
+        elif mode == "year":
+            self.view_today = datetime.date(year + 7, month, 1)
 
     @rx.event
-    def prev_month(self):
-        year = self.view_date.year
-        month = self.view_date.month
-        if month == 1:
-            self.view_date = datetime.date(year - 1, 12, 1)
-        else:
-            self.view_date = datetime.date(year, month - 1, 1)
+    def prev_view(self, mode: str):
+        year = self.view_today.year
+        month = self.view_today.month
+        if mode == "day":
+            self.view_date = datetime.date(year - 1, 12, 1) if month == 1 else datetime.date(year, month - 1, 1)
+        elif mode == "month":
+            self.view_today = datetime.date(year - 1, month, 1)
+        elif mode == "year":
+            self.view_today = datetime.date(year - 7, month, 1)
+
+    @rx.event
+    def set_month_from_dropdown(self, month_name: str):
+        month_index = self.months_list.index(month_name) + 1
+        self.view_date = datetime.date(self.view_today.year, month_index, 1)
+
+    @rx.event
+    def set_year_from_dropdown(self, year_str: str):
+        self.view_date = datetime.date(int(year_str), self.view_today.month, 1)
+
+    @rx.var
+    def view_symbol(self) -> str:
+        return f"BTCUSDT - {self.view_date.day} {self.months_list[self.view_date.month - 1]} {self.view_date.year}"
+
+# ==========================================
+# 4A. PRIVATE COMPONENTS: HEADERS
+# ==========================================
+def _header_day() -> rx.Component:
+    return rx.hstack(
+        rx.select(
+            CalendarViewState.months_list, 
+            value=CalendarViewState.current_month_name, 
+            on_change=CalendarViewState.set_month_from_dropdown, 
+            width="115px", 
+            variant="soft", 
+            color_scheme="gray"
+            
+        ),
+        # rx.select(CalendarViewState.years_list, value=CalendarViewState.current_year_str, on_change=CalendarViewState.set_year_from_dropdown, width="90px", variant="soft", color_scheme="gray"),
+        spacing="2"
+    )
+
+def _header_month() -> rx.Component:
+    return rx.select(
+            CalendarViewState.years_list, 
+            value=CalendarViewState.current_year_str, 
+            on_change=[
+                CalendarViewState.set_year_from_dropdown,
+                # Research_State.set_date(item["full_date"])
+                ], 
+            width="120px", 
+            variant="soft", 
+            color_scheme="gray",
+            z_index="100"
+        )
+
+def _header_year() -> rx.Component:
+    return rx.text(CalendarViewState.decade_range_str, weight="bold", size="4")
 
 
 # ==========================================
-# 4. FUNGSI KOMPONEN UI KALENDER
+# 4B. PRIVATE COMPONENTS: BODIES
 # ==========================================
-def research_calendar(**props):
-    return rx.box(
-        
-        # --- HEADER (Tombol Navigasi & Dropdown Pilihan) ---
-        rx.hstack(
-            rx.icon_button(rx.icon("chevron-left"), on_click=CalendarViewState.prev_month, variant="soft", color_scheme="gray"),
-            
-            # Area Dropdown Bulan & Tahun
-            rx.hstack(
-                rx.select(
-                    CalendarViewState.months_list,
-                    value=CalendarViewState.current_month_name,
-                    on_change=CalendarViewState.set_month_from_dropdown,
-                    width="120px", # Lebar disesuaikan agar tulisan "September" muat
-                    variant="soft",
-                    color_scheme="gray"
-                ),
-                rx.select(
-                    CalendarViewState.years_list,
-                    value=CalendarViewState.current_year_str,
-                    on_change=CalendarViewState.set_year_from_dropdown,
-                    width="90px",
-                    variant="soft",
-                    color_scheme="gray"
-                ),
-                spacing="2"
-            ),
-            
-            rx.icon_button(rx.icon("chevron-right"), on_click=CalendarViewState.next_month, variant="soft", color_scheme="gray"),
-            justify="between",
-            align_items="center",
-            margin_bottom="4"
-        ),
-        
-        # --- NAMA HARI ---
+def _body_day() -> rx.Component:
+    return rx.vstack(
+        rx.grid(rx.foreach(["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"], lambda day: rx.center(rx.text(day, size="2", color="gray", weight="bold"))), columns="7", margin_bottom="2", width="100%"),
         rx.grid(
             rx.foreach(
-                ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"],
-                lambda day: rx.center(rx.text(day, size="2", color="gray", weight="bold"))
-            ),
-            columns="7",
-            margin_bottom="2"
-        ),
-        
-        # --- KOTAK TANGGAL ---
-        rx.grid(
-            rx.foreach(
-                CalendarViewState.flat_calendar,
+                CalendarViewState.day_grid,
                 lambda item: rx.center(
                     rx.button(
-                        item.label,
-                        on_click=Research_State.set_date(item.full_date),
-                        variant=rx.cond(item.full_date == Research_State.research_date, "solid", "ghost"),
-                        # color_scheme=rx.cond(item.full_date == Research_State.research_date, "cyan", "gray"),
-                        width="100%",
-                        cursor="pointer",
+                        item["label"],
+                        on_click=lambda: CalendarViewState.set_view_date("day", item['label']),
+                            # Research_State.set_date(item["full_date"]),
+                            
+                        
+                        # variant=rx.cond(item["full_date"] == Research_State.research_date, "solid", "soft"),
+                        variant=rx.cond(item["full_date"] == CalendarViewState.date_str, "solid", "soft"),
+                        width="100%", cursor="pointer",
                     ),
-                    visibility=rx.cond(item.is_empty, "hidden", "visible") 
+                    visibility=rx.cond(item["is_empty"] == "true", "hidden", "visible") 
                 )
             ),
-            columns="7",
-            gap="2",
-            spacing="4",
-            height="250px"
+            columns="7", 
+            spacing="2", 
+            width="100%",
+          
         ),
+        width="100%"
+        
+    )
 
-        width="360px", # Sedikit diperlebar agar dropdown muat bernapas
-        padding="20px",
-        spacing="2",
-        background=rx.color("gray", 2),
-        # border_radius="lg",
+def _body_month() -> rx.Component:
+    return rx.grid( 
+        rx.foreach(
+            CalendarViewState.month_grid,
+            lambda item, index: rx.button(
+                item["label"],
+                on_click=lambda: CalendarViewState.set_view_date("month", index + 1),
+                # Research_State.set_date(item["full_date"]), 
+                variant=rx.cond(
+                    item["full_date"][:7] == Research_State.research_date[:7], "solid", "soft"
+                    ),
+
+                width="50px", height="50px", cursor="pointer",
+            )
+        ),
+        columns="4", 
+        spacing="3", 
+        width="100%",
+      
+        justify_items="center",
+    )
+
+def _body_month2() -> rx.Component:
+    return rx.fragment(
+        
+        _body_year(),
+        rx.divider(margin_y="3"),
+        rx.grid( 
+            rx.foreach(
+                CalendarViewState.month_grid,
+                lambda item, index: rx.button(
+                    index + 1,
+                    on_click=lambda: CalendarViewState.set_view_date("month", index + 1),
+                    # Research_State.set_date(item["full_date"]), 
+                    variant=rx.cond(
+                        item["full_date"][:7] == CalendarViewState.date_str[:7], "solid", "soft"
+                        ),
+
+                    width="100%", 
+                    height="100%", 
+                    border_radius= "0",
+                    cursor="pointer",
+                    padding="7px 0",
+                    # high_contrast=True,
+                    size="3"
+                )
+            ),
+            columns="4", 
+            spacing="1", 
+            width="100%",
+        
+            justify_items="center",
+        ),
+        key="_body_month2"
+    )
+
+def _body_year() -> rx.Component:
+    return rx.grid(
+        rx.foreach(
+            CalendarViewState.year_grid,
+            lambda item: rx.button(
+                item["label"],
+                on_click= lambda: [CalendarViewState.set_view_date("year", item['label']),
+                    # Research_State.set_date(item["full_date"]),
+                   
+                    ],
+                variant=rx.cond(
+                    # item["full_date"][:4] == Research_State.research_date[:4], "solid", "soft"),
+                    item["full_date"][:4] == CalendarViewState.date_str[:4], "solid", "soft"),
+                
+                width="100%", 
+                height="50px", 
+                cursor="pointer"
+                ,
+            )
+        ),
+        columns="4", 
+        spacing="3", 
+        width="100%",
+       
+        justify_items="center",
+    )
+
+def _headers(mode:str="day") ->rx.Component:
+    return rx.fragment(
+             
+            rx.hstack(
+                rx.icon_button(
+                        rx.icon("chevron-left"), 
+                        on_click=lambda: CalendarViewState.prev_view(mode), 
+                        variant="soft", 
+                        color_scheme="gray"
+                    ),
+                
+                rx.match(
+                    mode,
+                    ("day", _header_day()),
+                    ("month", _header_month()), 
+                    ("year", _header_year()),
+                    _header_day() # default
+                ),
+                
+                rx.icon_button(
+                    rx.icon("chevron-right"), 
+                    on_click=lambda: CalendarViewState.next_view(mode), 
+                    variant="soft", 
+                    color_scheme="gray"
+                ),
+                
+                justify="between", align_items="center", width="100%"
+            ),
+            rx.divider(margin_y="3"),
+    )
+
+
+def research_calendar_str():
+    return rx.text(CalendarViewState.view_symbol),
+
+# ==========================================
+# 5. KOMPONEN UTAMA (REUSABLE)
+# ==========================================
+def research_calendar(mode: str = "day", include_header:bool=True,**props):
+    """
+    Komponen utama kalender. Memilih header dan body berdasarkan mode.
+    """
+    return rx.box(
+        rx.vstack(
+           
+            # --- RENDER HEADER SESUAI MODE ---
+            rx.cond(
+                include_header, 
+                 _headers(mode=mode),
+                 rx.fragment(key="header_cmp_cond")
+            ),
+           
+            
+            # --- RENDER BODY SESUAI MODE ---
+            rx.match(
+                mode,
+                ("day", _body_day()),
+                ("month", _body_month2()),
+                ("year", _body_year()),
+                _body_day() # default
+            ),
+            
+            width="100%"
+        ),
+        
+        
+        
+        width="360px",
+        height="100%",
+        # padding="20px",
+        # background=rx.color("gray", 2),
+        border_radius="6px",
         **props 
     )
+    
+    

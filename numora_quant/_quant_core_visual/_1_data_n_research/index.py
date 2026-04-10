@@ -1,20 +1,25 @@
 import reflex as rx
 from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State, Monthly_Chart
 
 # Component
 from ._components.data_cmp.Upload_cmp           import upload_cmp
 # from ._components.research_cmp.charting1        import research_cmp
 # from ._components.research_cmp.composite_chart  import numora_composite_chart
-from ._components.research_cmp.research_calendar_cmp         import research_calendar
-from ._components.research_cmp.research_chart_cmp import research_chart_cmp
+from ._components.research_cmp.research_calendar_cmp    import research_calendar, research_calendar_str
+from ._components.research_cmp.research_chart_cmp       import research_chart_cmp, render_monthly_btc_chart
+# from ._components.research_cmp.research_BTC_chart_cmp   import research_BTC_chart_cmp
 
 from ._research_states import Research_State
 # from ._data_states import Data_State_Parquete_Getter
 
 
 def Tab_Research_BTC():
-    return rx.fragment()
+    return rx.fragment( 
+        rx.heading("Monthly"),
+        # research_BTC_chart_cmp()
+    )
 
 
 def Tab_Data()->rx.Component:
@@ -23,27 +28,110 @@ def Tab_Data()->rx.Component:
         
         key="Tab_Data"
     )
+    
+def Triger()->rx.Component:
+    return rx.box(
+                research_calendar_str(),
+                
+                border_radius   = "15px 15px 0 0",
+                background      = "rgba(255, 255, 255, 0.1)" ,
+                backdrop_filter = "blur(5px)",
+                border          = "1px solid rgba(255, 255, 255, 0.2)",
+                box_shadow      = "0 4px 30px rgba(0, 0, 0, 0.1)",
+                padding         = "10px",
+                
+                justify_items   = "center",
+                position        = "fixed", 
+                top             = "100%",
+                left            = "50%",
+                transform       = "translate(-50%, -100%)",
+                z_index         = "99"
+            ) 
 
 def Tab_Research()->rx.Component:
     
   
-    
-    return rx.fragment( 
+     
+    return rx.fragment(  
         
-        rx.text(Research_State.research_date),
+        # rx.text(Research_State.research_date),
+        
+        # Tab_Research_BTC(),
         
         rx.grid (
-            research_calendar(),
-            research_chart_cmp(),
+            
+            rx.drawer.root(
+            rx.drawer.trigger(Triger()),
+            rx.drawer.overlay(z_index="5"),
+            rx.drawer.portal(
+                rx.drawer.content(
+                    # rx.drawer.close(
+                    #             Triger()
+                    #         ),
+                    rx.box(
+                       
+                        rx.grid(
+                            # rx.text("Symbol Info "),
+                            Monthly_Chart(),
+                            research_calendar(mode="month", include_header=False),
+                            render_monthly_btc_chart(),
+                            # research_calendar(mode="day", include_header=False),
+                            
+                            columns="3",
+                            justify_items="center",
+                            align_items= "stretch",
+                            
+                            grid_template_areas="symbol year day",
+                            grid_template_columns="1fr 0.5fr 1fr",
+                            spacing="1"
+                        ),
+                        
+                        align_items="center",
+                        direction="column",
+                        
+                        width="100%",   
+                        
+                        # Glass Effect
+                        border_radius   = "15px",
+                        background      = "rgba(255, 255, 255, 0.1)" ,
+                        backdrop_filter = "blur(5px)",
+                        border          = "1px solid rgba(255, 255, 255, 0.3)",
+                        box_shadow      = "0 4px 30px rgba(0, 0, 0, 0.1)",
+                        padding         = "10px",
+                       
+               
+                        
+                    ),
+                    top     = "auto",
+                    right   = "auto",
+                    width   = "100%",
+                    padding ="0 3em 2em 3em",
+                   
+                    # background_color=rx.color("blue", 3),
+                    
+                )
+            ),
+            direction="bottom",
+            modal=False,
+            handle_only=True, 
+            prevent_scroll_restoration=False
+        ),
             
             
-            grid_template_columns   = "0.2fr 1fr", 
+            # 
+            # 
+            
+            
+            
+            
+            grid_template_columns   = "1fr", 
             columns="2",
             spacing="2",
             # width="100%", 
         ),
         
-        
+        # research_chart_cmp(),
+        # research_chart_cmp(),
         
         key="Tab_Research"
     )
@@ -52,7 +140,10 @@ def Tab_Research()->rx.Component:
 @rx.page(
     route="/terminal/data_n_research", 
     title="Numora | Data & Research",
-    # on_load=numora_charting_state.Get_Session_Data_Snapshot()
+    on_load=[
+        Research_State.set_date(),
+        Chart_State.set_session_selection
+        ]
 )
 @terminal_template
 def index() -> rx.Component:
@@ -60,6 +151,7 @@ def index() -> rx.Component:
     
    
     return rx.fragment(
+        
         
         
         rx.match(

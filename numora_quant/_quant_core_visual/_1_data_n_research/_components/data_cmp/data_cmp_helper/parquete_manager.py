@@ -8,6 +8,44 @@ import zipfile
 import shutil
 
 # ==========================================
+# 4C. FUNGSI SIMPAN DATA TAHUNAN (Untuk 1mo)
+# ==========================================
+def save_split_yearly_parquet(df: pd.DataFrame, symbol: str, derivative: str, timeframe: str, data_dir: Path):
+    folder_path = ensure_directory(data_dir, symbol, derivative, timeframe)
+
+    if df["datetime"].dt.tz is None:
+        df["datetime"] = df["datetime"].dt.tz_localize("UTC")
+    else:
+        df["datetime"] = df["datetime"].dt.tz_convert("UTC")
+
+    # KUNCI UTAMA: Kita hanya mengambil Tahun-nya saja (Contoh: "2026")
+    df["file_year"] = df["datetime"].dt.strftime("%Y")
+    df["datetime"] = df["datetime"].dt.tz_convert("Asia/Makassar")
+
+    # Looping berdasarkan Tahun (Jika terpotong 2 tahun berbeda)
+    for year_str, group_df in df.groupby("file_year"):
+        save_path = folder_path / f"{year_str}.parquet"
+        group_clean = group_df.drop(columns=["file_year"])
+
+        if save_path.exists():
+            existing_df = pd.read_parquet(save_path)
+            combined_df = pd.concat([existing_df, group_clean])
+            combined_df = combined_df.drop_duplicates(subset=["datetime"]).sort_values("datetime")
+            combined_df.to_parquet(save_path, index=False)
+        else:
+            group_clean.to_parquet(save_path, index=False)
+
+# ==========================================
+# 5B. FUNGSI BACA DATA TAHUNAN
+# ==========================================
+def read_yearly_parquet(data_dir: Path, symbol: str, derivative: str, timeframe: str, year_str: str) -> pd.DataFrame:
+    # year_str formatnya harus "YYYY" (Contoh: "2026")
+    file_path = data_dir / symbol.upper() / derivative.lower() / timeframe.lower() / f"{year_str}.parquet"
+    if not file_path.exists():
+        raise FileNotFoundError(f"Data offline {symbol} ({derivative} - {timeframe}) pada tahun {year_str} tidak ditemukan di {file_path}")
+    return pd.read_parquet(file_path)
+
+# ==========================================
 # 9. FUNGSI RESAMPLING (Ubah Timeframe Dinamis)
 # ==========================================
 def resample_dataframe(df: pd.DataFrame, target_tf: str) -> pd.DataFrame:
@@ -90,6 +128,7 @@ def update_parquet_file(data_dir: Path, symbol: str, derivative: str, timeframe:
     Menyimpan atau menimpa ulang satu file Parquet spesifik (berguna jika Anda memperbaiki data bolong/bad candle).
     Pastikan file_name tidak menggunakan ekstensi (Contoh: file_name="2026-01-01")
     """
+    
     folder_path = ensure_directory(data_dir, symbol, derivative, timeframe)
     file_path = folder_path / f"{file_name}.parquet"
     
@@ -326,11 +365,48 @@ def read_daily_parquet(data_dir: Path, symbol: str, derivative: str, timeframe: 
         raise FileNotFoundError(f"Data offline {symbol} ({derivative} - {timeframe}) pada {date_str} tidak ditemukan di {file_path}")
     return pd.read_parquet(file_path)
 
-def read_monthly_parquet(data_dir: Path, symbol: str, derivative: str, timeframe: str, month_str: str) -> pd.DataFrame:
+def read_monthly_parquet2(data_dir: Path, symbol: str, derivative: str, timeframe: str, month_str: str) -> pd.DataFrame:
     file_path = data_dir / symbol.upper() / derivative.lower() / timeframe.lower() / f"{month_str}.parquet"
     if not file_path.exists():
         raise FileNotFoundError(f"Data offline {symbol} ({derivative} - {timeframe}) pada {month_str} tidak ditemukan di {file_path}")
     return pd.read_parquet(file_path)
+
+
+def read_monthly_parquet(data_dir: Path, symbol: str, derivative: str, timeframe: str, year_month:str):
+   # Asumsi date_str formatnya "YYYY-MM-DD" (misal: "2026-04-01")
+    # Kita ambil "2026-04" saja untuk mencari semua file di bulan itu
+    month_pattern = year_month.rsplit("-", 1)[0] 
+    
+    path = Path(data_dir) / symbol.upper() / derivative.lower() / timeframe.lower()
+    
+    # Ambil semua file yang berawal dengan YYYY-MM
+    files = list(path.glob(f"{month_pattern}-*.parquet"))
+    
+    if not files:
+        print(f"⚠️ Warning: Tidak ada file ditemukan untuk pola {month_pattern} di {path}")
+        return pd.DataFrame() # Kembalikan DF kosong agar tidak crash di langkah berikutnya
+
+    df_list = []
+    for f in files:
+        try:
+            temp_df = pd.read_parquet(f)
+            if not temp_df.empty:
+                df_list.append(temp_df)
+        except Exception as e:
+            print(f"❌ Gagal membaca file {f.name}: {e}")
+
+    # --- PROTEKSI DI SINI ---
+    if len(df_list) == 0:
+        print("⚠️ Warning: df_list kosong setelah mencoba membaca file.")
+        return pd.DataFrame()
+
+    df_monthly = pd.concat(df_list, ignore_index=True)
+    
+    # Pastikan terurut berdasarkan waktu jika ada kolom datetime
+    # if 'datetime' in df_monthly.columns:
+    #     df_monthly = df_monthly.sort_values('datetime')
+        
+    return df_monthly
 
 
 # ==========================================
@@ -412,10 +488,16 @@ def download_and_process_binance_vision(symbol: str, interval: str, start_date: 
                     df = normalize_exchange_columns(df, exchange="binance")
                     
                     # ROUTER: Pilih cara simpan berdasarkan interval
-                    if interval.lower() == "1d":
+                    if interval.lower() == "1mo":
+                        # Jika 1 bulan, simpan ke file Tahunan (YYYY.parquet)
+                        save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                    elif interval.lower() == "1d":
+                        # Jika 1 hari, simpan ke file Bulanan (YYYY-MM-01.parquet)
                         save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
                     else:
+                        # Sisanya (1m, 5m, 1h), simpan ke file Harian (YYYY-MM-DD.parquet)
                         save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        
                         
                 print("✅ Selesai jadi Parquet!")
             elif response.status_code == 404:
@@ -474,10 +556,16 @@ def download_and_process_binance_vision_daily(symbol: str, interval: str, start_
                     df = normalize_exchange_columns(df, exchange="binance")
                     
                     # ROUTER: Pilih cara simpan berdasarkan interval
-                    if interval.lower() == "1d":
+                    if interval.lower() == "1mo":
+                        # Jika 1 bulan, simpan ke file Tahunan (YYYY.parquet)
+                        save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                    elif interval.lower() == "1d":
+                        # Jika 1 hari, simpan ke file Bulanan (YYYY-MM-01.parquet)
                         save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
                     else:
+                        # Sisanya (1m, 5m, 1h), simpan ke file Harian (YYYY-MM-DD.parquet)
                         save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        
                         
                 print("✅ Selesai jadi Parquet!")
             elif response.status_code == 404:

@@ -12,27 +12,33 @@ from ._data_states import Data_State_Parquete_Getter
 
 
 
-
 class Research_State(rx.State):
-    # Ini adalah "Source of Truth" untuk seluruh aplikasi Anda
-    research_date: str = (date.today() - timedelta(days=2)).strftime("%Y-%m-%d")
     
-    # Main Index Chart (BTC)
+    research_date           : str               = (date.today() - timedelta(days=2)).strftime("%Y-%m-%d")
+    
+
     BTC_active_chart_ids    : list[str]         = ["chart_1", "chart_2"]
     BTC_chart_symbols       : dict[str, str]    = {"chart_1": "BTCUSDT" , "chart_2": "BTCUSDT"}
     BTC_chart_timeframes    : dict[str, str]    = {"chart_1": "1m"      , "chart_2": "1m"}
-    BTC_chart_derivative    : dict[str, str]    = {"chart_1": "futures"  , "chart_2": "spot"}
+    BTC_chart_derivative    : dict[str, str]    = {"chart_1": "futures"  , "chart_2": "futures"}
     
-    # BTC_chart_monthly 
-    
-    # Main Alts Chart
-    
+    BTC_Year    : str = "2025"
+    BTC_Month   : str = "1"
+    BTC_Day     : str = "1"
 
+ 
     @rx.event
-    def set_date(self, new_date: str):
+    def set_date(self, new_date: str = ""):
+        if(new_date == ""):
+            new_date = (date.today() - timedelta(weeks=4)).strftime("%Y-%m-%d")
+            
         self.research_date = new_date
         from ._components.research_cmp.research_chart_cmp import BTC_Chart_State # Import statenya
-        return BTC_Chart_State.fetch_btc_charts()
+        
+        return [
+            BTC_Chart_State.fetch_btc_charts_session(),
+            BTC_Chart_State.fetch_btc_charts_monthly(LoadView=False)
+            ]
         # print(f"Tanggal Global Berubah ke: {self.research_date}")
     
     
