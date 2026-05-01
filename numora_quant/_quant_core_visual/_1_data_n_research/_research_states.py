@@ -25,7 +25,10 @@ class Research_State(rx.State):
     BTC_Year    : str = "2025"
     BTC_Month   : str = "1"
     BTC_Day     : str = "1"
-
+    
+    @rx.var
+    def Research_Date_View(self)->str:
+        return self.research_date
  
     @rx.event
     def set_date(self, new_date: str = ""):
@@ -33,11 +36,13 @@ class Research_State(rx.State):
             new_date = (date.today() - timedelta(weeks=4)).strftime("%Y-%m-%d")
             
         self.research_date = new_date
-        from ._components.research_cmp.research_chart_cmp import BTC_Chart_State # Import statenya
+        # from ._components.research_cmp.research_chart_cmp import BTC_Chart_State # Import statenya
+        from ._components.research_cmp.research_chart_opt import Chart_State # Import statenya
         
         return [
-            BTC_Chart_State.fetch_btc_charts_session(),
-            BTC_Chart_State.fetch_btc_charts_monthly(LoadView=False)
+            # BTC_Chart_State.fetch_btc_charts_session(),
+            # BTC_Chart_State.fetch_btc_charts_monthly(LoadView=False),
+            Chart_State.set_Monthly_DF() 
             ]
         # print(f"Tanggal Global Berubah ke: {self.research_date}")
     

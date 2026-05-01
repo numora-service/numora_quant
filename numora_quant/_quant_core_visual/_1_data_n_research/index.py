@@ -1,14 +1,14 @@
 import reflex as rx
 from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
-from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State, Monthly_Chart
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State, Monthly_Chart, Session_Chart
 
 # Component
 from ._components.data_cmp.Upload_cmp           import upload_cmp
 # from ._components.research_cmp.charting1        import research_cmp
 # from ._components.research_cmp.composite_chart  import numora_composite_chart
 from ._components.research_cmp.research_calendar_cmp    import research_calendar, research_calendar_str
-from ._components.research_cmp.research_chart_cmp       import research_chart_cmp, render_monthly_btc_chart
+# from ._components.research_cmp.research_chart_cmp       import research_chart_cmp, render_monthly_btc_chart
 # from ._components.research_cmp.research_BTC_chart_cmp   import research_BTC_chart_cmp
 
 from ._research_states import Research_State
@@ -64,7 +64,7 @@ def Tab_Research()->rx.Component:
             rx.drawer.trigger(Triger()),
             rx.drawer.overlay(z_index="5"),
             rx.drawer.portal(
-                rx.drawer.content(
+                rx.drawer.content(  
                     # rx.drawer.close(
                     #             Triger()
                     #         ),
@@ -72,9 +72,9 @@ def Tab_Research()->rx.Component:
                        
                         rx.grid(
                             # rx.text("Symbol Info "),
-                            Monthly_Chart(),
+                            # render_monthly_btc_chart(),
                             research_calendar(mode="month", include_header=False),
-                            render_monthly_btc_chart(),
+                            Monthly_Chart(),
                             # research_calendar(mode="day", include_header=False),
                             
                             columns="3",
@@ -105,7 +105,7 @@ def Tab_Research()->rx.Component:
                     top     = "auto",
                     right   = "auto",
                     width   = "100%",
-                    padding ="0 3em 2em 3em",
+                    padding ="0 2em 1em 2em",
                    
                     # background_color=rx.color("blue", 3),
                     
@@ -129,9 +129,10 @@ def Tab_Research()->rx.Component:
             spacing="2",
             # width="100%", 
         ),
+        Session_Chart(),
+        # research_chart_cmp(),
+        # research_chart_cmp(),
         
-        # research_chart_cmp(),
-        # research_chart_cmp(),
         
         key="Tab_Research"
     )
@@ -142,7 +143,9 @@ def Tab_Research()->rx.Component:
     title="Numora | Data & Research",
     on_load=[
         Research_State.set_date(),
-        Chart_State.set_session_selection
+        Chart_State.set_session_selection,
+        # Chart_State.set_Monthly_DF
+        
         ]
 )
 @terminal_template

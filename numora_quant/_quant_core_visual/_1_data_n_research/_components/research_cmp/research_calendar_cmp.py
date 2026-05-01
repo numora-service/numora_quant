@@ -115,11 +115,30 @@ class CalendarViewState(rx.State):
     def month_grid(self) -> list[dict[str, str]]:
         year = self.view_date.year
         result = []
+        
+        # Current_Year_Month = datetime.date.today().month
+        
+        
+        
         short_months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Ags", "Sep", "Okt", "Nov", "Des"]
+        
+        
+        
+        # print("Current_Year_Month", short_months)
+        
         for i, month_name in enumerate(short_months):
             month_number = i + 1
             full_date_str = datetime.date(year, month_number, 1).strftime("%Y-%m-%d")
-            result.append({"label": month_name, "full_date": full_date_str})
+            
+            if(self.view_today.year == year):
+                if(i > datetime.date.today().month - 1):
+                    activeStat = False
+                else:
+                    activeStat = True
+                result.append({"label": month_name, "full_date": full_date_str, "active": activeStat})
+            else:
+                result.append({"label": month_name, "full_date": full_date_str, "active": True})
+            
         return result
 
 
@@ -286,6 +305,10 @@ def _body_month2() -> rx.Component:
                     variant=rx.cond(
                         item["full_date"][:7] == CalendarViewState.date_str[:7], "solid", "soft"
                         ),
+                    
+                    visibility= rx.cond(
+                        item['active'], "visible", "hidden"
+                    ),
 
                     width="100%", 
                     height="100%", 
@@ -294,6 +317,7 @@ def _body_month2() -> rx.Component:
                     padding="7px 0",
                     # high_contrast=True,
                     size="3"
+                    
                 )
             ),
             columns="4", 

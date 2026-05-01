@@ -12,9 +12,16 @@ def index() -> rx.Component:
     return rx.grid(
         rx.vstack(
             rx.heading("Risk Management", size="9", color="white", letter_spacing="2px"),
-    
+            rx.text(
+                """" Value At Risk \n 
+                Sharpe Ratio \n 
+                Sortino Ratio \n 
+                Maximum Drawdown \n 
+                Monte Carlo Simulation 
+                """""
+            )
         ),
         columns="1",
-        background_color="red",
+        # background_color="red",
         # min_height="100vh",
     )

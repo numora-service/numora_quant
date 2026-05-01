@@ -1,52 +1,70 @@
 import reflex as rx
 import pandas as pd
-import plotly.graph_objects as go
+import  plotly.graph_objects as go
+
+
+
+
 
 from reflex.components.plotly.plotly import Point 
 from datetime import datetime, date, timedelta      
 from pathlib import Path
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import (
-    read_daily_parquet,
+    # read_daily_parquet,
     read_monthly_parquet,
 )
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_figures import (
     numora_template_style_candleStick_trace,
     numora_template_layout_figure,
-    numora_loading_chart
+    numora_loading_chart,
+    numora_resampler,
+    Deep_Chart,
     )
 
-DATA_DIR_BASE = Path("numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data")
+
+from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
+
+DATA_DIR_BASE           = Path("numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data")
+TPO_TICKS_PER_ROW       = 1000
+TPO_VALUE_AREA_PERCENT  = 70
+TPO_BLOCK_SIZE          = "30min"
+
 
 
 class Chart_State(rx.State):
     
     Main_Dataframe : pd.DataFrame  = pd.DataFrame()
     
-    Session_Dataframe  : pd.DataFrame  = pd.DataFrame()
-    Session_Figure     : go.Figure     = go.Figure() #tentatif
+    # Session_Dataframe  : pd.DataFrame  = pd.DataFrame()
+    
     Session_Timeframe  : str           = "1min"
     Session_PointIndex : list[int]     = [0]
     
     Monthly_Dataframe  : pd.DataFrame  = pd.DataFrame()
     Monthly_Timeframe  : str           = "1440min"
+    Monthly_Dataframe_load: bool       = False   
     
     plug_datestr       : str = "2026-03-01"
     
-    def set_Monthly_DF(self):
-        target_date = "2026-03-01" # temp
+    
+    
+    @rx.event()
+    async def set_Monthly_DF(self):
         
-        ohlc_dict = {
-            "open": "first" , "high": "max"     , "high": "max",
-            "low": "min"    , "close": "last"   ,
-        }
+        self.Monthly_Dataframe_load = True
+        yield
+        
+        research_state              = await self.get_state(Research_State)
+        target_date                 = research_state.Research_Date_View
+
         
         try: 
             df = read_monthly_parquet(
-                data_dir=DATA_DIR_BASE, 
-                symbol="BTCUSDT", 
-                derivative="futures", 
-                timeframe="1m", 
-                year_month=target_date
+                data_dir    = DATA_DIR_BASE, 
+                symbol      = "BTCUSDT", 
+                derivative  = "futures", 
+                timeframe   = "1m", 
+                year_month  = target_date
             )
             
             if df.empty:
@@ -55,23 +73,45 @@ class Chart_State(rx.State):
 
             print(f"✅ Data Berhasil Dimuat. Kolom yang tersedia: {df.columns.tolist()}")
 
-            df_temp = df.copy()
-
-            # Pastikan tipe data datetime
-            df_temp['datetime'] = pd.to_datetime(df_temp['datetime'])
             
-            # Eksekusi Resample
-            df_30 = df_temp.resample(self.Monthly_Timeframe, on='datetime', offset='8h').agg(ohlc_dict).dropna().reset_index()
+     
+            df_resampled, df_ori    = numora_resampler(df, self.Monthly_Timeframe)
         
-            self.Main_Dataframe     = df_temp
-            self.Monthly_Dataframe  = df_30
+            self.Main_Dataframe     = df_ori
+            self.Monthly_Dataframe  = df_resampled
+            
             
         except Exception as e:
             import traceback
             # Traceback akan membantu melihat di baris mana error sebenarnya terjadi
             traceback.print_exc() 
             print(f"\n❌ Gagal set_Monthly_DF OPT : {e}")
+    
+        self.Monthly_Dataframe_load = False
+      
         
+    
+    
+    
+    
+    
+    
+    @rx.event
+    def set_session_selection(self, points: list[Point]= []):
+        # print(f"\n[DEBUG] Sinyal klik masuk! Data: {points}", flush=True)
+        
+        Catch:list[int] = []
+        
+        for i in points:
+            if i["pointIndex"] not in Catch:
+                Catch.append(i["pointIndex"]) 
+        
+        if len(Catch) > 0:
+           self.Session_PointIndex = Catch
+       
+        
+        # print(f"[SESI TERPILIH] 🎯 Index: {self.Session_PointIndex}", flush=True)
+    
         
     @rx.var
     def Monthly_Figure(self) -> go.Figure:
@@ -89,13 +129,14 @@ class Chart_State(rx.State):
             
             
             fig.add_trace(go.Candlestick(
+                name    = "Monthly Figure",
+                
                 x       = df['datetime'], 
-                name    = "_",
                 open    = df['open'],   high    = df['high'],   
                 low     = df['low'],    close   = df['close'],
+                
+                
             ))
-            
-            
             
             fig = numora_template_layout_figure(fig)
             fig = numora_template_style_candleStick_trace(fig)
@@ -129,45 +170,170 @@ class Chart_State(rx.State):
                 import traceback
                 print(f"\n❌ Gagal memuat OPT : {e}")
                 traceback.print_exc()
-                fig.update_layout(title=f"⚠️ Error opt: {e}")
                 
         return fig    
+    
+
+    @rx.var
+    def Session_Figures(self) -> go.Figure:
         
+        
+        
+        # Pastikan state siap dan valid !!!
+        if not self.Session_PointIndex or self.Main_Dataframe.empty or self.Monthly_Dataframe.empty:
+            return numora_loading_chart("Load Seession Chart...")
+
+        df_full     = self.Main_Dataframe
+        df_monthly  = self.Monthly_Dataframe
+        # print("df_monthly", df_monthly)
+        tpo_results = []
+        
+        list_df_sessions = [] 
+
+        # ==================================================
+        # 2. TAHAP PEMOTONGAN DATA DARI RAM
+        # ==================================================
+        # for idx in self.Session_PointIndex:
+        #     try:
+        #         start_time  = df_monthly.iloc[idx]['datetime']
+        #         end_time    = start_time + pd.Timedelta(hours=24)
+                
+        #         # loop_time
+
+        #         mask        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
+        #         df_session: pd.DataFrame = df_full.loc[mask].copy()
+                
+                
+        #         tpo = Ultra_TPO(df_session, "BTCUSDT", TPO_BLOCK_SIZE, TPO_TICKS_PER_ROW, TPO_VALUE_AREA_PERCENT)
+              
+                
+        #         tpo_results.append({
+        #             "anchor_time"       : str(start_time), # Titik mulai gambar (Jam 08:00)
+        #             "profile_index"     : list(tpo['profile'].keys()),  # Harga (Sumbu Y)
+        #             "profile_values"    : list(tpo['profile'].values()), # Volume/Count (Sumbu X)
+        #             "poc": float(tpo['poc']),
+        #             "vah": float(tpo['vah']),
+        #             "val": float(tpo['val']),
+        #             "developing_data": tpo['developing_data']
+        #         })
+ 
+        #         if not df_session.empty:
+        #             list_df_sessions.append(df_session)
+        #     except Exception as e:
+        #         print(f"❌ Skip index {idx}: {e}")
+        #         continue
+
+        loop_int  = 4
+        loop_time = f'{loop_int}h' # Bisa diganti "4h", "2h", "30min", dll
+        
+        loop_block_size = loop_int * 60 / 48
+        
+        TPO_BLOCK_SIZE = f'{loop_block_size}min'
+        TPO_TICKS_PER_ROW = 600
+
+        for idx in self.Session_PointIndex:
+            try:
+                start_time  = df_monthly.iloc[idx]['datetime']
+                end_time    = start_time + pd.Timedelta(hours=24)
+                
+                # 1. Mask data 24 JAM (Untuk Candlestick Chart)
+                mask_24h        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
+                df_session_24h  = df_full.loc[mask_24h].copy()
+                
+                if df_session_24h.empty:
+                    continue
+                
+                # print("df_session_24h", df_monthly.iloc[idx])
+
+                list_df_sessions.append(df_session_24h)
+                
+
+            except Exception as e:
+                print(f"❌ Skip index {idx}: {e}")
+                continue
+        
+        
+        if not list_df_sessions:
+            return numora_loading_chart()
+        
+        
+        # Gabungkan potongan-potongan hari tersebut (bisa 1 hari atau banyak hari sekaligus)
+        combined_df             = pd.concat(list_df_sessions, ignore_index=True).sort_values('datetime')
+        df_resampled, df_ori    = numora_resampler(combined_df , self.Session_Timeframe, "8h", True)
+        
+        fig = Deep_Chart(
+                DataFrame_Resample  =   df_resampled, 
+                DataFrame_Ori       =   df_ori, 
+                Show_Aggression     =   True,
+                TPO_Settings        =   dict(
+                                            Show            =   True,
+                                            Symbol          =   "BTCUSDT",
+                                            Block_Size      =   TPO_BLOCK_SIZE,
+                                            Ticks_Per_Row   =   TPO_TICKS_PER_ROW,
+                                            VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
+                                            Hours_Segment   =   4
+                                        )
+            )
+            
+        
+        return fig
+
+
     @rx.event
-    def set_session_selection(self, points: list[Point]= []): # 👈 Pakai tipe data resmi Plotly
-        # print(f"\n[DEBUG] Sinyal klik masuk! Data: {points}", flush=True)
-        
-        Catch:list[int] = []
-        
-        for i in points:
-            if i["pointIndex"] not in Catch:
-                Catch.append(i["pointIndex"]) 
-        
-        if len(Catch) > 0:
-           self.Session_PointIndex = Catch
-       
-        
-        # print(f"[SESI TERPILIH] 🎯 Index: {self.Session_PointIndex}", flush=True)
+    def set_Session_Timeframe(self, tf_str:str = "1m"):
+        self.Session_Timeframe = tf_str
+
+
+def TimeFrame() -> rx.components:
+    
+    TimeFrameList: dict[str, str] = {
+        "1m": "1min",
+        "3m": "3min",
+        "5m": "5min",
+        "15m": "15min",
+        "30m": "30min",
+        "1H": "60min",
+        "2H": "120min",
+        "4H": "240min",
+        "6H": "360min",
+        "8H": "480min",
+        "12H": "720min",
+    }
+    
+    return rx.flex(
+        rx.foreach(
+            TimeFrameList,
+            lambda item, index :rx.button(
+                item[0],
+                variant="soft",
+                
+                on_click=Chart_State.set_Session_Timeframe(item[1])
+            )
+        ),
+        spacing="2",
+        padding="10px"
+    )
     
     
-    # menggunakan Session Point Index dari Monthly
-    @rx.event
-    async def set_Session_DF(self):
+def Session_Chart() ->rx.Component:
+    return rx.fragment(
         
-        target_date = "2026-03-01" # temp
+            rx.box(
+                TimeFrame(),
+                rx.plotly(
+                    data=Chart_State.Session_Figures,
+                    height="600px", # Dipertinggi sedikit karena banyak data
+                    width="100%",
+                ),
+                border="1px solid #2b2b43",
+                padding="0",
+                border_radius="8px",
+                overflow="hidden",
+                # margin_bottom="4"
+            ),
         
-        df = read_daily_parquet(
-                        data_dir    =   DATA_DIR_BASE, 
-                        symbol      =   "BTCUSDT", 
-                        derivative  =   "futures", 
-                        timeframe   =   "1min", 
-                        date_str    =   target_date
-                        
-                    )
-    
-    
-    
-    
+        key="Session_Chart"
+    )
     
     
     
@@ -175,28 +341,103 @@ def Monthly_Chart() ->rx.Component:
     
     return rx.fragment(
       
-        rx.box(
-                rx.plotly(
-                    data=Chart_State.Monthly_Figure,
-                    width="34vw",
-                    height="100%",
-                    on_selected=Chart_State.set_session_selection,
-                    # on_selecting=Chart_State.set_session_selection,
-                    # on_mouse_up=Chart_State.set_session_selection
-                    
-                ),
-                # rx.text(BTC_Chart_State.session_point_index, color="white", padding="10px"),
+        Container_Template_Chart(
+            rx.plotly(
+                data=Chart_State.Monthly_Figure,
+                width="34vw",
+                height="100%",
+                on_selected= Chart_State.set_session_selection,
                 
-                # style
-                width           = "34vw",
-                height          = "100%",
-                border          = "1px solid #2b2b43",
-                padding         = "0",
-                overflow        = "hidden",
-                position        = "relative",
-                border_radius   = "8px",
             ),
-        
+        ),
+
         on_mount=Chart_State.set_Monthly_DF,
         Key="Main_Chart"
     )
+    
+    
+def Container_Template_Chart(content:rx.Component= rx.fragment(key="Null"))->rx.Component:
+    return rx.box(
+               
+        rx.box(
+            rx.hstack(
+                rx.spinner(loading=True, size="3"),
+                rx.text("Loading . . .", margin="auto"),
+            ),
+            
+            rx.cond(
+                Chart_State.Monthly_Dataframe_load,
+                
+                rx.el.style("""
+
+                    .load_shimmer {
+                        animation: shimmer 0.3s ease forwards;
+                        translate: 0 -100%;
+                    }
+                    
+                    @keyframes shimmer {
+                        from {
+                            translate: 0 -100%;
+                        }
+                        to {
+                            translate: 0 0;
+                        }
+                    }
+
+                """), 
+                
+                rx.el.style("""
+                    
+                    .load_shimmer {
+                        animation: shimmer_back 0.3s ease 0.5s forwards;
+                        translate: 0 0;
+                    }
+
+                    @keyframes shimmer_back {
+                        0% {
+                            translate: 0 0;
+                        }
+                        100% {
+                            translate: 0 100%;
+                        }
+                        
+                    }
+
+                """), 
+            ),
+            
+            
+            class_name="load_shimmer",
+   
+            backdrop_filter = "blur(5px)",
+            border          = "1px solid rgba(255, 255, 255, 0.2)",
+            box_shadow      = "0 4px 30px rgba(0, 0, 0, 0.1)",
+            
+            z_index         = 100,  
+            position        = "absolute",   
+            width           = "100%",
+            height          = "100%",
+            # display         = rx.cond(Chart_State.Monthly_Dataframe_load,"grid", "none"),
+            display         = "grid",
+            place_items     = "center",
+            
+            
+            
+        ),
+        content, 
+    
+        width           = "34vw",
+        height          = "100%",
+        border          = "1px solid #2b2b43",
+        padding         = "0",
+        overflow        = "hidden",
+        position        = "relative",
+        border_radius   = "8px",
+        z_index         = 1,  
+        box_shadow      = "rgba(0, 0, 0, 0.24) 0px 3px 8px", # revisi
+        background      = "#131722",
+
+        display         = "grid",
+        align_items     = "stretch",
+    )
+   
