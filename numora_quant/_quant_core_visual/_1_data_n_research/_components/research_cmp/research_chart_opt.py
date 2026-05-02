@@ -229,7 +229,7 @@ class Chart_State(rx.State):
         loop_block_size = loop_int * 60 / 48
         
         TPO_BLOCK_SIZE = f'{loop_block_size}min'
-        TPO_TICKS_PER_ROW = 600
+        TPO_TICKS_PER_ROW = 1000
 
         for idx in self.Session_PointIndex:
             try:

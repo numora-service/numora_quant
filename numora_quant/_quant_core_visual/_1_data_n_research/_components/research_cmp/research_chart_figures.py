@@ -42,7 +42,7 @@ def Deep_Chart(
         # column_widths=[1],
         
         rows=1, cols=2, 
-        column_widths       =   [0.4, 0.6],
+        column_widths       =   [0.5, 0.5],
         
         horizontal_spacing  =   0.04, # Jarak antar chart diperlebar
         shared_yaxes        =   True,       # Sangat penting agar skala harga kiri-kanan independen
@@ -114,6 +114,7 @@ def Deep_Chart(
             Segmented_TPO,
             TPO_Figure,
             VP_Figure,
+            Footprint_Figure,
         )
         
         tpo_results = []
@@ -135,8 +136,10 @@ def Deep_Chart(
         
         fig = TPO_Figure(fig, tpo_results, 24)
         
-        fig = VP_Figure(fig, tpo_results, 24)
+        # fig = VP_Figure(fig, tpo_results, 24)
+        
         # fig = TPO_Figure(fig, tpo_results, 24, 2)
+        fig = Footprint_Figure(fig, tpo_results, 24, 2)
     
     return fig
 
