@@ -17,59 +17,110 @@ from .PriceLevel import (
 
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24)->list[dict]:
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades: pd.DataFrame = None)->list[dict]:
     
     if(hours > 24):
         hours = 24
   
     tpo_results = []
     loop_int    = hours
-    loop_time   = f'{loop_int}h' # Bisa diganti "4h", "2h", "30min", dll
+    loop_time   = f'{loop_int}h' 
 
     loop_block_size = f'{loop_int * 60 / 48}min'
     
     start_time  = df_Session.iloc[0]['datetime']
     end_time    = df_Session.iloc[-1]['datetime']
     
-    # end_time    = start_time + pd.Timedelta(hours=72) alternatif
-    
     current_tpo_start = start_time
     delta_loop = pd.Timedelta(loop_time)
 
-  
     while current_tpo_start < end_time:
         current_tpo_end = current_tpo_start + delta_loop
-
         
         mask_chunk               = (df_Session['datetime'] >= current_tpo_start) & (df_Session["datetime"] < current_tpo_end)
         df_chunk:pd.DataFrame    = df_Session.loc[mask_chunk]
 
-        # Jika di jam ini ada data candle, buatkan TPO-nya
+        # Jika di jam ini ada data candle, buatkan TPO-nya menggunakan Klines (Cepat & Ringan)
         if not df_chunk.empty:
-            
             tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent)
             
-            tpo_results.append({
+            # ====================================================================
+            # 💡 INJEKSI AGGTRADES (MENGIKUTI CETAKAN KEYS DARI ULTRA_TPO!)
+            # ====================================================================
+            if df_aggTrades is not None and not df_aggTrades.empty:
+                mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
+                chunk_agg = df_aggTrades.loc[mask_agg]
+                
+                if not chunk_agg.empty:
+                    row_size = int(get_row_size(symbol, ticks_per_row))
+                    chunk_agg = chunk_agg.copy()
+                    
+                    # 1. Bulatkan harga aggTrades agar BISA DICOCOKKAN dengan keys Ultra_TPO
+                    chunk_agg['matched_key'] = (np.ceil(chunk_agg['price'] / row_size) * row_size).astype(int)
+                    
+                    # 2. Sanitasi Boolean
+                    maker_str = chunk_agg['is_buyer_maker'].astype(str).str.lower()
+                    chunk_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), chunk_agg['quantity'], 0.0)
+                    chunk_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), chunk_agg['quantity'], 0.0)
+                    
+                    # 3. Jumlahkan secara kilat menggunakan kunci yang sudah dibulatkan
+                    grouped = chunk_agg.groupby('matched_key')[['vol_bull', 'vol_bear', 'quantity']].sum()
+                    
+                    # 4. 💡 REQUEST MAS SURYA: Pakai Keys murni dari Ultra_TPO!
+                    vp_bull = {}
+                    vp_bear = {}
+                    vp_total = {}
+                    
+                    for price_key in tpo['tpo_profile'].keys(): # <-- Loop pakai cetakan asli Anda
+                        if price_key in grouped.index:
+                            vp_bull[price_key]  = float(grouped.loc[price_key, 'vol_bull'])
+                            vp_bear[price_key]  = float(grouped.loc[price_key, 'vol_bear'])
+                            vp_total[price_key] = float(grouped.loc[price_key, 'quantity'])
+                        else:
+                            # Jika harga ini ada di Klines tapi kebetulan kosong di aggTrades, isi 0
+                            vp_bull[price_key]  = 0.0
+                            vp_bear[price_key]  = 0.0
+                            vp_total[price_key] = 0.0
+                    
+                    # Timpa hasil Klines dengan data presisi ini
+                    tpo['VP_Values']      = vp_total
+                    tpo['VP_Values_Bull'] = vp_bull
+                    tpo['VP_Values_Bear'] = vp_bear
+                    
+                    if vp_total:
+                        vp_poc = max(vp_total, key=vp_total.get)
+                        vp_vah, vp_val = Generate_Value_Area(vp_total, row_size, va_percent, vp_poc)
+                        tpo['vp_poc'] = float(vp_poc)
+                        tpo['vp_vah'] = float(vp_vah)
+                        tpo['vp_val'] = float(vp_val)
+            # ====================================================================
 
+            # Karena sekarang VP_Values dipaksa mengikuti tpo_profile.keys(), 
+            # penyusunan index akhirnya menjadi SANGAT SEDERHANA dan bersih:
+            price_index = sorted(list(tpo['tpo_profile'].keys()))
+            
+            tpo_values = [tpo['tpo_profile'].get(p, 0) for p in price_index]
+            vp_values  = [tpo['VP_Values'].get(p, 0.0) for p in price_index]
+            vp_bull    = [tpo['VP_Values_Bull'].get(p, 0.0) for p in price_index]
+            vp_bear    = [tpo['VP_Values_Bear'].get(p, 0.0) for p in price_index]
+
+            tpo_results.append({
                 "Anchor_Time"       : str(current_tpo_start), 
-                "Price_Index"       : list(tpo['tpo_profile'].keys()),  
-                "TPO_Values"        : list(tpo['tpo_profile'].values()), 
+                "Price_Index"       : price_index,  
+                "TPO_Values"        : tpo_values, 
                 
                 "TPO_Poc"           : float(tpo['tpo_poc']),
                 "TPO_Vah"           : float(tpo['tpo_vah']),
                 "TPO_Val"           : float(tpo['tpo_val']),
                 "TPO_Developing"    : tpo.get('tpo_developing', pd.DataFrame()),
                 
-                "VP_Values"         : list(tpo['VP_Values'].values()),
-                "VP_Values_Bull"    : list(tpo['VP_Values_Bull'].values()),
-                "VP_Values_Bear"    : list(tpo['VP_Values_Bear'].values()),
+                "VP_Values"         : vp_values,
+                "VP_Values_Bull"    : vp_bull,
+                "VP_Values_Bear"    : vp_bear,
                 
-                
-                "VP_Poc"           : float(tpo['vp_poc']),
-                "VP_Vah"           : float(tpo['vp_vah']),
-                "VP_Val"           : float(tpo['vp_val']),
-                # "VP_Developing"    : tpo.get('tpo_developing', pd.DataFrame()),
-                
+                "VP_Poc"            : float(tpo['vp_poc']),
+                "VP_Vah"            : float(tpo['vp_vah']),
+                "VP_Val"            : float(tpo['vp_val']),
             })
         
         # lanjut ke waktu selanjutnya
@@ -603,7 +654,7 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
             
             # Sedikit penyesuaian warna agar lebih solid (Opacity dinaikkan ke 0.5)
             tpo_colors          = [ 'rgba(255, 255, 255, 0.5)' if price == tpo_poc else 'rgba(242, 255, 56, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.3)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
-            tpo_border_colors   = [  'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.5)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
+            tpo_border_colors   = [ 'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.5)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
              
             
             # rgb(242 255 56)
@@ -753,7 +804,9 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
     
     # 💡 KUNCI ARSITEKTUR 1: Lebar Horizontal dibuat FIX (Konstan)
     # Anda bisa menyesuaikan angka 15/100 ini agar kotaknya lebih gemuk atau kurus
-    FIXED_BLOCK_WIDTH_MS = 1 if len(tpo_results) == 1 else  Hours_Segment * (15/100) * 60 * 60000 
+    
+    # FIXED_BLOCK_WIDTH_MS = 1 if len(tpo_results) == 1 else Hours_Segment * (15/100) * 60 * 60000 
+    FIXED_BLOCK_WIDTH_MS = Hours_Segment * 60 * 60000 
     
     # Fungsi bantuan untuk menyingkat angka (Contoh: 1450 -> 1.45 K)
     def format_vol(v):
@@ -782,7 +835,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             if not bear_vols: bear_vols = [0.0] * len(prices)
 
             deltas = [b - s for b, s in zip(bull_vols, bear_vols)]
-            vp_poc = item.get("vp_poc", item.get("poc", 0.0))
+            vp_poc = item['VP_Poc']
             
             # 💡 KUNCI ARSITEKTUR 2: HEATMAP LOGIC
             # Cari volume tertinggi untuk menentukan 100% Solid Color
@@ -791,12 +844,15 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             
             bear_colors = []
             bull_colors = []
+            text_colors = []
             
             for p, b, s in zip(prices, bull_vols, bear_vols):
                 if p == vp_poc:
                     # Baris POC dicat Abu-abu/Putih seperti referensi gambar Anda
-                    bear_colors.append('rgba(255, 255, 255, 0.85)')
-                    bull_colors.append('rgba(255, 255, 255, 0.85)')
+                    bear_colors.append('rgba(242, 255, 56, 0.8)')
+                    bull_colors.append('rgba(242, 255, 56, 0.8)')
+                    text_colors.append('rgba(0, 0, 0, 1)')
+                    
                 else:
                     # Hitung Opacity (Semakin besar volume, Alpha semakin mendekati 1.0)
                     # Base alpha 0.15 agar kotak yang volumenya 0 tetap terlihat kotaknya
@@ -805,15 +861,48 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     
                     bear_colors.append(f'rgba(229, 57, 53, {bear_alpha:.2f})')   # Merah (Bid)
                     bull_colors.append(f'rgba(38, 166, 154, {bull_alpha:.2f})')  # Hijau (Ask)
+                    text_colors.append('rgba(255, 255, 255, 1)')
             
             # Array lebar fix untuk semua kotak
-            fixed_widths = [FIXED_BLOCK_WIDTH_MS] * len(prices)
+            # fixed_widths = [FIXED_BLOCK_WIDTH_MS] * len(prices)
+            # fixed_widths = [FIXED_BLOCK_WIDTH_MS] * len(prices)
             
-            # Sayap Buy mulai dari tengah ke kanan, Sayap Sell ditarik mundur dari tengah ke kiri
-            buy_bases  = [Anchor_Time] * len(prices) 
-            sell_bases = [Anchor_Time - pd.Timedelta(milliseconds=FIXED_BLOCK_WIDTH_MS)] * len(prices)
+            # # Sayap Buy mulai dari tengah ke kanan, Sayap Sell ditarik mundur dari tengah ke kiri
+            # buy_bases  = [Anchor_Time + pd.Timedelta(60000)] * len(prices) 
+            # sell_bases = [Anchor_Time - pd.Timedelta(milliseconds=FIXED_BLOCK_WIDTH_MS - 60000) ] * len(prices)
+            
+            
+            
+            # =======================================================
+            # 💡 KONTROL POSISI WAKTU (JAM 12:00 - 20:00)
+            # =======================================================
+            # 1. Pastikan Anchor ditarik ke jam 00:00 di hari tersebut
+            Start_of_Day = Anchor_Time.normalize() 
+            
+            # 2. Tentukan titik kordinat waktu
+            # Time_12 = Start_of_Day - pd.Timedelta(hours=4)
+            # Time_16 = Start_of_Day + pd.Timedelta(hours=16) 
+            
+            Time_12 = Start_of_Day - pd.Timedelta(hours=2)
+            Time_16 = Start_of_Day + pd.Timedelta(hours=14) 
+            
+            # 3. Lebar sayap = 4 Jam (dalam milidetik)
+            WING_WIDTH_MS = 4 * 60 * 60000 
+            
+            fixed_widths = [WING_WIDTH_MS] * len(prices)
+            
+            # 4. Atur Base (Titik Mulai)
+            # Sayap Sell (Merah): Mulai dari jam 12, maju ke kanan 4 jam (Mentok di jam 16)
+            sell_bases = [Time_12] * len(prices)
+            
+            # Sayap Buy (Hijau): Mulai dari jam 16, maju ke kanan 4 jam (Mentok di jam 20)
+            buy_bases  = [Time_16] * len(prices)
+            # =======================================================
+            
+            
             
             y_shifted = [p - (tick_size/2) for p in prices]
+            
             
             hover_texts = [
                 f"Price: {p:,.1f}<br>Bull Vol: {b:,.2f}<br>Bear Vol: {s:,.2f}<br>Delta: {d:,.2f}" 
@@ -838,12 +927,12 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 text=[format_vol(s) for s in bear_vols], 
                 textposition='inside',
                 insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color="white", size=11),
+                textfont=dict(color=text_colors, size=11),
                 
                 hovertext=hover_texts,
                 hoverinfo="text",
                 showlegend=False
-            ), row=1, col=col_index)
+            ),  row=1, col=col_index)
 
             # =======================================================
             # TRACE 2: SAYAP BULL (HIJAU) - STATIS KANAN
@@ -863,22 +952,22 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 text=[format_vol(b) for b in bull_vols], 
                 textposition='inside',
                 insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color="white", size=11),
+                textfont=dict(color=text_colors, size=11),
                 
                 hovertext=hover_texts,
                 hoverinfo="text",
                 showlegend=False
             ), row=1, col=col_index)
 
-            # =======================================================
-            # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)
-            # =======================================================
-            fig.add_shape(
-                type="line", xref=f"x{col_index}", yref=f"y{col_index}",
-                x0=Anchor_Time, x1=Anchor_Time, 
-                y0=min(prices) - tick_size, y1=max(prices) + tick_size, 
-                line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
-            )
+            # # =======================================================
+            # # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)
+            # # =======================================================
+            # fig.add_shape(
+            #     type="line", xref=f"x{col_index}", yref=f"y{col_index}",
+            #     x0=Anchor_Time, x1=Anchor_Time, 
+            #     y0=min(prices) - tick_size, y1=max(prices) + tick_size, 
+            #     line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
+            # )
 
     fig.update_layout(barmode='overlay')
     return fig
@@ -956,6 +1045,7 @@ def Footprint_Figure_Dynamic(target_fig: go.Figure, tpo_results: list, Hours_Seg
                 orientation='h',
                 width=tick_size * 0.9, # Beri sedikit celah antar baris harga
                 
+                # 239, 83, 80
                 marker_color='rgba(239, 83, 80, 0.4)', 
                 marker_line_width=1,
                 marker_line_color='rgba(239, 83, 80, 0.8)',

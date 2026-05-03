@@ -26,7 +26,7 @@ class PreviewUploadState(rx.State):
     parquete_ready:bool = False
     
     
-    rx.event
+    @rx.event
     async def Preview(self, files: list[rx.UploadFile]):
         self.is_loading = True
         self.progress   = 50
@@ -56,7 +56,7 @@ class PreviewUploadState(rx.State):
             self.is_loading = False
     
     
-    rx.event
+    @rx.event
     async def Cancel_Upload(self):
 
         self.preview_ready  = False
@@ -67,7 +67,7 @@ class PreviewUploadState(rx.State):
             
             
             
-    rx.event
+    @rx.event
     async def validate_n_create_parquete(self):
         
         try:

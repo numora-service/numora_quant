@@ -177,57 +177,21 @@ class Chart_State(rx.State):
     @rx.var
     def Session_Figures(self) -> go.Figure:
         
-        
-        
         # Pastikan state siap dan valid !!!
         if not self.Session_PointIndex or self.Main_Dataframe.empty or self.Monthly_Dataframe.empty:
-            return numora_loading_chart("Load Seession Chart...")
+            return numora_loading_chart("Load Session Chart...")
 
         df_full     = self.Main_Dataframe
         df_monthly  = self.Monthly_Dataframe
-        # print("df_monthly", df_monthly)
-        tpo_results = []
         
         list_df_sessions = [] 
-
-        # ==================================================
-        # 2. TAHAP PEMOTONGAN DATA DARI RAM
-        # ==================================================
-        # for idx in self.Session_PointIndex:
-        #     try:
-        #         start_time  = df_monthly.iloc[idx]['datetime']
-        #         end_time    = start_time + pd.Timedelta(hours=24)
-                
-        #         # loop_time
-
-        #         mask        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
-        #         df_session: pd.DataFrame = df_full.loc[mask].copy()
-                
-                
-        #         tpo = Ultra_TPO(df_session, "BTCUSDT", TPO_BLOCK_SIZE, TPO_TICKS_PER_ROW, TPO_VALUE_AREA_PERCENT)
-              
-                
-        #         tpo_results.append({
-        #             "anchor_time"       : str(start_time), # Titik mulai gambar (Jam 08:00)
-        #             "profile_index"     : list(tpo['profile'].keys()),  # Harga (Sumbu Y)
-        #             "profile_values"    : list(tpo['profile'].values()), # Volume/Count (Sumbu X)
-        #             "poc": float(tpo['poc']),
-        #             "vah": float(tpo['vah']),
-        #             "val": float(tpo['val']),
-        #             "developing_data": tpo['developing_data']
-        #         })
- 
-        #         if not df_session.empty:
-        #             list_df_sessions.append(df_session)
-        #     except Exception as e:
-        #         print(f"❌ Skip index {idx}: {e}")
-        #         continue
+        # 💡 WADAH BARU UNTUK AGGTRADES
+        list_df_agg_sessions = [] 
 
         loop_int  = 4
-        loop_time = f'{loop_int}h' # Bisa diganti "4h", "2h", "30min", dll
+        loop_time = f'{loop_int}h' 
         
         loop_block_size = loop_int * 60 / 48
-        
         TPO_BLOCK_SIZE = f'{loop_block_size}min'
         TPO_TICKS_PER_ROW = 1000
 
@@ -236,34 +200,62 @@ class Chart_State(rx.State):
                 start_time  = df_monthly.iloc[idx]['datetime']
                 end_time    = start_time + pd.Timedelta(hours=24)
                 
-                # 1. Mask data 24 JAM (Untuk Candlestick Chart)
+                # 1. Mask data 24 JAM (Untuk Candlestick Chart Klines)
                 mask_24h        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
                 df_session_24h  = df_full.loc[mask_24h].copy()
                 
                 if df_session_24h.empty:
                     continue
-                
-                # print("df_session_24h", df_monthly.iloc[idx])
 
                 list_df_sessions.append(df_session_24h)
                 
+                # =======================================================
+                # 💡 2. MEMUAT AGGTRADES HANYA UNTUK HARI YANG DIPILIH
+                # =======================================================
+                # Ambil tanggal dari start_time (misal: "2026-04-01")
+                day_str = start_time.strftime("%Y-%m-%d")
+                
+                # Rute menuju file aggTrades harian tersebut
+                agg_path = DATA_DIR_BASE / "BTCUSDT" / "futures" / "aggtrades" / f"{day_str}.parquet"
+                
+                if agg_path.exists():
+                    # Load secepat kilat menggunakan pandas parquet
+                    df_agg_day = pd.read_parquet(agg_path)
+                    
+                    # Potong rentang waktu agar presisi sejajar dengan Klines
+                    mask_agg = (df_agg_day['datetime'] >= start_time) & (df_agg_day['datetime'] < end_time)
+                    df_agg_session = df_agg_day.loc[mask_agg].copy()
+                    
+                    if not df_agg_session.empty:
+                        list_df_agg_sessions.append(df_agg_session)
+                else:
+                    print(f"⚠️ AggTrades untuk {day_str} belum didownload. Jatuh kembali menggunakan estimasi Klines.")
+                # =======================================================
 
             except Exception as e:
                 print(f"❌ Skip index {idx}: {e}")
                 continue
         
-        
         if not list_df_sessions:
             return numora_loading_chart()
         
-        
-        # Gabungkan potongan-potongan hari tersebut (bisa 1 hari atau banyak hari sekaligus)
+        # Gabungkan potongan-potongan hari tersebut (Klines)
         combined_df             = pd.concat(list_df_sessions, ignore_index=True).sort_values('datetime')
         df_resampled, df_ori    = numora_resampler(combined_df , self.Session_Timeframe, "8h", True)
         
+        # Gabungkan potongan-potongan hari tersebut (AggTrades)
+        combined_agg_df = pd.DataFrame()
+        if list_df_agg_sessions:
+            combined_agg_df = pd.concat(list_df_agg_sessions, ignore_index=True).sort_values('datetime')
+        
+        # Lempar kedua DataFrame ke Deep_Chart
         fig = Deep_Chart(
                 DataFrame_Resample  =   df_resampled, 
                 DataFrame_Ori       =   df_ori, 
+                
+                # 💡 INJEKSI DATA AGGTRADES KE DALAM DEEP CHART!
+                DataFrame_AggTrades =   combined_agg_df, 
+                
                 Show_Aggression     =   True,
                 TPO_Settings        =   dict(
                                             Show            =   True,
@@ -271,11 +263,10 @@ class Chart_State(rx.State):
                                             Block_Size      =   TPO_BLOCK_SIZE,
                                             Ticks_Per_Row   =   TPO_TICKS_PER_ROW,
                                             VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
-                                            Hours_Segment   =   4
+                                            Hours_Segment   =   24
                                         )
             )
             
-        
         return fig
 
 

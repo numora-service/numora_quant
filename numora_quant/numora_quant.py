@@ -86,6 +86,7 @@ class DownloadVisionRequest(BaseModel):
     download_type: str  # Isinya "monthly" atau "daily"
     DATA_DIR:str
     derivative:str
+    data_type:str
 
 
 @fast_api.post("/fast_api/download_vision")
@@ -101,7 +102,8 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
             request.start_date, 
             request.end_date, 
             request.DATA_DIR,
-            request.derivative
+            request.derivative,
+            request.data_type
         )
     else:
         background_tasks.add_task(
@@ -111,7 +113,8 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
             request.start_date, 
             request.end_date, 
             request.DATA_DIR,
-            request.derivative
+            request.derivative,
+            request.data_type
         )
         
     return {

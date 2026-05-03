@@ -13,7 +13,8 @@ def Deep_Chart(
         DataFrame_Resample   :pd.DataFrame, 
         DataFrame_Ori        :pd.DataFrame,
         Show_Aggression      :bool=False,
-        TPO_Settings         :dict={}
+        TPO_Settings         :dict={},
+        DataFrame_AggTrades: pd.DataFrame = None # 💡 TAMBAHKAN PARAMETER INI
         
     )-> go.Figure:
     
@@ -123,13 +124,13 @@ def Deep_Chart(
         
         tpo_results.extend(
                 Segmented_TPO(
-                        DataFrame_Ori, 
-                        TPO_Settings['Symbol'], 
-                        TPO_Settings['Block_Size'],          # TPO_BLOCK_SIZE, 
-                        TPO_Settings['Ticks_Per_Row'],       # TPO_TICKS_PER_ROW, 
-                        TPO_Settings['VA_Percentage'],       # TPO_VALUE_AREA_PERCENT, 
-                        # TPO_Settings['Hours_Segment'],       # 4
-                        24
+                        df_Session      = DataFrame_Ori, 
+                        symbol          = TPO_Settings.get("Symbol"), 
+                        block_size      = TPO_Settings.get("Block_Size"), 
+                        ticks_per_row   = TPO_Settings.get("Ticks_Per_Row"), 
+                        va_percent      = TPO_Settings.get("VA_Percentage"),
+                        hours           = TPO_Settings.get("Hours_Segment"),
+                        df_aggTrades    = DataFrame_AggTrades # 💡 LEMPAR KE TPO GENERATOR
                     
                     )
                 )

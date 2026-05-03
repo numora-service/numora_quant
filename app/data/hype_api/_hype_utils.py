@@ -17,6 +17,7 @@ def setup(base_url=None, skip_ws=False, perp_dexs=None):
     BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
     
     config_path = os.path.join(BASE_DIR, "config.json")
+    
     with open(config_path) as f:
         config = json.load(f)
     account: LocalAccount = eth_account.Account.from_key(get_secret_key(config))

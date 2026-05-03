@@ -295,11 +295,13 @@ def ensure_directory(data_dir: Path, symbol: str, derivative: str, timeframe: st
 
 
 # ==========================================
-# 4A. FUNGSI SIMPAN & PECAH DATA (DAILY - Untuk 1m)
+# 4A. FUNGSI SIMPAN & PECAH DATA (DAILY)
 # ==========================================
-def save_split_daily_parquet(df: pd.DataFrame, symbol: str, derivative: str, timeframe: str, data_dir: Path):
+# 💡 PERBAIKAN: Tambahkan parameter opsional data_type="klines" di akhir parameter
+def save_split_daily_parquet(df: pd.DataFrame, symbol: str, derivative: str, timeframe: str, data_dir: Path, data_type: str = "klines"):
     folder_path = ensure_directory(data_dir, symbol, derivative, timeframe)
 
+    # Lokalisasi Zona Waktu
     if df["datetime"].dt.tz is None:
         df["datetime"] = df["datetime"].dt.tz_localize("UTC")
     else:
@@ -316,9 +318,25 @@ def save_split_daily_parquet(df: pd.DataFrame, symbol: str, derivative: str, tim
         if save_path.exists():
             existing_df = pd.read_parquet(save_path)
             combined_df = pd.concat([existing_df, group_clean])
-            combined_df = combined_df.drop_duplicates(subset=["datetime"]).sort_values("datetime")
+            
+            # ========================================================
+            # 💡 PERCABANGAN DEDUPLIKASI (AMAN DARI DATA LOSS)
+            # ========================================================
+            if data_type == "aggTrades":
+                # Jika data transaksi, filter duplikat pakai ID Transaksi
+                combined_df = combined_df.drop_duplicates(subset=["agg_trade_id"]).sort_values("agg_trade_id")
+            else:
+                # Jika klines, filter pakai datetime seperti biasa
+                combined_df = combined_df.drop_duplicates(subset=["datetime"]).sort_values("datetime")
+                
             combined_df.to_parquet(save_path, index=False)
         else:
+            # Sorting file baru pertama kali
+            if data_type == "aggTrades":
+                group_clean = group_clean.sort_values("agg_trade_id")
+            else:
+                group_clean = group_clean.sort_values("datetime")
+                
             group_clean.to_parquet(save_path, index=False)
 
 
@@ -444,7 +462,7 @@ def process_from_api_path(file_path: str, symbol: str, exchange: str, derivative
 # ==========================================
 # 7. FUNGSI DOWNLOADER BINANCE VISION (BULANAN)
 # ==========================================
-def download_and_process_binance_vision(symbol: str, interval: str, start_date: str, end_date: str, base_data_dir: str, derivative: str):
+def download_and_process_binance_vision(symbol: str, interval: str, start_date: str, end_date: str, base_data_dir: str, derivative: str, data_type: str = "klines"):
     data_dir_obj = Path(base_data_dir)
     symbol = symbol.upper()
     months_to_download = pd.date_range(start=start_date, end=end_date, freq='MS')
@@ -454,19 +472,29 @@ def download_and_process_binance_vision(symbol: str, interval: str, start_date: 
         "close_time", "quote_asset_volume", "number_of_trades", 
         "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume", "ignore"
     ]
+    
+    # 💡 KOLOM KHUSUS AGGTRADES
+    aggtrades_columns = ["agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id", "transact_time", "is_buyer_maker"]
 
-    print(f"\n🚀 Memulai Pipeline Bulanan: {symbol} ({derivative} - {interval})")
+    print(f"\n🚀 Memulai Pipeline Bulanan: {symbol} ({derivative} - {data_type} {interval})")
 
     for dt in months_to_download:
         year_str = dt.strftime('%Y')
         month_str = dt.strftime('%m')
-        file_name = f"{symbol}-{interval}-{year_str}-{month_str}.zip"
         
-        # Logika URL Spot vs Futures
-        if derivative.lower() == "spot":
-            url = f"https://data.binance.vision/data/spot/monthly/klines/{symbol}/{interval}/{file_name}"
+        # 💡 PERCABANGAN URL & NAMA FILE
+        if data_type == "aggTrades":
+            file_name = f"{symbol}-aggTrades-{year_str}-{month_str}.zip"
+            if derivative.lower() == "spot":
+                url = f"https://data.binance.vision/data/spot/monthly/aggTrades/{symbol}/{file_name}"
+            else:
+                url = f"https://data.binance.vision/data/futures/um/monthly/aggTrades/{symbol}/{file_name}"
         else:
-            url = f"https://data.binance.vision/data/futures/um/monthly/klines/{symbol}/{interval}/{file_name}"
+            file_name = f"{symbol}-{interval}-{year_str}-{month_str}.zip"
+            if derivative.lower() == "spot":
+                url = f"https://data.binance.vision/data/spot/monthly/klines/{symbol}/{interval}/{file_name}"
+            else:
+                url = f"https://data.binance.vision/data/futures/um/monthly/klines/{symbol}/{interval}/{file_name}"
         
         print(f"[{year_str}-{month_str}] Mengunduh...", end=" ")
 
@@ -476,28 +504,48 @@ def download_and_process_binance_vision(symbol: str, interval: str, start_date: 
                 with zipfile.ZipFile(BytesIO(response.content)) as z:
                     csv_filename = z.namelist()[0]
                     with z.open(csv_filename) as f:
-                        df = pd.read_csv(f, names=binance_columns, low_memory=False)
                         
-                    if str(df['open_time'].iloc[0]) == 'open_time':
-                        df = df.iloc[1:].reset_index(drop=True)
-
-                    for col in binance_columns:
-                        df[col] = pd.to_numeric(df[col], errors='coerce')
+                        # 💡 PERCABANGAN PEMBACAAN CSV
+                        if data_type == "aggTrades":
+                            df = pd.read_csv(f, names=aggtrades_columns, low_memory=False)
+                            
+                            # Cek header berlebih
+                            if str(df['transact_time'].iloc[0]) == 'transact_time' or str(df['transact_time'].iloc[0]) == 'T':
+                                df = df.iloc[1:].reset_index(drop=True)
+                                
+                            for col in ['price', 'quantity', 'transact_time']:
+                                df[col] = pd.to_numeric(df[col], errors='coerce')
+                            
+                            df = df.dropna(subset=['transact_time'])
+                            
+                            # Konversi boolean string jika ada
+                            if df['is_buyer_maker'].dtype == object:
+                                df['is_buyer_maker'] = df['is_buyer_maker'].astype(str).str.lower().map({'true': True, 'false': False})
+                                
+                            # Buat kolom datetime standar agar bisa dibaca oleh parquet_manager
+                            df['datetime'] = pd.to_datetime(df['transact_time'], unit='ms')
+                            
+                        else:
+                            # LOGIKA KLINES LAMA (TIDAK DISENTUH SAMA SEKALI)
+                            df = pd.read_csv(f, names=binance_columns, low_memory=False)
+                            if str(df['open_time'].iloc[0]) == 'open_time':
+                                df = df.iloc[1:].reset_index(drop=True)
+                            for col in binance_columns:
+                                df[col] = pd.to_numeric(df[col], errors='coerce')
+                            df = df.dropna(subset=['open_time'])
+                            df = normalize_exchange_columns(df, exchange="binance")
                     
-                    df = df.dropna(subset=['open_time'])
-                    df = normalize_exchange_columns(df, exchange="binance")
-                    
-                    # ROUTER: Pilih cara simpan berdasarkan interval
-                    if interval.lower() == "1mo":
-                        # Jika 1 bulan, simpan ke file Tahunan (YYYY.parquet)
-                        save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
-                    elif interval.lower() == "1d":
-                        # Jika 1 hari, simpan ke file Bulanan (YYYY-MM-01.parquet)
-                        save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                    # ROUTER PENGARSIPAN
+                    if data_type == "aggTrades":
+                        # AggTrades ukurannya sangat besar, selalu pecah menjadi harian
+                        save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe="aggTrades", data_dir=data_dir_obj)
                     else:
-                        # Sisanya (1m, 5m, 1h), simpan ke file Harian (YYYY-MM-DD.parquet)
-                        save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
-                        
+                        if interval.lower() == "1mo":
+                            save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        elif interval.lower() == "1d":
+                            save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        else:
+                            save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
                         
                 print("✅ Selesai jadi Parquet!")
             elif response.status_code == 404:
@@ -511,7 +559,7 @@ def download_and_process_binance_vision(symbol: str, interval: str, start_date: 
 # ==========================================
 # 8. FUNGSI DOWNLOADER BINANCE VISION (HARIAN)
 # ==========================================
-def download_and_process_binance_vision_daily(symbol: str, interval: str, start_date: str, end_date: str, base_data_dir: str, derivative: str):
+def download_and_process_binance_vision_daily(symbol: str, interval: str, start_date: str, end_date: str, base_data_dir: str, derivative: str, data_type: str = "klines"):
     data_dir_obj = Path(base_data_dir)
     symbol = symbol.upper()
     days_to_download = pd.date_range(start=start_date, end=end_date, freq='D')
@@ -521,20 +569,30 @@ def download_and_process_binance_vision_daily(symbol: str, interval: str, start_
         "close_time", "quote_asset_volume", "number_of_trades", 
         "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume", "ignore"
     ]
+    
+    # 💡 KOLOM KHUSUS AGGTRADES
+    aggtrades_columns = ["agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id", "transact_time", "is_buyer_maker"]
 
-    print(f"\n🚀 Memulai Pipeline Harian: {symbol} ({derivative} - {interval})")
+    print(f"\n🚀 Memulai Pipeline Harian: {symbol} ({derivative} - {data_type} {interval})")
 
     for dt in days_to_download:
         year_str = dt.strftime('%Y')
         month_str = dt.strftime('%m')
         day_str = dt.strftime('%d')
-        file_name = f"{symbol}-{interval}-{year_str}-{month_str}-{day_str}.zip"
         
-        # Logika URL Spot vs Futures
-        if derivative.lower() == "spot":
-            url = f"https://data.binance.vision/data/spot/daily/klines/{symbol}/{interval}/{file_name}"
+        # 💡 PERCABANGAN URL & NAMA FILE
+        if data_type == "aggTrades":
+            file_name = f"{symbol}-aggTrades-{year_str}-{month_str}-{day_str}.zip"
+            if derivative.lower() == "spot":
+                url = f"https://data.binance.vision/data/spot/daily/aggTrades/{symbol}/{file_name}"
+            else:
+                url = f"https://data.binance.vision/data/futures/um/daily/aggTrades/{symbol}/{file_name}"
         else:
-            url = f"https://data.binance.vision/data/futures/um/daily/klines/{symbol}/{interval}/{file_name}"
+            file_name = f"{symbol}-{interval}-{year_str}-{month_str}-{day_str}.zip"
+            if derivative.lower() == "spot":
+                url = f"https://data.binance.vision/data/spot/daily/klines/{symbol}/{interval}/{file_name}"
+            else:
+                url = f"https://data.binance.vision/data/futures/um/daily/klines/{symbol}/{interval}/{file_name}"
         
         print(f"[{year_str}-{month_str}-{day_str}] Mengunduh...", end=" ")
 
@@ -544,28 +602,46 @@ def download_and_process_binance_vision_daily(symbol: str, interval: str, start_
                 with zipfile.ZipFile(BytesIO(response.content)) as z:
                     csv_filename = z.namelist()[0]
                     with z.open(csv_filename) as f:
-                        df = pd.read_csv(f, names=binance_columns, low_memory=False)
                         
-                    if str(df['open_time'].iloc[0]) == 'open_time':
-                        df = df.iloc[1:].reset_index(drop=True)
-                        
-                    for col in binance_columns:
-                        df[col] = pd.to_numeric(df[col], errors='coerce')
+                        # 💡 PERCABANGAN PEMBACAAN CSV
+                        if data_type == "aggTrades":
+                            df = pd.read_csv(f, names=aggtrades_columns, low_memory=False)
+                            
+                            # Cek header berlebih
+                            if str(df['transact_time'].iloc[0]) == 'transact_time' or str(df['transact_time'].iloc[0]) == 'T':
+                                df = df.iloc[1:].reset_index(drop=True)
+                                
+                            for col in ['price', 'quantity', 'transact_time']:
+                                df[col] = pd.to_numeric(df[col], errors='coerce')
+                            
+                            df = df.dropna(subset=['transact_time'])
+                            
+                            if df['is_buyer_maker'].dtype == object:
+                                df['is_buyer_maker'] = df['is_buyer_maker'].astype(str).str.lower().map({'true': True, 'false': False})
+                                
+                            # Buat kolom datetime standar agar bisa dibaca oleh parquet_manager
+                            df['datetime'] = pd.to_datetime(df['transact_time'], unit='ms')
+                            
+                        else:
+                            # LOGIKA KLINES LAMA (TIDAK DISENTUH)
+                            df = pd.read_csv(f, names=binance_columns, low_memory=False)
+                            if str(df['open_time'].iloc[0]) == 'open_time':
+                                df = df.iloc[1:].reset_index(drop=True)
+                            for col in binance_columns:
+                                df[col] = pd.to_numeric(df[col], errors='coerce')
+                            df = df.dropna(subset=['open_time'])
+                            df = normalize_exchange_columns(df, exchange="binance")
                     
-                    df = df.dropna(subset=['open_time'])
-                    df = normalize_exchange_columns(df, exchange="binance")
-                    
-                    # ROUTER: Pilih cara simpan berdasarkan interval
-                    if interval.lower() == "1mo":
-                        # Jika 1 bulan, simpan ke file Tahunan (YYYY.parquet)
-                        save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
-                    elif interval.lower() == "1d":
-                        # Jika 1 hari, simpan ke file Bulanan (YYYY-MM-01.parquet)
-                        save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                    # ROUTER PENGARSIPAN
+                    if data_type == "aggTrades":
+                        save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe="aggTrades", data_dir=data_dir_obj)
                     else:
-                        # Sisanya (1m, 5m, 1h), simpan ke file Harian (YYYY-MM-DD.parquet)
-                        save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
-                        
+                        if interval.lower() == "1mo":
+                            save_split_yearly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        elif interval.lower() == "1d":
+                            save_split_monthly_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
+                        else:
+                            save_split_daily_parquet(df, symbol=symbol, derivative=derivative, timeframe=interval, data_dir=data_dir_obj)
                         
                 print("✅ Selesai jadi Parquet!")
             elif response.status_code == 404:

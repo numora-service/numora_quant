@@ -14,13 +14,12 @@ class binance_downloader(rx.ComponentState):
     is_downloading: bool = False
     status_message: str = "Siap mengirim instruksi ke API."
     
-    # Catatan: Jika Anda memakai parquet_manager.py yang baru, 
-    # Anda sebenarnya cukup butuh 1 DATA_DIR_BASE saja. 
-    # Tapi saya biarkan ini utuh sesuai kode Anda.
     DATA_DIR_BASE: str = "numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data"
 
-    # Variabel Boolean untuk penentu Spot/Futures
     isSpot: bool = False
+    
+    # 💡 FITUR BARU: Penentu Jenis Data (Default: klines)
+    data_type: str = "klines"
 
     # --- FUNGSI TEMBAK API (MONTHLY) ---
     @rx.event
@@ -44,7 +43,8 @@ class binance_downloader(rx.ComponentState):
                         "end_date": start_date,
                         "download_type": "monthly",
                         "DATA_DIR": self.DATA_DIR_BASE,
-                        "derivative": "spot" if self.isSpot else "futures"
+                        "derivative": "spot" if self.isSpot else "futures",
+                        "data_type": self.data_type # 💡 INJEKSI PARAMETER
                     },
                     timeout=10.0 
                 )
@@ -79,7 +79,8 @@ class binance_downloader(rx.ComponentState):
                         "end_date": start_date,
                         "download_type": "monthly",
                         "DATA_DIR": self.DATA_DIR_BASE,
-                        "derivative": "spot" if self.isSpot else "futures"
+                        "derivative": "spot" if self.isSpot else "futures",
+                        "data_type": self.data_type # 💡 INJEKSI PARAMETER
                     },
                     timeout=10.0 
                 )
@@ -113,7 +114,8 @@ class binance_downloader(rx.ComponentState):
                         "end_date"      : self.selected_from_date,
                         "download_type" : "daily",
                         "DATA_DIR"      : self.DATA_DIR_BASE,
-                        "derivative": "spot" if self.isSpot else "futures"
+                        "derivative"    : "spot" if self.isSpot else "futures",
+                        "data_type"     : self.data_type # 💡 INJEKSI PARAMETER
                     },
                     timeout=10.0
                 )
@@ -133,7 +135,7 @@ class binance_downloader(rx.ComponentState):
             rx.vstack(
                 rx.heading("Data Downloader", size="6"),
                 
-                # --- SYMBOL & MARKET TYPE INPUT (UPDATED) ---
+                # --- SYMBOL & MARKET TYPE INPUT ---
                 rx.hstack(
                     rx.text("Symbol:", font_weight="bold", width="80px"),
                     rx.input(
@@ -156,6 +158,16 @@ class binance_downloader(rx.ComponentState):
                     ),
                     rx.text("Spot", size="2", color=rx.cond(cls.isSpot, "white", "gray"), font_weight=rx.cond(cls.isSpot, "bold", "normal")),
                     
+                    rx.box(width="20px"),
+                    
+                    # 💡 FITUR BARU: Dropdown Data Type (Sangat rapi di sebelah Spot/Futures)
+                    rx.select(
+                        ["klines", "aggTrades"],
+                        value=cls.data_type,
+                        on_change=cls.set_data_type,
+                        width="120px"
+                    ),
+                    
                     align="center",
                     margin_bottom="4"
                 ),
@@ -165,30 +177,16 @@ class binance_downloader(rx.ComponentState):
                     rx.text("Monthly:", font_weight="bold", width="80px"),
                     rx.vstack(
                         rx.text("from", size="1", color="gray"),
-                        rx.input(   
-                            type="month",
-                            default_value=cls.selected_from_month,
-                            on_blur=cls.set_selected_from_month,
-                        ),
+                        rx.input(type="month", default_value=cls.selected_from_month, on_blur=cls.set_selected_from_month),
                         spacing="0"
                     ),
                     rx.vstack(
                         rx.text("to", size="1", color="gray"),
-                        rx.input(   
-                            type="month",
-                            default_value=cls.selected_to_month,
-                            on_blur=cls.set_selected_to_month,
-                        ),
+                        rx.input(type="month", default_value=cls.selected_to_month, on_blur=cls.set_selected_to_month),
                         spacing="0"
                     ),
-                    rx.button(
-                        "Get Month Data", 
-                        on_click=cls.fetch_monthly_data,
-                        loading=cls.is_downloading, 
-                        color_scheme="cyan"
-                    ),
-                    align="end",
-                    spacing="3",
+                    rx.button("Get Month Data", on_click=cls.fetch_monthly_data, loading=cls.is_downloading, color_scheme="cyan"),
+                    align="end", spacing="3",
                 ),
                 
                 # --- MONTHLY 1D SECTION ---
@@ -196,30 +194,16 @@ class binance_downloader(rx.ComponentState):
                     rx.text("Monthly 1D:", font_weight="bold", width="80px"),
                     rx.vstack(
                         rx.text("from", size="1", color="gray"),
-                        rx.input(   
-                            type="month",
-                            default_value=cls.selected_from_month,
-                            on_blur=cls.set_selected_from_month,
-                        ),
+                        rx.input(type="month", default_value=cls.selected_from_month, on_blur=cls.set_selected_from_month),
                         spacing="0"
                     ),
                     rx.vstack(
                         rx.text("to", size="1", color="gray"),
-                        rx.input(   
-                            type="month",
-                            default_value=cls.selected_to_month,
-                            on_blur=cls.set_selected_to_month,
-                        ),
+                        rx.input(type="month", default_value=cls.selected_to_month, on_blur=cls.set_selected_to_month),
                         spacing="0"
                     ),
-                    rx.button(
-                        "Get Month Data", 
-                        on_click=cls.fetch_monthly_dataSession,
-                        loading=cls.is_downloading, 
-                        color_scheme="cyan"
-                    ),
-                    align="end",
-                    spacing="3",
+                    rx.button("Get Month Data", on_click=cls.fetch_monthly_dataSession, loading=cls.is_downloading, color_scheme="cyan"),
+                    align="end", spacing="3",
                 ),
                 
                 # --- DAILY SECTION ---
@@ -227,30 +211,16 @@ class binance_downloader(rx.ComponentState):
                     rx.text("Daily:", font_weight="bold", width="80px"),
                     rx.vstack(
                         rx.text("from", size="1", color="gray"),
-                        rx.input(
-                            type="date",
-                            default_value=cls.selected_from_date,
-                            on_blur=cls.set_selected_from_date,
-                        ),
+                        rx.input(type="date", default_value=cls.selected_from_date, on_blur=cls.set_selected_from_date),
                         spacing="0"
                     ),
                     rx.vstack(
                         rx.text("to", size="1", color="gray"),
-                        rx.input(
-                            type="date",
-                            default_value=cls.selected_to_date,
-                            on_blur=cls.set_selected_to_date,
-                        ),
+                        rx.input(type="date", default_value=cls.selected_to_date, on_blur=cls.set_selected_to_date),
                         spacing="0"
                     ),
-                    rx.button(
-                        "Get Date Data", 
-                        on_click=cls.fetch_daily_data,
-                        loading=cls.is_downloading, 
-                        color_scheme="blue"
-                    ),
-                    align="end",
-                    spacing="3"
+                    rx.button("Get Date Data", on_click=cls.fetch_daily_data, loading=cls.is_downloading, color_scheme="blue"),
+                    align="end", spacing="3"
                 ),
                 
                 # --- STATUS MESSAGE ---
