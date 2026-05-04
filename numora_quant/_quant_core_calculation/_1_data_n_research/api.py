@@ -30,7 +30,17 @@ from typing import Any
 import pandas as pd
 
 from .cache import FeatureCache, make_cache_key
-from .features.registry import FEATURE_REGISTRY, apply_features
+# Penting: import package `features` (bukan langsung registry) untuk memicu
+# side-effect side: registrasi TPO/VP/Footprint + auto-discovery custom plugin.
+from . import features as _features_pkg  # noqa: F401
+from .features.registry import (
+    FEATURE_REGISTRY,
+    UnknownFeatureError,
+    apply_features,
+    get_feature,
+    list_features,
+    resolve_name,
+)
 from .io.base import DataSource, DataSourceError
 from .io.parquet_store import ParquetStore
 from .normalize.schema import (
@@ -52,21 +62,14 @@ def _to_utc(ts) -> pd.Timestamp:
 # =============================================================================
 _DEFAULT_DATA_DIR = Path("./_offline_data")
 
-# Set fitur yang punya handler khusus (butuh segmenting / parameter ekstra).
-_PARAMETRIC_SPECIAL = {"tpo", "vp", "volume_profile", "footprint"}
-
-# Default params kalau user tidak menyediakan.
-_DEFAULT_PARAMS = {
-    "tpo": {
-        "block_size": "30min",
-        "ticks_per_row": 1000,
-        "va_percent": 70,
-        "hours_segment": 24,
-    },
-    "footprint": {
-        "imbalance_threshold": 3.0,
-        "min_volume_per_level": 1.0,
-    },
+# Default segment params (dipakai untuk Segmented_TPO satu kali, di-share antar
+# TPO/VP/Footprint dan plugin segmented lain). User bisa override via
+# params={"_segment": {...}} atau lewat default_params spec masing-masing.
+_SEGMENT_DEFAULTS = {
+    "block_size": "30min",
+    "ticks_per_row": 1000,
+    "va_percent": 70,
+    "hours_segment": 24,
 }
 
 
@@ -86,95 +89,32 @@ def _resolve_source(source: str) -> DataSource:
 
 
 # =============================================================================
-#  TIER 2/3 SPECIAL HANDLERS
+#  SEGMENTED RUNNER (TPO/VP/Footprint + plugin segmented user)
 # =============================================================================
-def _apply_tpo_features(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
-    """Tambahkan kolom tpo_poc/tpo_vah/tpo_val ke df (forward-fill per segment).
-
-    Pure compute (no Plotly). Pakai Segmented_TPO + Generate_Value_Area dari
-    _tpo_compute. Tidak mengubah logika TPO existing — hanya membungkus.
-    """
-    from .features._tpo_compute import Segmented_TPO  # lazy: hindari Plotly
+def _build_segments(
+    df: pd.DataFrame, segment_params: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """Compute Segmented_TPO sekali — di-share semua feature segmented."""
+    from .features._tpo_compute import Segmented_TPO  # lazy: avoid Plotly
 
     if df.empty:
-        df = df.assign(tpo_poc=pd.NA, tpo_vah=pd.NA, tpo_val=pd.NA)
-        return df
+        return None
 
-    block_size = params.get("block_size", "30min")
-    ticks_per_row = params.get("ticks_per_row", 1000)
-    va_percent = params.get("va_percent", 70)
-    hours_segment = params.get("hours_segment", 24)
-
+    p = {**_SEGMENT_DEFAULTS, **segment_params}
     symbol = (
         str(df["symbol"].iloc[0]) if "symbol" in df.columns and len(df) else "UNKNOWN"
     )
-
     try:
-        segments = Segmented_TPO(
-            df, symbol, block_size, ticks_per_row, va_percent, hours_segment
+        return Segmented_TPO(
+            df,
+            symbol,
+            p["block_size"],
+            p["ticks_per_row"],
+            p["va_percent"],
+            p["hours_segment"],
         )
     except Exception:
-        df = df.assign(tpo_poc=pd.NA, tpo_vah=pd.NA, tpo_val=pd.NA)
-        return df
-
-    out = df.copy()
-    out["tpo_poc"] = pd.NA
-    out["tpo_vah"] = pd.NA
-    out["tpo_val"] = pd.NA
-    out["vp_poc"] = pd.NA
-    out["vp_vah"] = pd.NA
-    out["vp_val"] = pd.NA
-
-    seg_hours = pd.Timedelta(hours=hours_segment)
-    for seg in segments:
-        try:
-            seg_start = pd.to_datetime(seg.get("Anchor_Time"), utc=True)
-        except Exception:
-            continue
-        seg_end = seg_start + seg_hours
-        mask = (out["datetime"] >= seg_start) & (out["datetime"] < seg_end)
-        out.loc[mask, "tpo_poc"] = seg.get("TPO_Poc")
-        out.loc[mask, "tpo_vah"] = seg.get("TPO_Vah")
-        out.loc[mask, "tpo_val"] = seg.get("TPO_Val")
-        out.loc[mask, "vp_poc"] = seg.get("VP_Poc")
-        out.loc[mask, "vp_vah"] = seg.get("VP_Vah")
-        out.loc[mask, "vp_val"] = seg.get("VP_Val")
-
-    return out
-
-
-def _apply_footprint_features(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
-    """Tambahkan 8 kolom FOOTPRINT_FEATURES ke df."""
-    from .features._tpo_compute import Segmented_TPO  # lazy
-    from .features.footprint import add_footprint_columns_from_segments
-
-    if df.empty:
-        return df
-
-    block_size = params.get("block_size", "30min")
-    ticks_per_row = params.get("ticks_per_row", 1000)
-    va_percent = params.get("va_percent", 70)
-    hours_segment = params.get("hours_segment", 24)
-    threshold = params.get("imbalance_threshold", 3.0)
-    min_vol = params.get("min_volume_per_level", 1.0)
-
-    symbol = (
-        str(df["symbol"].iloc[0]) if "symbol" in df.columns and len(df) else "UNKNOWN"
-    )
-
-    try:
-        segments = Segmented_TPO(
-            df, symbol, block_size, ticks_per_row, va_percent, hours_segment
-        )
-    except Exception:
-        return df
-
-    return add_footprint_columns_from_segments(
-        df,
-        segments,
-        imbalance_threshold=threshold,
-        min_volume_per_level=min_vol,
-    )
+        return None
 
 
 # =============================================================================
@@ -271,43 +211,64 @@ class FeatureLoader:
         features: list[str],
         params: dict[str, dict[str, Any]],
     ) -> pd.DataFrame:
+        """Generic plug-and-play runner.
+
+        Alur:
+            1. Resolve nama (alias → canonical), skip yang tidak dikenal.
+            2. Pisahkan column-wise vs segmented berdasarkan spec.is_segmented.
+            3. Apply column-wise via apply_features().
+            4. Kalau ada segmented, build Segmented_TPO 1x → loop apply.
+        """
         if df.empty or not features:
             return df
 
-        # Pisahkan registry-feature vs special TPO/VP/Footprint.
-        registry_names = [f for f in features if f in FEATURE_REGISTRY]
-        special_names = [f for f in features if f in _PARAMETRIC_SPECIAL]
+        column_specs = []
+        segmented_specs = []
+        for raw in features:
+            try:
+                spec = get_feature(raw)
+            except UnknownFeatureError:
+                continue
+            if spec.is_segmented:
+                segmented_specs.append(spec)
+            else:
+                column_specs.append(spec)
 
         out = df
 
-        # Registry features (saat ini: aggression z-score)
-        if registry_names:
-            out = apply_features(out, registry_names, params)
+        # ---- Column-wise (Tier 2 generik) ----
+        if column_specs:
+            out = apply_features(
+                out, [s.name for s in column_specs], params, skip_segmented=True
+            )
 
-        # Special: TPO
-        if any(n in {"tpo"} for n in special_names):
-            tpo_params = {**_DEFAULT_PARAMS["tpo"], **params.get("tpo", {})}
-            out = _apply_tpo_features(out, tpo_params)
+        # ---- Segmented (Tier 3) ----
+        if segmented_specs:
+            seg_params = {**_SEGMENT_DEFAULTS, **params.get("_segment", {})}
+            # User boleh override via params["tpo"]["block_size"] dst — ambil yang ada.
+            for key in ("block_size", "ticks_per_row", "va_percent", "hours_segment"):
+                for fname in ("tpo", "vp", "footprint"):
+                    if fname in params and key in params[fname]:
+                        seg_params[key] = params[fname][key]
 
-        # Special: Volume Profile (alias vp / volume_profile)
-        # Catatan: _apply_tpo_features sudah menulis vp_poc/vp_vah/vp_val
-        # sekaligus tpo_*. Jadi kalau user minta VP tanpa TPO, kita panggil
-        # _apply_tpo_features sekali dan biarkan kolom tpo_* ada.
-        if (
-            any(n in {"vp", "volume_profile"} for n in special_names)
-            and "vp_poc" not in out.columns
-        ):
-            vp_params = {**_DEFAULT_PARAMS["tpo"], **params.get("vp", {})}
-            out = _apply_tpo_features(out, vp_params)
+            segments = _build_segments(out, seg_params)
+            if segments is None:
+                # Tetap tulis kolom NA supaya schema downstream stabil.
+                for spec in segmented_specs:
+                    spec.validate_input(out)
+                    for col in spec.columns:
+                        if col not in out.columns:
+                            out[col] = pd.NA
+                return out
 
-        # Special: Footprint
-        if "footprint" in special_names:
-            fp_params = {
-                **_DEFAULT_PARAMS["tpo"],
-                **_DEFAULT_PARAMS["footprint"],
-                **params.get("footprint", {}),
-            }
-            out = _apply_footprint_features(out, fp_params)
+            for spec in segmented_specs:
+                spec.validate_input(out)
+                merged_params = {
+                    **spec.default_params,
+                    **seg_params,
+                    **params.get(spec.name, {}),
+                }
+                out = spec.apply(out, segments, **merged_params)
 
         return out
 

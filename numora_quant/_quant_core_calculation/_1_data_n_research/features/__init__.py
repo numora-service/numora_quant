@@ -41,9 +41,26 @@ from .volume_profile import (
 from .registry import (
     FEATURE_REGISTRY,
     FeatureSpec,
+    SegmentedFeatureSpec,
     list_features,
+    feature_catalog,
     apply_features,
+    combine_features,
+    register_feature,
+    register_spec,
+    get_feature,
+    load_plugin_features,
+    MissingColumnError,
+    FeatureConflictError,
+    UnknownFeatureError,
 )
+
+# Side-effect import: register TPO/VP/Footprint sebagai SegmentedFeatureSpec.
+from . import segmented as _segmented  # noqa: F401
+
+# Side-effect import: auto-discover folder custom/ + plugin entry-points.
+# Aman dipanggil ulang — idempotent.
+load_plugin_features()
 
 __all__ = [
     # TPO compute
@@ -61,9 +78,19 @@ __all__ = [
     # Volume profile
     "generate_volume_profile",
     "generate_developing_vp",
-    # Registry
+    # Registry (Tahap 6 plug-and-play)
     "FEATURE_REGISTRY",
     "FeatureSpec",
+    "SegmentedFeatureSpec",
     "list_features",
+    "feature_catalog",
     "apply_features",
+    "combine_features",
+    "register_feature",
+    "register_spec",
+    "get_feature",
+    "load_plugin_features",
+    "MissingColumnError",
+    "FeatureConflictError",
+    "UnknownFeatureError",
 ]

@@ -3,6 +3,12 @@ from   plotly.subplots import make_subplots
 
 import pandas as pd
 
+# Tahap 7: numora_resampler dipindah ke pillar1/resampler.py.
+# Re-export di sini supaya kode lama tetap bisa `from research_chart_figures
+# import numora_resampler` tanpa modifikasi.
+from numora_quant._quant_core_calculation._1_data_n_research.resampler import (
+    numora_resampler,  # noqa: F401  (re-exported untuk backward-compat)
+)
 
 
 
@@ -160,29 +166,8 @@ def Deep_Chart(
 
 
 
-def numora_resampler(df: pd.DataFrame, TF: str = "30min", offset: str = "8h", aggression:bool = False) -> pd.DataFrame:
-    
-    # ['open', 'high', 'low', 'close', 'volume', 'close_time', 'quote_asset_volume', 'number_of_trades', 'taker_buy_base_asset_volume', 'taker_buy_quote_asset_volume', 'ignore', 'datetime']
-    
-    ohlc_dict = {
-            "open": "first" , "high": "max"     , "high": "max",
-            "low": "min"    , "close": "last"   , 'volume': 'sum'
-        }
-    
-    if aggression:
-        ohlc_dict['number_of_trades'] = 'sum'
-        ohlc_dict['taker_buy_base_asset_volume'] = 'sum' 
-        # ohlc_dict['taker_sell_vol'] = 'sum'
-        
-        
-    
-    df_ori             = df.copy()
-    df_ori['datetime'] = pd.to_datetime(df_ori['datetime'])
-    df_resampled       = df_ori.resample(TF, on='datetime', offset=offset).agg(ohlc_dict).dropna().reset_index()
-    
-    # print("Resample", df_resampled)
-
-    return df_resampled, df_ori
+# numora_resampler() dipindah ke numora_quant._quant_core_calculation
+# ._1_data_n_research.resampler — di-re-export di atas untuk backward-compat.
 
 
 
