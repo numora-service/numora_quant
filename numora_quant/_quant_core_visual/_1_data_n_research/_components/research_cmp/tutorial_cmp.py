@@ -104,13 +104,34 @@ def _step1_data() -> rx.Component:
             spacing="3",
             width="100%",
         ),
+        rx.hstack(
+            rx.checkbox(
+                "Offline mode (parquet only, tanpa Binance API)",
+                checked=TutorialState.offline_only,
+                on_change=TutorialState.toggle_offline_only,
+                color_scheme="jade",
+            ),
+            rx.spacer(),
+            rx.cond(
+                TutorialState.offline_only,
+                rx.badge("OFFLINE", color_scheme="jade", variant="soft"),
+                rx.badge("LIVE (butuh Binance API)", color_scheme="orange", variant="soft"),
+            ),
+            width="100%",
+            align="center",
+        ),
         rx.code_block(
             (
-                "from numora_quant._quant_core_calculation._1_data_n_research.api "
-                "import load_features\n\n"
-                "df_raw = load_features(\n"
-                "    symbol='BTCUSDT', timeframe='1m',\n"
-                "    start='2026-01-01', end='2026-04-30',\n"
+                "# Mode offline (default) — langsung baca parquet:\n"
+                "loader.store.read_range(\n"
+                "    'BTCUSDT', '1m',\n"
+                "    '2026-01-01', '2026-04-30',\n"
+                "    derivative='futures',\n"
+                ")\n\n"
+                "# Mode live — fallback ke Binance API kalau parquet kosong:\n"
+                "loader.load_features(\n"
+                "    'BTCUSDT', '1m',\n"
+                "    '2026-01-01', '2026-04-30',\n"
                 "    features=[], derivative='futures',\n"
                 ")"
             ),

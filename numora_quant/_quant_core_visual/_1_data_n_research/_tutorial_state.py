@@ -22,7 +22,7 @@ import plotly.graph_objects as go
 import reflex as rx
 
 # === Pilar 1 — Calculation imports ===
-from numora_quant._quant_core_calculation._1_data_n_research.api import load_features
+from numora_quant._quant_core_calculation._1_data_n_research.api import FeatureLoader
 from numora_quant._quant_core_calculation._1_data_n_research.resampler import (
     resample_with_features,
 )
@@ -34,11 +34,28 @@ from numora_quant._quant_core_calculation._1_data_n_research.analytics import (
     hit_rate,
     kmeans_regime,
 )
-
-
-DATA_DIR = Path(
-    "numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data"
+from numora_quant._quant_core_calculation._1_data_n_research.normalize.schema import (
+    add_deterministic_features,
+    validate_ohlcv,
 )
+
+
+# Path absolut ke folder offline parquet (relatif ke root repo).
+# Penting: api.FeatureLoader default-nya pakai './_offline_data' yang relatif ke
+# CWD — kalau Reflex dijalankan dari root repo, path itu salah dan loader bakal
+# fallback ke Binance API. Jadi kita inject DATA_DIR eksplisit ke loader.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DATA_DIR = _REPO_ROOT / "numora_quant" / "_quant_core_calculation" / "_1_data_n_research" / "_offline_data"
+
+# Loader singleton — re-use cache di RAM antar run.
+_LOADER: FeatureLoader | None = None
+
+
+def _get_loader() -> FeatureLoader:
+    global _LOADER
+    if _LOADER is None:
+        _LOADER = FeatureLoader(data_dir=DATA_DIR)
+    return _LOADER
 
 
 class TutorialState(rx.State):
@@ -53,6 +70,10 @@ class TutorialState(rx.State):
 
     # Step 2 — Feature picker (dipakai feature_checkbox_grid)
     selected_features: list[str] = ["vwap", "ema", "bollinger", "aggression"]
+
+    # Mode offline-only: kalau True, tidak akan fallback ke Binance API.
+    # Default True karena environment user belum tentu punya akses Binance.
+    offline_only: bool = True
 
     # Step 3 — Timeframe picker (dipakai timeframe_picker)
     selected_timeframe: str = "1D"
@@ -121,6 +142,10 @@ class TutorialState(rx.State):
     def set_end_date(self, value: str):
         self.end_date = value
 
+    @rx.event
+    def toggle_offline_only(self, value: bool):
+        self.offline_only = bool(value)
+
     # ===================================================================
     # PIPELINE
     # ===================================================================
@@ -134,19 +159,37 @@ class TutorialState(rx.State):
 
         try:
             # ===== STEP 1 — AMBIL DATA =====
-            df_raw = load_features(
-                symbol=self.symbol,
-                timeframe=self.base_timeframe,
-                start=self.start_date,
-                end=self.end_date,
-                features=[],  # raw OHLCV dulu
-                derivative=self.derivative,
-            )
+            loader = _get_loader()
+            if self.offline_only:
+                # Hanya baca dari parquet — tanpa fallback ke Binance API.
+                df_raw = loader.store.read_range(
+                    self.symbol,
+                    self.base_timeframe,
+                    self.start_date,
+                    self.end_date,
+                    derivative=self.derivative,
+                )
+                # Mirror normalisasi yang dilakukan FeatureLoader.load_features
+                # supaya schema downstream konsisten (datetime UTC, deterministik features).
+                if not df_raw.empty:
+                    df_raw = validate_ohlcv(df_raw, strict=False)
+                    df_raw = add_deterministic_features(df_raw)
+            else:
+                df_raw = loader.load_features(
+                    self.symbol,
+                    self.base_timeframe,
+                    self.start_date,
+                    self.end_date,
+                    features=[],
+                    derivative=self.derivative,
+                )
             self.n_rows_raw = len(df_raw)
             if df_raw.empty:
                 self.status_message = (
-                    f"⚠️ Data kosong untuk {self.symbol} {self.start_date}→{self.end_date}. "
-                    f"Pastikan parquet sudah di-seed atau koneksi Binance aktif."
+                    f"⚠️ Data kosong untuk {self.symbol} {self.base_timeframe} "
+                    f"{self.start_date}→{self.end_date}. "
+                    f"Pastikan file parquet ada di {DATA_DIR}/{self.symbol}/"
+                    f"{self.derivative}/{self.base_timeframe}/, atau matikan mode offline."
                 )
                 self.is_running = False
                 yield
