@@ -114,7 +114,42 @@ File `tpo.py` (1126 baris) campur compute & figure. Kita pisah:
 - **Tetap di `features/tpo.py`** → fungsi compute (calculate_tpo_full, calculate_value_area, dll)
 - **Pindah ke `_visual/_1_data_n_research/figures/footprint_figure.py`** → `Footprint_Figure`, `Footprint_Figure_Dynamic`, dan figure-figure Plotly lainnya
 
-### 🔜 Tahap 3 — Update Consumer Imports
+### ✅ Tahap 2 — Split Compute vs Visual [SELESAI]
+- [x] `features/_tpo_compute.py` (pure compute) + `features/tpo.py` (shim) + `_visual/.../figures/tpo_figures.py` (Plotly)
+- [x] `features/footprint.py` dengan extract metric numerik (imbalance, stacked, delta/level)
+- [x] `features/volume_profile.py` (re-export tpovp)
+- [x] `features/registry.py` dengan FEATURE_REGISTRY (mulai dgn aggression z-score)
+- [x] Snapshot test: parity Ultra_TPO new vs old PASSED
+- [x] 6 pytest test PASSED, commit `a141dc5`
+
+### ✅ Tahap 3 — IO + Cache + Pipeline [SELESAI]
+Bangun pintu data tunggal `load_features()` dengan pipeline lengkap:
+- [x] `io/base.py` — Protocol `DataSource` + exception hierarchy
+- [x] `io/binance_api.py` — REST adapter (Spot + USDⓈ-M Futures) dengan paginasi 1000 candle
+- [x] `io/parquet_store.py` — facade tipis di atas parquete_manager (read_range, write_yearly, upsert)
+- [x] `cache.py` — `FeatureCache` L1 RAM (LRU 32 entry) + L2 disk parquet
+- [x] `api.py` — `FeatureLoader.load_features(...)` orchestrator pipeline
+- [x] TPO/VP/Footprint handler khusus (segmenting + parameter custom)
+- [x] 5 pytest test PASSED (schema, parquet round-trip, cache hit/miss, end-to-end, aggression-only)
+
+Contoh pemakaian dari Pilar 2/UI:
+```python
+from numora_quant._quant_core_calculation._1_data_n_research.api import load_features
+
+features = load_features(
+    symbol="BTCUSDT", timeframe="5m",
+    start="2025-01-01", end="2025-01-31",
+    features=["aggression", "tpo", "vp", "footprint"],
+    source="binance", derivative="spot",
+    params={
+        "tpo": {"block_size": "30min", "ticks_per_row": 1000, "va_percent": 70, "hours_segment": 24},
+        "footprint": {"imbalance_threshold": 3.0},
+    },
+)
+# features punya kolom: tpo_poc, vp_poc, fp_imbalance_buy_max, delta_zscore, dst.
+```
+
+### 🔜 Tahap 4 — Update Consumer Imports
 Update import di file UI:
 - `research_chart_opt.py`
 - `research_chart_figures.py`
@@ -123,7 +158,7 @@ Update import di file UI:
 
 Pola: dari `from ...research_cmp_helper.TPO import ...` → `from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import ...`
 
-### 🔜 Tahap 4 — Cleanup
+### 🔜 Tahap 5 — Cleanup
 Setelah UI verified jalan dengan import baru selama beberapa hari:
 - Hapus folder `research_cmp_helper/`
 - Hapus file `*copy*.py`, `*backup*.py`
@@ -195,22 +230,27 @@ features = load_features(
 - [x] File compute existing di-copy byte-identical ke `features/`
 - [x] Commit & push
 
-### Tahap 2 — Split Compute vs Visual [🔜]
-- [ ] Pisah `tpo.py`: hapus fungsi `*_Figure*` dari sini, pindah ke `figures/footprint_figure.py`
-- [ ] Buat `features/footprint.py` dengan compute numerik (imbalance, stacked, delta per level)
-- [ ] Buat `features/volume_profile.py` (extract dari `tpovp.py`)
-- [ ] Buat `features/registry.py` dengan FEATURE_REGISTRY
-- [ ] Snapshot test: figure & data hasilnya identik dengan versi lama
+### Tahap 2 — Split Compute vs Visual [✅ SELESAI]
+- [x] Pisah `tpo.py`: shim re-export, compute di `_tpo_compute.py`, figure di `_visual/.../figures/tpo_figures.py`
+- [x] `features/footprint.py` dengan compute numerik (imbalance, stacked, delta per level)
+- [x] `features/volume_profile.py` (extract dari `tpovp.py`)
+- [x] `features/registry.py` dengan FEATURE_REGISTRY
+- [x] Snapshot test: parity Ultra_TPO new vs old PASSED
 
-### Tahap 3 — Pipeline & UI Wire-up [🔜]
-- [ ] Implementasi `io/sources/binance_api.py` (REST historis)
-- [ ] Implementasi `io/parquet_store.py` (refactor `parquete_manager.py`)
-- [ ] Implementasi `cache.py` (L1 RAM + L2 disk)
-- [ ] Implementasi `api.py` `load_features()`
-- [ ] Update import di komponen UI
+### Tahap 3 — Pipeline & IO [✅ SELESAI]
+- [x] Implementasi `io/base.py` (Protocol DataSource)
+- [x] Implementasi `io/binance_api.py` (REST historis Spot + USDⓈ-M Futures)
+- [x] Implementasi `io/parquet_store.py` (facade tipis ParquetStore)
+- [x] Implementasi `cache.py` (L1 RAM LRU + L2 disk parquet)
+- [x] Implementasi `api.py` `load_features()` + handler TPO/VP/Footprint
+- [x] 5 pytest test PASSED
+
+### Tahap 4 — UI Wire-up [🔜]
+- [ ] Update import di komponen UI yang masih pakai parquete_manager langsung
+- [ ] Pakai `load_features()` di Reflex state, gantikan akses Parquet langsung
 - [ ] Test UI: chart tampil identik
 
-### Tahap 4 — Cleanup [🔜]
+### Tahap 5 — Cleanup [🔜]
 - [ ] Hapus folder `research_cmp_helper/` lama
 - [ ] Hapus file `*copy*.py`, `*backup*.py`
 - [ ] Hapus folder kosong `app/_quant_core_calculation/`
