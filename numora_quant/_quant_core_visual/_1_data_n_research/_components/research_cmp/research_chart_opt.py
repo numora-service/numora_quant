@@ -9,9 +9,11 @@ import  plotly.graph_objects as go
 from reflex.components.plotly.plotly import Point 
 from datetime import datetime, date, timedelta      
 from pathlib import Path
-from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import (
-    # read_daily_parquet,
-    read_monthly_parquet,
+# Pintu tunggal Pilar 1 (load_features) via adapter UI.
+# Adapter otomatis fallback ke read_monthly_parquet legacy bila parquet baru
+# belum di-seed → UI tidak pernah crash karena migrasi.
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.feature_adapter import (
+    load_monthly_df,
 )
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_figures import (
     numora_template_style_candleStick_trace,
@@ -59,12 +61,14 @@ class Chart_State(rx.State):
 
         
         try: 
-            df = read_monthly_parquet(
-                data_dir    = DATA_DIR_BASE, 
-                symbol      = "BTCUSDT", 
-                derivative  = "futures", 
-                timeframe   = "1m", 
-                year_month  = target_date
+            # Pilar 1 pintu tunggal: load_features() → fallback legacy parquet
+            # (Asia/Makassar tz dipertahankan — sama dgn perilaku UI lama).
+            df = load_monthly_df(
+                symbol      = "BTCUSDT",
+                timeframe   = "1m",
+                year_month  = target_date,
+                derivative  = "futures",
+                data_dir    = DATA_DIR_BASE,
             )
             
             if df.empty:

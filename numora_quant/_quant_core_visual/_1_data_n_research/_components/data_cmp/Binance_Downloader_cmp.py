@@ -1,6 +1,17 @@
+import os
 import reflex as rx
 import httpx 
 from datetime import date, timedelta
+
+
+def _backend_url(path: str) -> str:
+    """Build URL ke FastAPI internal lewat env var (Tahap 5).
+
+    Default ke localhost:8000 untuk dev. Set FASTAPI_INTERNAL_BASE_URL
+    pada deployment production.
+    """
+    base = os.environ.get("FASTAPI_INTERNAL_BASE_URL", "http://localhost:8000")
+    return f"{base.rstrip('/')}/{path.lstrip('/')}"
 
 class binance_downloader(rx.ComponentState):
     symbol: str = "BTCUSDT"
@@ -30,7 +41,7 @@ class binance_downloader(rx.ComponentState):
         
         start_date = f"{self.selected_from_month}-01"
         end_date = f"{self.selected_to_month}-01"
-        url = "http://localhost:8000/fast_api/download_vision" 
+        url = _backend_url("/fast_api/download_vision")
         
         async with httpx.AsyncClient() as client:
             try:
@@ -66,7 +77,7 @@ class binance_downloader(rx.ComponentState):
         
         start_date = f"{self.selected_from_month}-01"
         end_date = f"{self.selected_to_month}-01"
-        url = "http://localhost:8000/fast_api/download_vision" 
+        url = _backend_url("/fast_api/download_vision")
         
         async with httpx.AsyncClient() as client:
             try:
@@ -101,7 +112,7 @@ class binance_downloader(rx.ComponentState):
         self.status_message = f"🔄 Mengirim instruksi Harian ke FastAPI..."
         yield
         
-        url = "http://localhost:8000/fast_api/download_vision"
+        url = _backend_url("/fast_api/download_vision")
         
         async with httpx.AsyncClient() as client:
             try:
