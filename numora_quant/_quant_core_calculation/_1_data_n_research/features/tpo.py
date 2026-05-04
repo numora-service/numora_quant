@@ -1,21 +1,17 @@
 """
-TPO module — backward-compatible facade.
+TPO module — single source of truth (post-Tahap 5).
 
-File ini adalah SHIM yang re-export fungsi compute dari _tpo_compute.py
-dan figure dari _visual/.../figures/tpo_figures.py. Tujuannya supaya semua
-import existing seperti:
+File ini SHIM yang re-export fungsi compute dari `_tpo_compute.py` dan figure
+dari `_quant_core_visual/_1_data_n_research/figures/tpo_figures.py`.
 
-    from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_cmp_helper.TPO import (
-        Segmented_TPO, Ultra_TPO, TPO_Figure, Footprint_Figure, ...
-    )
-
-dan import baru:
+Import pattern (Pilar 2/3/4 dan UI):
 
     from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import (
         Segmented_TPO, Ultra_TPO, TPO_Figure, Footprint_Figure, ...
     )
 
-semuanya tetap bekerja TANPA mengubah satu baris pun consumer code.
+Folder lama `research_cmp_helper/` sudah dihapus pada Tahap 5; satu pintu
+untuk semua konsumen sekarang adalah modul ini.
 
 Pemisahan internal:
     - Pure compute (Segmented_TPO, Ultra_TPO, Generate_Value_Area)

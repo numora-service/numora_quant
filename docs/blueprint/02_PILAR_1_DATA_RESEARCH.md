@@ -172,11 +172,30 @@ UI Reflex sekarang masuk lewat **pintu tunggal Pilar 1** dengan strategi *non-br
 
 **Tidak diubah:** logika TPO/VP/Aggression/Footprint, schema parquet, fungsi `numora_resampler`. Sesuai prinsip *Move, Don't Rewrite*.
 
-### 🔜 Tahap 5 — Cleanup
-Setelah UI verified jalan dengan import baru selama beberapa hari:
-- Hapus folder `research_cmp_helper/`
-- Hapus file `*copy*.py`, `*backup*.py`
-- Hapus folder duplikat `app/_quant_core_calculation/`
+### ✅ Tahap 5 — Cleanup [SELESAI]
+
+Migrasi Pilar 1 sekarang **bersih**: tidak ada lagi modul ganda, tidak ada hardcoded host, tidak ada bug `rx.event`.
+
+**Yang dihapus permanen:**
+- Folder `numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_cmp_helper/` (5 file: TPO.py, TPO_hist.py, tpovp.py, Aggression.py, PriceLevel.py)
+- `data_cmp_helper/parquete_manager copy.py`
+- `research_cmp/research_BTC_chart_cmp backup.py`
+- `research_cmp/research_chart_opt copy.py` & `research_chart_opt copy 2.py`
+
+**Bug fix:**
+- `Upload_cmp.py` — 3 method handler hilang `@` decorator (`Preview`, `Cancel_Upload`, `validate_n_create_parquete`) → sebelum perbaikan handler tidak teregistrasi sebagai event Reflex.
+
+**Konfigurasi (config-driven):**
+- 4 hardcoded `http://localhost:8000` di `Binance_Downloader_cmp.py` & `Upload_cmp.py` diganti env var `FASTAPI_INTERNAL_BASE_URL` (sesuai `.env.example`).
+- Helper `_backend_url(path)` di `Binance_Downloader_cmp.py` jadi single point untuk konstruksi URL backend.
+
+**Redirect import legacy:**
+- `research_chart_figures.py` import `aggression_Figure` sekarang langsung dari `_quant_core_calculation/_1_data_n_research/features/aggression.py`.
+- Komentar SHIM di `features/tpo.py` di-update; tidak ada lagi referensi legacy live.
+
+**Validasi:** 15 PASSED + 1 SKIPPED (skip by design — test parity TPO terhadap modul lama yang memang sudah dihapus, sudah ber-`pytest.skip` fallback). Semua file UI lulus `py_compile`.
+
+**Catatan:** Folder duplikat `app/_quant_core_calculation/` (jika ada) belum dihapus karena di luar scope Pilar 1; akan ditangani saat audit struktur app/ menyeluruh.
 
 ---
 
@@ -267,11 +286,15 @@ features = load_features(
 - [x] 5 pytest baru Tahap 4 PASSED (total 16 PASS, 0 regresi)
 - [x] Sintaks semua file UI valid (`py_compile`)
 
-### Tahap 5 — Cleanup [🔜]
-- [ ] Hapus folder `research_cmp_helper/` lama
-- [ ] Hapus file `*copy*.py`, `*backup*.py`
-- [ ] Hapus folder kosong `app/_quant_core_calculation/`
-- [ ] Fix bug Upload_cmp `rx.event` decorator
-- [ ] Pindah hardcoded URL ke env var
+### Tahap 5 — Cleanup [✅ SELESAI]
+- [x] Hapus folder `research_cmp_helper/` (5 file Python)
+- [x] Hapus 4 file `*copy*.py` / `*backup*.py` orphan
+- [x] Fix 3 bug `@rx.event` missing di `Upload_cmp.py`
+- [x] Ganti 4 hardcoded localhost → env var `FASTAPI_INTERNAL_BASE_URL`
+- [x] Redirect import `Aggression` ke calculation layer
+- [x] 15 PASS + 1 SKIP (skip by design), semua UI lulus py_compile
+
+### Out-of-scope (Tindak lanjut terpisah)
+- [ ] Audit struktur `app/_quant_core_calculation/` (jika masih ada duplikat)
 - [ ] Eksekusi `00_SECURITY_MIGRATION.md` (rotasi key + git filter-repo)
 - [ ] Merge branch `refactor/pillar-1-migration` ke `main`

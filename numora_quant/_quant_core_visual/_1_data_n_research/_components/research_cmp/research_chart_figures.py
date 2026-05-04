@@ -99,8 +99,8 @@ def Deep_Chart(
      
     # AGGRESSION
     if(Show_Aggression):
-        # Aggression masih live di research_cmp_helper/ — akan dimigrasi di Tahap berikutnya.
-        from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_cmp_helper.Aggression import (
+        # Tahap 5: import dari calculation layer (single source of truth).
+        from numora_quant._quant_core_calculation._1_data_n_research.features.aggression import (
                 aggression_Figure
         )
         

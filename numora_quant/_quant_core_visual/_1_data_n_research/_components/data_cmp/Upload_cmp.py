@@ -1,3 +1,4 @@
+import os
 import reflex as rx
 import pandas as pd
 import httpx
@@ -102,7 +103,10 @@ class PreviewUploadState(rx.State):
         self.status_message = "Mengirim instruksi penyimpanan ke backend..."
         yield
         
-        url = "http://localhost:8000/fast_api/upload_reciever"
+        # Tahap 5: konfigurasi via env var (default localhost untuk dev).
+        # Gunakan FASTAPI_INTERNAL_BASE_URL sesuai .env.example.
+        backend_base = os.environ.get("FASTAPI_INTERNAL_BASE_URL", "http://localhost:8000")
+        url = f"{backend_base}/fast_api/upload_reciever"
         
         # Beritahu FastAPI untuk mulai memproses file temp_file_path
         async with httpx.AsyncClient() as client:

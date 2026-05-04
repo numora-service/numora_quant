@@ -195,9 +195,9 @@ class BacktestReport:
 | Tahap | Deliverable | Estimasi effort |
 |---|---|---|
 | **0** | Security migration + folder restructure (sudah disiapkan) | ½ hari |
-| **1A** | Pindahkan TPO/VP/Aggression ke `_calculation/_1_data_n_research/features/` + buat `schema.py` | 1 hari |
-| **1B** | Bangun `load_features()` API + cache layer | 1 hari |
-| **1C** | Polish UI Research (fix `Upload_cmp` bug, multi-symbol) | 1-2 hari |
+| **1A** ✅ | Pindahkan TPO/VP/Aggression/Footprint ke `_calculation/_1_data_n_research/features/` + buat `schema.py` & `normalize.py` | SELESAI (Tahap 1–2) |
+| **1B** ✅ | Bangun `load_features()` API + cache layer (L1 RAM LRU + L2 disk parquet) + IO adapter Binance | SELESAI (Tahap 3) |
+| **1C** ✅ | UI wire-up (Chart_State / Data_State pakai `load_features()`) + cleanup folder lama + fix bug `Upload_cmp` + env var | SELESAI (Tahap 4–5) |
 | **2A** | `Strategy` base class + 1 strategi contoh (mis. *VAH/VAL Mean Reversion*) | 2 hari |
 | **2B** | Risk metrics (VaR, Sharpe, Sortino, MDD, Monte Carlo) | 2-3 hari |
 | **2C** | UI Strategy builder (form params + preview) | 2 hari |
