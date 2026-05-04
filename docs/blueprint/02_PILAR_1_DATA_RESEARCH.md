@@ -2,7 +2,17 @@
 
 > **Misi**: menyajikan candle pasar dalam bentuk yang **bersih, cepat dibaca, dan kaya fitur**, lalu menyediakan ruang riset visual untuk merumuskan hipotesis.
 >
-> **Output utama**: `Feature_Frame` — DataFrame OHLCV + kolom turunan (TPO, VP, Aggression, dst.) yang akan dikonsumsi oleh **Pilar 2 (Strategy)**.
+> **Output utama**: `Feature_Frame` — DataFrame OHLCV + kolom turunan (TPO, VP, Aggression, Footprint) yang akan dikonsumsi oleh **Pilar 2 (Strategy)**.
+
+---
+
+## 🎯 Keputusan Disepakati (4 Mei 2026)
+
+1. ✅ **Timezone**: UTC tz-aware di storage. UI render ke `Asia/Makassar`.
+2. ✅ **Sumber data**: API live exchange jadi prioritas — **Binance API utama**, lalu Hyperliquid, lalu Aster. Binance Vision (CSV bulk) hanya untuk eksperimen historis panjang.
+3. ✅ **Storage strategi: HYBRID** — fitur deterministik pre-computed di parquet, fitur parametrik on-the-fly + cache.
+4. ✅ **Footprint = fitur penuh** — bukan sekadar visualisasi, tapi sumber feature numerik (imbalance, stacked imbalance, delta per level) untuk strategi.
+5. ✅ **Aturan migrasi: "Move, Don't Rewrite"** — logika TPO/VP/Aggression/Footprint existing **tidak diubah satu baris pun**.
 
 ---
 
@@ -10,181 +20,121 @@
 
 ```
 _1_data_n_research/
-├── io/                      # 1. ACQUIRE
-│   ├── binance_vision.py    # bulk historis (kamu sudah punya)
-│   ├── hyperliquid_live.py  # snapshot live (sudah ada di app/data/hype_api)
-│   └── parquet_store.py     # CRUD parquet (refactor dari parquete_manager.py)
+├── io/                      # 1. ACQUIRE — adapter sumber data
+│   ├── base.py              # Protocol DataSource
+│   └── sources/
+│       ├── binance_api.py       # ✨ utama (REST + WS)
+│       ├── binance_vision.py    # bulk CSV (eksperimen)
+│       ├── hyperliquid.py
+│       └── aster.py             # placeholder
 │
-├── normalize/               # 2. NORMALIZE  → OHLCV_Candle schema
-│   ├── schema.py            # 🔑 single source of truth
-│   └── validators.py        # cek tz, gap, duplicate, dtype
+├── normalize/               # 2. NORMALIZE → OHLCV_Candle schema
+│   ├── schema.py            # ✅ SUDAH DIBUAT — single source of truth
+│   └── validators.py        # gap, duplicate, sanity tambahan
 │
-├── features/                # 3. ENRICH    → Feature_Frame
-│   ├── price_level.py       # row_size, price_bins, value_area
-│   ├── tpo.py               # Time Price Opportunity (full + developing)
-│   ├── volume_profile.py    # Volume Profile (full + developing)
-│   ├── aggression.py        # delta, z-score, spike detection
-│   ├── resampler.py         # 1m → 5m/15m/1h/...
-│   └── registry.py          # daftar fitur yang bisa di-toggle
+├── features/                # 3. ENRICH → Feature_Frame
+│   ├── tpo.py               # ✅ COPIED dari _visual/...research_cmp_helper/TPO.py
+│   ├── tpovp.py             # ✅ COPIED dari tpovp.py
+│   ├── aggression.py        # ✅ COPIED dari Aggression.py
+│   ├── price_level.py       # ✅ COPIED dari PriceLevel.py
+│   ├── tpo_historical.py    # ✅ COPIED dari TPO_hist.py
+│   ├── volume_profile.py    # 🔜 split dari tpovp.py (tahap 2)
+│   ├── footprint.py         # 🔜 extract numerik dari TPO.py (tahap 2)
+│   └── registry.py          # 🔜 daftar fitur toggleable
 │
-├── api.py                   # 4. PUBLIC API: load_features(...)
-└── cache.py                 # in-memory + disk cache (LRU)
+├── api.py                   # 4. PUBLIC API — load_features(...)
+└── cache.py                 # 5. CACHE LAYER (RAM + disk)
 ```
 
-> **Catatan**: file di atas sengaja **tidak ada Reflex / Plotly**. Komponen visual ada di `_quant_core_visual/_1_data_n_research/` dan hanya **memanggil** `api.load_features(...)`.
+> Folder `_quant_core_visual/_1_data_n_research/figures/` akan menampung Plotly figure (Footprint_Figure, TPO_Figure, dll) — di-extract dari `TPO.py` di tahap 2.
 
 ---
 
-## 1️⃣ Acquire — Mengambil Data Mentah
+## 📐 Schema (`normalize/schema.py`) — Sudah Dibuat ✅
 
-### 1.1 Sumber Data (Multi-Source Strategy)
+3 tier kolom:
 
-| Sumber | Kelebihan | Kekurangan | Pakai untuk |
-|---|---|---|---|
-| **Binance Vision** (CSV bulk monthly/daily) | Gratis, lengkap, ada `taker_buy_volume` | Hanya pasangan Binance, latency hari kemarin | Backtest historis jangka panjang |
-| **Hyperliquid SDK** | Real-time, perp dengan funding rate, native perp DEX | Coin list lebih terbatas | Live data + execution |
-| **Aster** (rencana) | Diversifikasi venue | Belum diintegrasi | Future |
+### TIER 1 — CORE (13 kolom, wajib di parquet)
+| Kolom | Tipe | Catatan |
+|---|---|---|
+| `datetime` | `datetime64[ns, UTC]` | Index utama, tz-aware UTC |
+| `open` `high` `low` `close` | `float64` | OHLC standar |
+| `volume` | `float64` | Base asset |
+| `taker_buy_base_asset_volume` | `float64` | 0 jika exchange tidak menyediakan |
+| `trades` | `Int64` | Nullable |
+| `symbol` | `category` | Denormalized untuk multi-symbol |
+| `timeframe` | `category` | "1m", "5m", "1h", … |
+| `taker_sell_vol` | `float64` | = `volume - taker_buy` (deterministik) |
+| `delta` | `float64` | = `taker_buy - taker_sell` (deterministik) |
+| `cumulative_delta` | `float64` | Rolling sum delta sejak awal segmen |
 
-### 1.2 Konsolidasi Downloader (refactor)
-Saat ini ada **dua entry point** terpisah:
-- `app/data/hype_api/candle.py` → Hyperliquid
-- `numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/parquete_manager.py` → Binance Vision
+### TIER 2 — PARAMETRIC (9 kolom, on-the-fly + cache)
+- `tpo_poc`, `tpo_vah`, `tpo_val`
+- `vp_poc`, `vp_vah`, `vp_val`
+- `delta_zscore`, `is_buy_spike`, `is_sell_spike`
 
-Usulkan **satu interface adapter**:
+### TIER 3 — FOOTPRINT (8 kolom, fitur penuh)
+- `fp_imbalance_buy_max`, `fp_imbalance_sell_max`
+- `fp_stacked_imbalance_buy`, `fp_stacked_imbalance_sell`
+- `fp_total_delta`, `fp_delta_poc_price`, `fp_delta_min`, `fp_delta_max`
+
+### Public API Schema
 ```python
-# _calculation/_1_data_n_research/io/__init__.py
-class DataSource(Protocol):
-    def fetch(self, symbol: str, timeframe: str,
-              start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...
-
-class BinanceVisionSource(DataSource): ...
-class HyperliquidSource(DataSource): ...
-class AsterSource(DataSource): ...
+from numora_quant._quant_core_calculation._1_data_n_research.normalize import (
+    SCHEMA_VERSION,            # "1.0.0"
+    validate_ohlcv,            # gerbang validator
+    add_deterministic_features,# tambah delta, cumulative_delta
+    CORE_DTYPES,
+    PARAMETRIC_FEATURES,
+    FOOTPRINT_FEATURES,
+)
 ```
-
-UI Pilar 1 cukup pilih dropdown sumber → adapter yang dipanggil. Tidak perlu mengubah kode UI saat menambah source baru.
-
-### 1.3 Penyimpanan: Parquet Hierarkis
-Struktur sekarang sudah bagus, lanjutkan:
-```
-_offline_data/
-└── {SYMBOL}/{derivative}/{timeframe}/
-    ├── 2025-01.parquet   # bulanan untuk timeframe ≤ 1h
-    ├── 2025-02.parquet
-    ├── 2026.parquet      # tahunan untuk timeframe ≥ 1d
-    └── ...
-```
-**Aturan tambahan**:
-- Tambah file `_meta.json` per symbol → simpan rentang tanggal yang sudah di-cache, tick_size, last_sync_timestamp.
-- Compress: `snappy` (cepat) untuk dev, `zstd` untuk archival.
-- Tambah kolom `source` (str kategori) → audit asal data.
 
 ---
 
-## 2️⃣ Normalize — Menyamakan Bentuk
+## 🔄 Status Migrasi (Tahap 1 — SELESAI)
 
-### 2.1 OHLCV_Candle Schema (definitive)
-```python
-# _calculation/_1_data_n_research/normalize/schema.py
-SCHEMA_VERSION = "1.0.0"
+### ✅ Sudah Selesai
+| Aksi | Hasil |
+|---|---|
+| Buat branch `refactor/pillar-1-migration` | ✅ |
+| Buat folder `_calculation/_1_data_n_research/{io,normalize,features,tests}` | ✅ |
+| Buat folder `_visual/_1_data_n_research/figures/` | ✅ |
+| Copy `TPO.py` → `features/tpo.py` (byte-identical) | ✅ |
+| Copy `tpovp.py` → `features/tpovp.py` (byte-identical) | ✅ |
+| Copy `Aggression.py` → `features/aggression.py` (byte-identical) | ✅ |
+| Copy `PriceLevel.py` → `features/price_level.py` (byte-identical) | ✅ |
+| Copy `TPO_hist.py` → `features/tpo_historical.py` (byte-identical) | ✅ |
+| Buat `normalize/schema.py` + validator | ✅ tested |
+| Hapus `TPOVP.py` kosong (placeholder) | ✅ |
+| Commit ke branch | ✅ |
 
-OHLCV_DTYPES = {
-    "datetime": "datetime64[ns, UTC]",
-    "open":     "float64",
-    "high":     "float64",
-    "low":      "float64",
-    "close":    "float64",
-    "volume":   "float64",
-    "taker_buy_base_asset_volume": "float64",  # 0 jika tak tersedia
-    "trades":   "Int64",                        # nullable
-    "symbol":   "category",
-    "timeframe":"category",
-}
+### 🔜 Tahap 2 — Split Compute vs Visual (next)
+File `tpo.py` (1126 baris) campur compute & figure. Kita pisah:
+- **Tetap di `features/tpo.py`** → fungsi compute (calculate_tpo_full, calculate_value_area, dll)
+- **Pindah ke `_visual/_1_data_n_research/figures/footprint_figure.py`** → `Footprint_Figure`, `Footprint_Figure_Dynamic`, dan figure-figure Plotly lainnya
 
-def validate_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
-    """Raise jika tidak comply, return df dengan dtype dipaksa benar."""
-```
+### 🔜 Tahap 3 — Update Consumer Imports
+Update import di file UI:
+- `research_chart_opt.py`
+- `research_chart_figures.py`
+- `research_chart_cmp.py`
+- (state-state Reflex yang relevan)
 
-### 2.2 Validator Wajib
-1. **Timezone**: semua datetime tz-aware UTC. UI boleh tampilkan `Asia/Makassar`, tapi storage = UTC.
-2. **Gap detector**: cari hole > 1 candle, log warning. Penting untuk backtest yang akurat.
-3. **Duplicate**: drop_duplicates by `datetime`.
-4. **Sanity**: `high >= max(open, close, low)` & `low <= min(...)` & `volume >= 0`.
-5. **Versi schema**: tolak DataFrame tanpa attribute `df.attrs["schema_version"]`.
+Pola: dari `from ...research_cmp_helper.TPO import ...` → `from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import ...`
 
-> Validator ini dipanggil **sekali** pada saat data masuk ke parquet, bukan tiap kali dibaca. Tetapi semua function `_calculation` harus assert dtype di entry-point.
-
----
-
-## 3️⃣ Enrich — Menambah Fitur
-
-### 3.1 TPO (Time Price Opportunity)
-**Apa**: peta distribusi harga berdasarkan waktu (huruf A-Z mengisi tiap baris harga). Output: profile, POC, VAH, VAL.
-
-**Saat ini**: sudah ada di `tpovp.py` dan `TPO.py` (1126 baris — terlalu gemuk, perlu split). Logic-nya sudah benar.
-
-**Usulan refactor** (`features/tpo.py`):
-```python
-@dataclass
-class TPOResult:
-    profile: pd.Series       # index=price, value=count_letter
-    letters: dict[float, list[str]]
-    poc: float
-    vah: float
-    val: float
-    row_size: float
-    block_size: str          # "30min"
-    period: tuple[pd.Timestamp, pd.Timestamp]
-
-def calculate_tpo(
-    df_1m: pd.DataFrame,
-    symbol: str,
-    block_size: str = "30min",
-    ticks_per_row: int = 100,
-    va_percent: int = 70,
-) -> TPOResult: ...
-
-def calculate_developing_tpo(
-    df_1m: pd.DataFrame, symbol: str, block_size: str, ...
-) -> pd.DataFrame:    # kolom: datetime, poc, vah, val
-    """Snapshot TPO yang ter-update tiap block — dipakai sbg fitur ML/strategi."""
-```
-
-### 3.2 Volume Profile
-Sama struktur dengan TPO tapi pakai volume sebagai bobot. Kamu sudah punya `generate_volume_profile`. Pindahkan ke `features/volume_profile.py` dengan return `VPResult` analog `TPOResult`.
-
-### 3.3 Aggression / Order Flow
-**Apa**: net taker delta (buyer agresif vs seller agresif). Spike = candle dengan delta > 3σ.
-
-Saat ini `Aggression.py` sudah menghitung dengan benar. Refactor ke:
-```python
-def add_aggression_features(df: pd.DataFrame, lookback: int = 100) -> pd.DataFrame:
-    """Tambah kolom: delta, delta_zscore, is_buy_spike, is_sell_spike."""
-```
-
-### 3.4 Resampler
-Sudah ada di `parquete_manager.py:resample_dataframe`. Pindahkan ke `features/resampler.py`. Tambah validasi: hasil resample harus tetap comply schema (especially `taker_buy_volume` ikut di-sum).
-
-### 3.5 Feature Registry (kunci untuk skalabilitas)
-```python
-# features/registry.py
-FEATURE_REGISTRY: dict[str, FeatureBuilder] = {
-    "tpo":         TPOBuilder(block_size="30min", ticks_per_row=100),
-    "tpo_dev":     DevelopingTPOBuilder(block_size="30min"),
-    "vp":          VolumeProfileBuilder(ticks_per_row=100),
-    "aggression":  AggressionBuilder(lookback=100),
-    "ema_20":      EMABuilder(period=20),
-    # ... bisa ditambah tanpa ubah struktur
-}
-```
-
-UI Research di Pilar 1 menampilkan checkbox feature; user toggle → engine memanggil registry.
+### 🔜 Tahap 4 — Cleanup
+Setelah UI verified jalan dengan import baru selama beberapa hari:
+- Hapus folder `research_cmp_helper/`
+- Hapus file `*copy*.py`, `*backup*.py`
+- Hapus folder duplikat `app/_quant_core_calculation/`
 
 ---
 
-## 4️⃣ Public API
+## 🚪 `load_features()` — Pintu Tunggal Akses Data
 
-Satu pintu masuk untuk **semua pilar lain**:
+Belum diimplementasi (tahap berikutnya). Signature target:
+
 ```python
 # _calculation/_1_data_n_research/api.py
 def load_features(
@@ -192,70 +142,14 @@ def load_features(
     timeframe: str,
     start: pd.Timestamp,
     end: pd.Timestamp,
-    features: list[str] = None,        # default: semua di registry
-    source: str = "binance_vision",
+    features: list[str] | None = None,    # default: hanya CORE; pilih dari registry
+    source: str = "binance",              # binance | binance_vision | hyperliquid | aster
     cache: bool = True,
-) -> pd.DataFrame:                      # = Feature_Frame
-    """
-    Pipeline lengkap: io → normalize → enrich → return.
-    Pilar 2/3/4 hanya boleh memanggil fungsi ini, tidak boleh menyentuh parquet langsung.
-    """
+) -> pd.DataFrame:
+    """Pipeline: io.fetch → normalize.validate → features.enrich → cache → return."""
 ```
 
-Kontrak ini membuat Pilar 2-5 tidak peduli data datang dari Binance, Hyperliquid, atau Aster.
-
----
-
-## 5️⃣ Cache Layer
-- **L1 (RAM)**: `functools.lru_cache` di `load_features` — kunci = (symbol, timeframe, start, end, features tuple).
-- **L2 (Disk)**: hash-based pickle di `.cache/features/` — invalidate bila `_meta.json.last_sync_timestamp` berubah.
-- Tambah env `NUMORA_CACHE_DISABLE=1` untuk debugging.
-
----
-
-## 6️⃣ UI Research (`_quant_core_visual/_1_data_n_research/`)
-
-### 6.1 Tujuan UI
-1. **Inspection**: visualisasi candle + overlay fitur (POC/VAH/VAL line, aggression marker).
-2. **Hypothesis lab**: user pilih symbol + tanggal + fitur → lihat pola → catat insight.
-
-### 6.2 Page Layout (rev)
-```
-┌──────────────────────────────────────────────────────────────────┐
-│  [Symbol ▼] [TF ▼] [Source ▼]   [Date Range Picker]    [Refresh]│
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│           Monthly Chart (kerangka navigasi)                      │
-│           - klik 1 hari = drill-down ke Session Chart            │
-│                                                                  │
-├──────────────────────────────────────────────────────────────────┤
-│           Session Chart (24h, candle + TPO + VP overlay)         │
-│           Right panel: profile bars + POC/VAH/VAL stats          │
-├──────────────────────────────────────────────────────────────────┤
-│  Feature Toggles: [✓ TPO] [✓ VP] [✓ Aggression] [ ] EMA20 ...    │
-│  Notes editor (markdown) → simpan ke notes/{symbol}/{date}.md    │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### 6.3 State (Reflex)
-- `Research_State` — selected_symbol, timeframe, date_range, enabled_features (list[str]).
-- `Chart_State` — main_dataframe (cache), figure_monthly, figure_session.
-- `Notes_State` — markdown content, autosave.
-
-### 6.4 Bug Saat Ini yang Perlu Diperbaiki
-| Bug | Lokasi | Fix |
-|---|---|---|
-| `rx.event` tanpa `@` (decorator hilang) | `Upload_cmp.py` `Preview()`, `Cancel_Upload()`, `validate_n_create_parquete()` | Tambah `@` di depan `rx.event` |
-| File `parquete_manager copy.py` (orphan) | `data_cmp_helper/` | Hapus |
-| `app/_quant_core_calculation/_1_data_n_research/TPOVP.py` (kosong, duplikat) | `app/...` | Pilih satu lokasi (rekomendasi: hapus folder `app/_quant_core_calculation/`) |
-| Hardcoded localhost di `Binance_Downloader_cmp.py` | sda | Ganti pakai `os.getenv("FASTAPI_INTERNAL_BASE_URL")` |
-| `config.json` di-commit publik | root | Lihat `00_SECURITY_MIGRATION.md` |
-
----
-
-## 7️⃣ Penyambung ke Pilar 2
-
-Ketika Pilar 1 selesai, Pilar 2 cukup melakukan:
+Contoh pemakaian dari Pilar 2:
 ```python
 from numora_quant._quant_core_calculation._1_data_n_research.api import load_features
 
@@ -263,26 +157,64 @@ features = load_features(
     symbol="BTCUSDT", timeframe="5m",
     start=pd.Timestamp("2025-01-01", tz="UTC"),
     end=pd.Timestamp("2025-12-31", tz="UTC"),
-    features=["tpo_dev", "vp", "aggression"],
+    features=["tpo", "vp", "footprint", "aggression"],
 )
-
-# Strategi tinggal pakai:
-# - features["tpo_poc"], features["tpo_vah"], features["tpo_val"]
-# - features["delta_zscore"], features["is_buy_spike"]
+# Strategi tinggal pakai: features["tpo_poc"], features["fp_imbalance_buy_max"], dst.
 ```
 
-Inilah jembatan ke pilar berikutnya.
+---
+
+## 🎨 UI Research (`_quant_core_visual/_1_data_n_research/`)
+
+### Yang Dipertahankan
+- `index.py` — page layout
+- `_data_states.py`, `_research_states.py` — Reflex states
+- Komponen `data_cmp/`, `research_cmp/` — UI form, chart container, calendar
+
+### Yang Akan Diupdate (Tahap 3)
+- Import statement di komponen yang memanggil TPO/VP/Aggression/Footprint
+- Penggunaan `load_features()` di state, menggantikan akses Parquet langsung
+
+### Bug Backlog yang Perlu Diperbaiki
+| Bug | Lokasi | Fix |
+|---|---|---|
+| `rx.event` tanpa `@` decorator | `Upload_cmp.py` | Tambah `@` |
+| `parquete_manager copy.py` orphan | `data_cmp_helper/` | Hapus di Tahap 4 |
+| `app/_quant_core_calculation/` duplikat kosong | `app/...` | Hapus di Tahap 4 |
+| Hardcoded localhost di `Binance_Downloader_cmp.py` | sda | Ganti `os.getenv("FASTAPI_INTERNAL_BASE_URL")` |
+| `config.json` bocor | root | Lihat `00_SECURITY_MIGRATION.md` |
 
 ---
 
 ## ✅ Checklist Pilar 1 (Definition of Done)
 
-- [ ] Schema `OHLCV_Candle` & `Feature_Frame` terdefinisi di `schema.py` + unit test
-- [ ] `parquet_store.py` selesai dengan CRUD + `_meta.json`
-- [ ] Adapter `BinanceVisionSource` & `HyperliquidSource` implement `DataSource` protocol
-- [ ] TPO / VP / Aggression / Resampler dipindah ke `features/` + masing-masing ada `*_test.py`
-- [ ] `load_features()` API berfungsi end-to-end
-- [ ] Cache layer (L1 + L2) jalan
-- [ ] Bug-bug di tabel 6.4 fixed
-- [ ] Notes editor terintegrasi (markdown autosave)
-- [ ] README pilar 1 dengan contoh pemakaian dari Pilar 2
+### Tahap 1 — Foundation [✅ SELESAI]
+- [x] Branch `refactor/pillar-1-migration` dibuat
+- [x] Folder structure `_calculation/_1_data_n_research/` siap
+- [x] `schema.py` + validator + tests passing
+- [x] File compute existing di-copy byte-identical ke `features/`
+- [x] Commit & push
+
+### Tahap 2 — Split Compute vs Visual [🔜]
+- [ ] Pisah `tpo.py`: hapus fungsi `*_Figure*` dari sini, pindah ke `figures/footprint_figure.py`
+- [ ] Buat `features/footprint.py` dengan compute numerik (imbalance, stacked, delta per level)
+- [ ] Buat `features/volume_profile.py` (extract dari `tpovp.py`)
+- [ ] Buat `features/registry.py` dengan FEATURE_REGISTRY
+- [ ] Snapshot test: figure & data hasilnya identik dengan versi lama
+
+### Tahap 3 — Pipeline & UI Wire-up [🔜]
+- [ ] Implementasi `io/sources/binance_api.py` (REST historis)
+- [ ] Implementasi `io/parquet_store.py` (refactor `parquete_manager.py`)
+- [ ] Implementasi `cache.py` (L1 RAM + L2 disk)
+- [ ] Implementasi `api.py` `load_features()`
+- [ ] Update import di komponen UI
+- [ ] Test UI: chart tampil identik
+
+### Tahap 4 — Cleanup [🔜]
+- [ ] Hapus folder `research_cmp_helper/` lama
+- [ ] Hapus file `*copy*.py`, `*backup*.py`
+- [ ] Hapus folder kosong `app/_quant_core_calculation/`
+- [ ] Fix bug Upload_cmp `rx.event` decorator
+- [ ] Pindah hardcoded URL ke env var
+- [ ] Eksekusi `00_SECURITY_MIGRATION.md` (rotasi key + git filter-repo)
+- [ ] Merge branch `refactor/pillar-1-migration` ke `main`
