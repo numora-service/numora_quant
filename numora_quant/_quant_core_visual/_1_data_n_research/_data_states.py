@@ -7,8 +7,12 @@ from    reflex.components.plotly.plotly import Point
 from    pathlib                         import Path
 from    datetime                        import date, timedelta
 
-# HELPER
-from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import read_daily_parquet  
+# HELPER — pintu tunggal Pilar 1 lewat adapter UI.
+# load_daily_df() otomatis pakai load_features() dengan fallback legacy parquet
+# bila data belum di-seed di parquet yearly baru.
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.feature_adapter import (
+    load_daily_df,
+)
 
 DATA_DIR = Path("numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data")
 
@@ -51,7 +55,16 @@ class Data_State_Parquete_Getter(rx.State):
     async def Get_Session_Data_Snapshot(self):
         
         try:
-            df = read_daily_parquet(data_dir=DATA_DIR, symbol=self.main_symbol, date_str=self.date)
+            df = load_daily_df(
+                symbol      = self.main_symbol,
+                date_str    = self.date,
+                derivative  = "futures",
+                timeframe   = "1m",
+                data_dir    = DATA_DIR,
+            )
+            if df.empty:
+                self.Session_Data = []
+                return
             df['datetime_str'] = df['datetime'].astype(str)
             self.Session_Data = df.to_dict(orient="records")
             
@@ -64,7 +77,16 @@ class Data_State_Parquete_Getter(rx.State):
     async def Get_Data_Snapshot(self):
         
         try:
-            df = read_daily_parquet(data_dir=DATA_DIR, symbol=self.main_symbol, date_str=self.date)
+            df = load_daily_df(
+                symbol      = self.main_symbol,
+                date_str    = self.date,
+                derivative  = "futures",
+                timeframe   = "1m",
+                data_dir    = DATA_DIR,
+            )
+            if df.empty:
+                self.Session_Data = []
+                return
             df['datetime_str'] = df['datetime'].astype(str)
             self.Session_Data = df.to_dict(orient="records")
             

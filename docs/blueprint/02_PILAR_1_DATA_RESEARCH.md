@@ -149,14 +149,28 @@ features = load_features(
 # features punya kolom: tpo_poc, vp_poc, fp_imbalance_buy_max, delta_zscore, dst.
 ```
 
-### 🔜 Tahap 4 — Update Consumer Imports
-Update import di file UI:
-- `research_chart_opt.py`
-- `research_chart_figures.py`
-- `research_chart_cmp.py`
-- (state-state Reflex yang relevan)
+### ✅ Tahap 4 — UI Wire-up [SELESAI]
 
-Pola: dari `from ...research_cmp_helper.TPO import ...` → `from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import ...`
+UI Reflex sekarang masuk lewat **pintu tunggal Pilar 1** dengan strategi *non-breaking*:
+
+**Adapter baru:** `_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/feature_adapter.py`
+- `load_monthly_df(symbol, timeframe, year_month, derivative, tz=Asia/Makassar, ...)` → bungkus `load_features()` untuk window 1 bulan kalender
+- `load_daily_df(symbol, date_str, derivative, timeframe, tz=Asia/Makassar)` → bungkus `load_features()` untuk 1 hari
+- **Fallback aman:** kalau parquet yearly Pilar 1 belum di-seed, otomatis jatuh ke `read_monthly_parquet` / `read_daily_parquet` legacy → UI **tidak akan crash** selama transisi
+- Konversi tz: storage UTC → tampilan Asia/Makassar (sesuai konvensi UI lama)
+
+**Konsumen yang sudah diwire-up:**
+- `_components/research_cmp/research_chart_opt.py` → `Chart_State.set_Monthly_DF()` pakai `load_monthly_df`
+- `_data_states.py` → `Data_State_Parquete_Getter.Get_Session_Data_Snapshot/Get_Data_Snapshot` pakai `load_daily_df`
+
+**Validasi:** 16 pytest PASSED (11 lama + 5 baru tahap 4).
+- Test 1: `load_monthly_df` pakai parquet Pilar 1 ketika ter-seed
+- Test 2: fallback ke legacy bila Pilar 1 kosong tapi daily files ada
+- Test 3: tz handling daily loader (None=UTC, default=Asia/Makassar)
+- Test 4: empty result untuk simbol tidak ada (no crash)
+- Test 5: window parser bulan (Dec edge → tahun naik)
+
+**Tidak diubah:** logika TPO/VP/Aggression/Footprint, schema parquet, fungsi `numora_resampler`. Sesuai prinsip *Move, Don't Rewrite*.
 
 ### 🔜 Tahap 5 — Cleanup
 Setelah UI verified jalan dengan import baru selama beberapa hari:
@@ -245,10 +259,13 @@ features = load_features(
 - [x] Implementasi `api.py` `load_features()` + handler TPO/VP/Footprint
 - [x] 5 pytest test PASSED
 
-### Tahap 4 — UI Wire-up [🔜]
-- [ ] Update import di komponen UI yang masih pakai parquete_manager langsung
-- [ ] Pakai `load_features()` di Reflex state, gantikan akses Parquet langsung
-- [ ] Test UI: chart tampil identik
+### Tahap 4 — UI Wire-up [✅ SELESAI]
+- [x] `feature_adapter.py` (load_monthly_df + load_daily_df) dengan fallback legacy
+- [x] `research_chart_opt.py` Chart_State pakai `load_monthly_df`
+- [x] `_data_states.py` Data_State pakai `load_daily_df`
+- [x] Tz handling UTC→Asia/Makassar dipertahankan
+- [x] 5 pytest baru Tahap 4 PASSED (total 16 PASS, 0 regresi)
+- [x] Sintaks semua file UI valid (`py_compile`)
 
 ### Tahap 5 — Cleanup [🔜]
 - [ ] Hapus folder `research_cmp_helper/` lama
