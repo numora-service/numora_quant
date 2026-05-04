@@ -1,6 +1,26 @@
+# --- Reflex / Python ---
 assets/external/
 *.py[cod]
 .states
 *.db
 .web
+.reflex
 __pycache__/
+
+# --- Secrets & Config ---
+.env
+.env.*
+!.env.example
+config.json
+
+# --- macOS ---
+.DS_Store
+
+# --- Data offline (opsional, hapus baris berikut jika ingin track Parquet) ---
+numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/
+uploaded_files/
+
+# --- Editor ---
+.vscode/
+.idea/
+*.swp
