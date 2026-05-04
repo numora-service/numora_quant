@@ -99,6 +99,7 @@ def Deep_Chart(
      
     # AGGRESSION
     if(Show_Aggression):
+        # Aggression masih live di research_cmp_helper/ — akan dimigrasi di Tahap berikutnya.
         from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_cmp_helper.Aggression import (
                 aggression_Figure
         )
@@ -110,9 +111,12 @@ def Deep_Chart(
     # TPO
     if(TPO_Settings['Show']):
         
-        from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_cmp_helper.TPO import (
-           
+        # Compute (pure, no Plotly) — calculation layer
+        from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import (
             Segmented_TPO,
+        )
+        # Figure builders (Plotly) — visual layer
+        from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
             TPO_Figure,
             VP_Figure,
             Footprint_Figure,
