@@ -96,15 +96,8 @@ def _simulate_yearly_backtest(
     fwd = df["close"].shift(-1) / df["close"] - 1
     sig = df[label_col]
 
-<<<<<<< HEAD
-    # Handle nullable dtypes (Int64 / boolean) yang bisa berisi pd.NA —
-    # konversi NA → False sebelum astype(int).
-    long_pos = (sig == long_signal).fillna(False).astype(int)
-    short_pos = (sig == short_signal).fillna(False).astype(int)
-=======
     long_pos = (sig == long_signal).astype(int)
     short_pos = (sig == short_signal).astype(int)
->>>>>>> b7b37ba (feat(pilar-1): label IO + MP shape classifier + apply_labels pipeline + research lab UI)
 
     pnl = (long_pos * fwd) - (short_pos * fwd)
     pnl = pnl - (long_pos.diff().abs().fillna(0) + short_pos.diff().abs().fillna(0)) * fee
