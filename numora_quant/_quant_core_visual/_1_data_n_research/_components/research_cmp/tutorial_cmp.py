@@ -136,7 +136,7 @@ def _step1_data() -> rx.Component:
                 ")"
             ),
             language="python",
-            theme="dracula",
+            # theme="dracula",
             font_size="0.8em",
             width="100%",
         ),
@@ -205,7 +205,7 @@ def _step3_resample() -> rx.Component:
                 ")"
             ),
             language="python",
-            theme="dracula",
+            # theme="dracula",
             font_size="0.8em",
             width="100%",
         ),
