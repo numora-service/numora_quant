@@ -9,6 +9,7 @@ from ._components.data_cmp.Upload_cmp           import upload_cmp
 # from ._components.research_cmp.composite_chart  import numora_composite_chart
 from ._components.research_cmp.research_calendar_cmp    import research_calendar, research_calendar_str
 from ._components.research_cmp.tutorial_cmp             import tutorial_section
+from ._components.research_cmp.research_lab             import research_lab_section
 # from ._components.research_cmp.research_chart_cmp       import research_chart_cmp, render_monthly_btc_chart
 # from ._components.research_cmp.research_BTC_chart_cmp   import research_BTC_chart_cmp
 
@@ -134,6 +135,9 @@ def Tab_Research()->rx.Component:
         # research_chart_cmp(),
         # research_chart_cmp(),
         
+        # ===== Research Lab — pengantar workspace (di atas tutorial) =====
+        research_lab_section(),
+
         # ===== Tutorial UI Pilar 1 (Data → Feature → Resample → Label → Analytics) =====
         tutorial_section(),
         
