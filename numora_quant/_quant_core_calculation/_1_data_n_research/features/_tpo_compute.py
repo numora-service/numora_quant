@@ -34,7 +34,7 @@ from .price_level import (
 
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24)->list[dict]:
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades: pd.DataFrame=None)->list[dict]:
     
     if(hours > 24):
         hours = 24
