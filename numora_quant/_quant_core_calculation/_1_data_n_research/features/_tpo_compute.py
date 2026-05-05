@@ -34,7 +34,7 @@ from .price_level import (
 
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24)->list[dict]:
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None)->list[dict]:
     
     if(hours > 24):
         hours = 24
@@ -66,27 +66,83 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
             
             tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent)
             
-            tpo_results.append({
+            # ====================================================================
+            # 💡 INJEKSI AGGTRADES (MENGIKUTI CETAKAN KEYS DARI ULTRA_TPO!)
+            # ====================================================================
+            if df_aggTrades is not None and not df_aggTrades.empty:
+                mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
+                chunk_agg = df_aggTrades.loc[mask_agg]
+                
+                if not chunk_agg.empty:
+                    row_size = int(get_row_size(symbol, ticks_per_row))
+                    chunk_agg = chunk_agg.copy()
+                    
+                    # 1. Bulatkan harga aggTrades agar BISA DICOCOKKAN dengan keys Ultra_TPO
+                    chunk_agg['matched_key'] = (np.ceil(chunk_agg['price'] / row_size) * row_size).astype(int)
+                    
+                    # 2. Sanitasi Boolean
+                    maker_str = chunk_agg['is_buyer_maker'].astype(str).str.lower()
+                    chunk_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), chunk_agg['quantity'], 0.0)
+                    chunk_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), chunk_agg['quantity'], 0.0)
+                    
+                    # 3. Jumlahkan secara kilat menggunakan kunci yang sudah dibulatkan
+                    grouped = chunk_agg.groupby('matched_key')[['vol_bull', 'vol_bear', 'quantity']].sum()
+                    
+                    # 4. 💡 REQUEST MAS SURYA: Pakai Keys murni dari Ultra_TPO!
+                    vp_bull = {}
+                    vp_bear = {}
+                    vp_total = {}
+                    
+                    for price_key in tpo['tpo_profile'].keys(): # <-- Loop pakai cetakan asli Anda
+                        if price_key in grouped.index:
+                            vp_bull[price_key]  = float(grouped.loc[price_key, 'vol_bull'])
+                            vp_bear[price_key]  = float(grouped.loc[price_key, 'vol_bear'])
+                            vp_total[price_key] = float(grouped.loc[price_key, 'quantity'])
+                        else:
+                            # Jika harga ini ada di Klines tapi kebetulan kosong di aggTrades, isi 0
+                            vp_bull[price_key]  = 0.0
+                            vp_bear[price_key]  = 0.0
+                            vp_total[price_key] = 0.0
+                    
+                    # Timpa hasil Klines dengan data presisi ini
+                    tpo['VP_Values']      = vp_total
+                    tpo['VP_Values_Bull'] = vp_bull
+                    tpo['VP_Values_Bear'] = vp_bear
+                    
+                    if vp_total:
+                        vp_poc = max(vp_total, key=vp_total.get)
+                        vp_vah, vp_val = Generate_Value_Area(vp_total, row_size, va_percent, vp_poc)
+                        tpo['vp_poc'] = float(vp_poc)
+                        tpo['vp_vah'] = float(vp_vah)
+                        tpo['vp_val'] = float(vp_val)
+            # ====================================================================
 
+            # Karena sekarang VP_Values dipaksa mengikuti tpo_profile.keys(), 
+            # penyusunan index akhirnya menjadi SANGAT SEDERHANA dan bersih:
+            price_index = sorted(list(tpo['tpo_profile'].keys()))
+            
+            tpo_values = [tpo['tpo_profile'].get(p, 0) for p in price_index]
+            vp_values  = [tpo['VP_Values'].get(p, 0.0) for p in price_index]
+            vp_bull    = [tpo['VP_Values_Bull'].get(p, 0.0) for p in price_index]
+            vp_bear    = [tpo['VP_Values_Bear'].get(p, 0.0) for p in price_index]
+
+            tpo_results.append({
                 "Anchor_Time"       : str(current_tpo_start), 
-                "Price_Index"       : list(tpo['tpo_profile'].keys()),  
-                "TPO_Values"        : list(tpo['tpo_profile'].values()), 
+                "Price_Index"       : price_index,  
+                "TPO_Values"        : tpo_values, 
                 
                 "TPO_Poc"           : float(tpo['tpo_poc']),
                 "TPO_Vah"           : float(tpo['tpo_vah']),
                 "TPO_Val"           : float(tpo['tpo_val']),
                 "TPO_Developing"    : tpo.get('tpo_developing', pd.DataFrame()),
                 
-                "VP_Values"         : list(tpo['VP_Values'].values()),
-                "VP_Values_Bull"    : list(tpo['VP_Values_Bull'].values()),
-                "VP_Values_Bear"    : list(tpo['VP_Values_Bear'].values()),
+                "VP_Values"         : vp_values,
+                "VP_Values_Bull"    : vp_bull,
+                "VP_Values_Bear"    : vp_bear,
                 
-                
-                "VP_Poc"           : float(tpo['vp_poc']),
-                "VP_Vah"           : float(tpo['vp_vah']),
-                "VP_Val"           : float(tpo['vp_val']),
-                # "VP_Developing"    : tpo.get('tpo_developing', pd.DataFrame()),
-                
+                "VP_Poc"            : float(tpo['vp_poc']),
+                "VP_Vah"            : float(tpo['vp_vah']),
+                "VP_Val"            : float(tpo['vp_val']),
             })
         
         # lanjut ke waktu selanjutnya

@@ -6,6 +6,10 @@
 
 # reflex run
 
+# git checkout main
+# git pull origin main
+# git fetch --prune
+
 import reflex as rx
 from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
