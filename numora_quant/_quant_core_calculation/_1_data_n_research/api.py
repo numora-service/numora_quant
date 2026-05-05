@@ -314,4 +314,131 @@ def load_features(
     )
 
 
-__all__ = ["FeatureLoader", "load_features"]
+# ===========================================================================
+# apply_labels — thin wrapper di atas labelers.run.run_labelers_pipeline
+# ===========================================================================
+def apply_labels(
+    symbol: str,
+    timeframe: str,
+    start: str | pd.Timestamp,
+    end: str | pd.Timestamp,
+    labelers: list[str],
+    *,
+    params: dict[str, dict[str, Any]] | None = None,
+    features: list[str] | None = None,
+    source: str = "binance",
+    derivative: str = "spot",
+    cache: bool = True,
+    base_dir: str | Path | None = None,
+    save: bool = True,
+    yearly_backtest: bool = True,
+    backtest_label_col: str | None = None,
+    flow_columns: set[str] | None = None,
+    ohlc_columns: set[str] | None = None,
+    offline_only: bool = False,
+) -> dict[str, pd.DataFrame]:
+    """End-to-end pipeline: load → (optional features) → apply labelers → persist.
+
+    Args:
+        symbol           : pair, mis. "BTCUSDT".
+        timeframe        : timeframe data, mis. "1D", "1h", "15m".
+        start, end       : range tanggal (string ISO atau pd.Timestamp).
+        labelers         : daftar nama labeler dari registry,
+                           mis. ["forward_return", "mp_shape"].
+        params           : per-labeler kwargs override.
+        features         : feature dependency yang dihitung sebelum labeler.
+                           Mis. ["vwap", "ema", "bollinger"].
+        source           : data source (default "binance").
+        derivative       : "spot" atau "futures".
+        cache            : kalau True, cache di RAM.
+        base_dir         : root folder labeled/. Default _offline_data/labeled.
+        save             : persist hasil ke parquet (TASK 1 spec).
+        yearly_backtest  : simulasi backtest tahunan untuk labeler ber-label int.
+        backtest_label_col: nama kolom label untuk backtest (auto kalau None).
+        flow_columns     : kolom yang dipaksa disimpan di flow/.
+        ohlc_columns     : kolom yang dipaksa disimpan di ohlc/.
+        offline_only     : kalau True, hanya baca parquet (tanpa Binance API).
+
+    Returns:
+        Dict[labeler_name, DataFrame] — slice OHLCV + kolom output per labeler.
+
+    Contoh:
+        >>> from numora_quant._quant_core_calculation._1_data_n_research.api \\
+        ...     import apply_labels
+        >>> result = apply_labels(
+        ...     "BTCUSDT", "1D", "2025-01-01", "2025-12-31",
+        ...     labelers=["forward_return", "mp_shape"],
+        ...     features=["vwap", "ema", "bollinger"],
+        ...     derivative="futures",
+        ...     offline_only=True,
+        ... )
+        >>> result["mp_shape"][["datetime", "close", "mp_shape"]].head()
+    """
+    # Lazy import (hindari circular bila labelers/run sendiri butuh api).
+    from .labelers.run import run_labelers_pipeline
+
+    # Resolve loader: kalau default loader tidak menemukan folder symbol
+    # (sering terjadi karena path relatif './_offline_data' tidak match
+    # CWD), fallback ke path absolut _offline_data di sebelah api.py.
+    loader = _get_default_loader()
+    symbol_folder = (
+        loader.store.data_dir / symbol.upper() / derivative / timeframe
+    )
+    if not symbol_folder.exists():
+        local_offline = Path(__file__).parent / "_offline_data"
+        if (local_offline / symbol.upper() / derivative / timeframe).exists():
+            loader = FeatureLoader(data_dir=local_offline)
+
+    if offline_only:
+        df = loader.store.read_range(
+            symbol, timeframe, start, end, derivative=derivative
+        )
+        if not df.empty:
+            from .normalize.schema import (
+                add_deterministic_features,
+                validate_ohlcv,
+            )
+            df = validate_ohlcv(df, strict=False)
+            df = add_deterministic_features(df)
+            if features:
+                # Hitung feature manual lewat resampler (tanpa fetch).
+                from .resampler import resample_with_features
+                df = resample_with_features(
+                    df,
+                    TF=loader._tf_to_pandas_freq(timeframe)
+                    if hasattr(loader, "_tf_to_pandas_freq")
+                    else timeframe,
+                    features=list(features),
+                )
+    else:
+        df = loader.load_features(
+            symbol,
+            timeframe,
+            start,
+            end,
+            features=list(features) if features else [],
+            source=source,
+            derivative=derivative,
+            cache=cache,
+            params=params,
+        )
+
+    if df.empty:
+        return {name: df.copy() for name in labelers}
+
+    return run_labelers_pipeline(
+        df,
+        symbol=symbol,
+        timeframe=timeframe,
+        labelers=list(labelers),
+        params=params,
+        base_dir=base_dir,
+        save=save,
+        yearly_backtest=yearly_backtest,
+        backtest_label_col=backtest_label_col,
+        flow_columns=flow_columns,
+        ohlc_columns=ohlc_columns,
+    )
+
+
+__all__ = ["FeatureLoader", "load_features", "apply_labels"]
