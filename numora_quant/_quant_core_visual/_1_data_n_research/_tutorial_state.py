@@ -105,6 +105,11 @@ class TutorialState(rx.State):
     hit_rate_headers: list[str] = []
     hit_rate_rows: list[list[str]] = []
 
+    # -------------------------------------------------------------- SAVE TO PARQUET
+    is_saving: bool = False
+    save_message: str = ""
+    saved_files: list[str] = []  # list path file parquet yang ditulis
+
     # ===================================================================
     # EVENT HANDLERS
     # ===================================================================
@@ -314,6 +319,116 @@ class TutorialState(rx.State):
     @rx.var
     def selected_labelers_display(self) -> str:
         return ", ".join(self.selected_labelers) if self.selected_labelers else "(none)"
+
+    # ===================================================================
+    # SAVE LABELS TO PARQUET (apply_labels dengan save=True)
+    # ===================================================================
+
+    @rx.event
+    def save_labels_to_disk(self):
+        """Persist hasil labeler ke parquet.
+
+        Pipeline-nya identik dengan ``run_pipeline`` (1m → resample → label),
+        tapi memakai ``run_labelers_pipeline(save=True)`` supaya hasilnya
+        di-tulis ke ``_offline_data/labeled/<SYMBOL>/{ohlc,flow,performance}/``.
+        """
+        from numora_quant._quant_core_calculation._1_data_n_research.labelers.run import (
+            run_labelers_pipeline,
+        )
+        from numora_quant._quant_core_calculation._1_data_n_research.labelers.io import (
+            DEFAULT_LABELED_ROOT,
+            list_ohlc_indicators,
+            list_flow_indicators,
+        )
+
+        if not self.selected_labelers:
+            self.save_message = "⚠️ Pilih minimal 1 labeler dulu."
+            yield
+            return
+
+        self.is_saving = True
+        self.save_message = "⏳ Menyimpan ke parquet..."
+        self.saved_files = []
+        yield
+
+        try:
+            # ===== STEP 1 — LOAD =====
+            loader = _get_loader()
+            if self.offline_only:
+                df_raw = loader.store.read_range(
+                    self.symbol,
+                    self.base_timeframe,
+                    self.start_date,
+                    self.end_date,
+                    derivative=self.derivative,
+                )
+                if not df_raw.empty:
+                    df_raw = validate_ohlcv(df_raw, strict=False)
+                    df_raw = add_deterministic_features(df_raw)
+            else:
+                df_raw = loader.load_features(
+                    self.symbol,
+                    self.base_timeframe,
+                    self.start_date,
+                    self.end_date,
+                    features=[],
+                    derivative=self.derivative,
+                )
+
+            if df_raw.empty:
+                self.save_message = (
+                    f"⚠️ Data kosong untuk {self.symbol} {self.base_timeframe} "
+                    f"{self.start_date}→{self.end_date}."
+                )
+                self.is_saving = False
+                yield
+                return
+
+            # ===== STEP 2+3 — RESAMPLE + FEATURE =====
+            tf_map = {
+                "1m": "1min", "5m": "5min", "15m": "15min",
+                "1h": "1h", "4h": "4h", "1D": "24h", "1W": "168h",
+            }
+            tf_pandas = tf_map.get(self.selected_timeframe, "24h")
+            df_resampled = resample_with_features(
+                df_raw,
+                TF=tf_pandas,
+                features=list(self.selected_features),
+                offset="8h",
+            )
+
+            # ===== STEP 4 — RUN LABELERS PIPELINE (save=True) =====
+            run_labelers_pipeline(
+                df_resampled,
+                symbol=self.symbol,
+                timeframe=self.selected_timeframe,
+                labelers=list(self.selected_labelers),
+                base_dir=DEFAULT_LABELED_ROOT,
+                save=True,
+                yearly_backtest=True,
+            )
+
+            sym = self.symbol.upper()
+            ohlc_inds = list_ohlc_indicators(sym, base_dir=DEFAULT_LABELED_ROOT)
+            flow_inds = list_flow_indicators(sym, base_dir=DEFAULT_LABELED_ROOT)
+
+            files: list[str] = []
+            for ind in ohlc_inds:
+                files.append(f"ohlc/{ind}.parquet")
+            for ind in flow_inds:
+                files.append(f"flow/{ind}.parquet")
+            self.saved_files = files
+
+            base_rel = DEFAULT_LABELED_ROOT / sym
+            self.save_message = (
+                f"✅ Tersimpan ke {base_rel}. "
+                f"OHLC={len(ohlc_inds)} file, Flow={len(flow_inds)} file."
+            )
+        except Exception as e:
+            self.save_message = f"❌ Save error: {type(e).__name__}: {e}"
+        finally:
+            self.is_saving = False
+            yield
 
 
 def _df_to_str_rows(df: pd.DataFrame, columns: list[str]) -> list[list[str]]:

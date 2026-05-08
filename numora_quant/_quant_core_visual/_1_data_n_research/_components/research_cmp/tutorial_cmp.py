@@ -278,10 +278,61 @@ def _run_panel() -> rx.Component:
                 size="3",
                 variant="solid",
             ),
+            rx.button(
+                rx.cond(
+                    TutorialState.is_saving,
+                    rx.hstack(
+                        rx.spinner(size="2"),
+                        rx.text("Menyimpan..."),
+                        spacing="2",
+                    ),
+                    rx.hstack(
+                        rx.icon("save", size=18),
+                        rx.text("Simpan ke Parquet"),
+                        spacing="2",
+                    ),
+                ),
+                on_click=TutorialState.save_labels_to_disk,
+                disabled=TutorialState.is_saving,
+                color_scheme="jade",
+                size="3",
+                variant="soft",
+            ),
             rx.text(TutorialState.status_message, size="2", color="gray"),
             spacing="3",
             align="center",
             width="100%",
+            wrap="wrap",
+        ),
+        # Status save + daftar file yang ditulis
+        rx.cond(
+            TutorialState.save_message != "",
+            rx.vstack(
+                rx.text(
+                    TutorialState.save_message,
+                    size="2",
+                    color="#9ed8b3",
+                    weight="medium",
+                ),
+                rx.cond(
+                    TutorialState.saved_files.length() > 0,
+                    rx.vstack(
+                        rx.text("File tersimpan:", size="1", color="gray"),
+                        rx.foreach(
+                            TutorialState.saved_files,
+                            lambda p: rx.code(p, size="1", color_scheme="jade"),
+                        ),
+                        spacing="1",
+                        align="start",
+                        width="100%",
+                    ),
+                    rx.fragment(),
+                ),
+                spacing="2",
+                align="start",
+                width="100%",
+            ),
+            rx.fragment(),
         ),
         spacing="2",
         width="100%",
