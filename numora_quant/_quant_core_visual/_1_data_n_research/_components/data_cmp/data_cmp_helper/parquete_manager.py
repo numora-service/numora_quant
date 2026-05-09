@@ -388,7 +388,7 @@ def read_monthly_parquet2(data_dir: Path, symbol: str, derivative: str, timefram
     if not file_path.exists():
         raise FileNotFoundError(f"Data offline {symbol} ({derivative} - {timeframe}) pada {month_str} tidak ditemukan di {file_path}")
     return pd.read_parquet(file_path)
-
+  
 
 def read_monthly_parquet(data_dir: Path, symbol: str, derivative: str, timeframe: str, year_month:str):
    # Asumsi date_str formatnya "YYYY-MM-DD" (misal: "2026-04-01")

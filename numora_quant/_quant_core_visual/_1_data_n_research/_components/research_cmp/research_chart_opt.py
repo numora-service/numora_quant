@@ -69,6 +69,7 @@ class Chart_State(rx.State):
                 year_month  = target_date,
                 derivative  = "futures",
                 data_dir    = DATA_DIR_BASE,
+                # use_legacy_fallback = True,
             )
             
             if df.empty:

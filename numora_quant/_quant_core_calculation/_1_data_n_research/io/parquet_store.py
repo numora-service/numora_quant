@@ -51,7 +51,7 @@ class ParquetStore:
             / timeframe.lower()
         )
 
-    # -------------------------------------------------------------------- read
+    # -------------------------------------------------------------------- read parquete
     def read_range(
         self,
         symbol: str,

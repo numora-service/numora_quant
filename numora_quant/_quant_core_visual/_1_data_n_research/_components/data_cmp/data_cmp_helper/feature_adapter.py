@@ -73,10 +73,12 @@ def _parse_year_month_window(year_month: str) -> tuple[pd.Timestamp, pd.Timestam
     m = int(parts[1])
     start = pd.Timestamp(year=y, month=m, day=1, tz="UTC")
     # akhir bulan (eksklusif)
-    if m == 12:
-        end = pd.Timestamp(year=y + 1, month=1, day=1, tz="UTC")
-    else:
-        end = pd.Timestamp(year=y, month=m + 1, day=1, tz="UTC")
+    # if m == 12:
+    #     end = pd.Timestamp(year=y + 1, month=1, day=1, tz="UTC")
+    # else:
+    #     end = pd.Timestamp(year=y, month=m + 1, day=1, tz="UTC")
+    
+    end = start + pd.DateOffset(months=1) - pd.Timedelta(seconds=1)  # akhir bulan (inklusif)
     return start, end
 
 
@@ -140,6 +142,8 @@ def load_monthly_df(
     # 1) coba Pilar 1 baru
     df = pd.DataFrame()
     try:
+        print("START END", start, end)
+        
         loader = FeatureLoader(data_dir=data_dir)
         df = loader.load_features(
             symbol          = symbol,
