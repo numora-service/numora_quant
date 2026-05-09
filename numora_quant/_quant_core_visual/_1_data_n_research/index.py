@@ -120,10 +120,6 @@ def Tab_Research()->rx.Component:
         ),
             
             
-            # 
-            # 
-            
-            
             
             
             grid_template_columns   = "1fr", 
@@ -132,8 +128,6 @@ def Tab_Research()->rx.Component:
             # width="100%", 
         ),
         Session_Chart(),
-        # research_chart_cmp(),
-        # research_chart_cmp(),
         
         # ===== Research Lab — pengantar workspace (di atas tutorial) =====
         research_lab_section(),
@@ -143,6 +137,9 @@ def Tab_Research()->rx.Component:
         
         key="Tab_Research"
     )
+    
+    
+    
     
 
 @rx.page(

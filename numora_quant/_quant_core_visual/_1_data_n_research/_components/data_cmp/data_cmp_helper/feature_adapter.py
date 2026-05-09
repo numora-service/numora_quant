@@ -142,15 +142,16 @@ def load_monthly_df(
     try:
         loader = FeatureLoader(data_dir=data_dir)
         df = loader.load_features(
-            symbol=symbol,
-            timeframe=timeframe,
-            start=start,
-            end=end,
-            features=features,
-            derivative=derivative,
-            cache=True,
-            params=params,
+            symbol          = symbol,
+            timeframe       = timeframe,
+            start           = start,
+            end             = end,
+            features        = features,
+            derivative      = derivative,
+            cache           = True,
+            params          = params,
         )
+        
     except Exception as exc:  # noqa: BLE001 — adapter must be resilient
         # Jangan crash UI — log saja.
         print(f"[feature_adapter] load_features() error → fallback legacy: {exc}")

@@ -36,8 +36,8 @@ _TIER_LABELS = {
 
 
 def feature_checkbox_grid(
-    state_class: type,
-    *,
+    state_class: type[rx.State],
+    *, # menggunakan bintang berarti bawahnya nama parameter harus dipanggil dengan keyword, sedangkan diatas boleh tanpa keyword
     tiers: tuple[int, ...] = (2, 3),
     columns: int = 2,
 ) -> rx.Component:
@@ -73,10 +73,11 @@ def feature_checkbox_grid(
     return rx.vstack(*sections, spacing="4", width="100%", align="start")
 
 
-def _feature_checkbox_row(state_class: type, item: dict) -> rx.Component:
+def _feature_checkbox_row(state_class: type[rx.State], item: dict) -> rx.Component:
     name = item["name"]
     desc = item["description"] or ""
     cols = ", ".join(item["columns"][:4]) + ("\u2026" if len(item["columns"]) > 4 else "")
+    
     return rx.hstack(
         rx.checkbox(
             checked=state_class.selected_features.contains(name),  # type: ignore[attr-defined]
@@ -124,4 +125,7 @@ def feature_catalog_table() -> rx.Component:
     )
 
 
-__all__ = ["feature_checkbox_grid", "feature_catalog_table"]
+__all__ = [
+    "feature_checkbox_grid", 
+    "feature_catalog_table"
+    ]

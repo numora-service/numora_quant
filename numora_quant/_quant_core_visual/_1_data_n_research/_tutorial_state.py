@@ -62,11 +62,11 @@ class TutorialState(rx.State):
     """State untuk Tutorial UI Pilar 1 (4 step end-to-end)."""
 
     # -------------------------------------------------------------- INPUTS
-    symbol: str = "BTCUSDT"
-    derivative: str = "futures"
-    start_date: str = (date.today() - timedelta(days=120)).strftime("%Y-%m-%d")
-    end_date: str = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
-    base_timeframe: str = "1m"
+    symbol          : str = "BTCUSDT"
+    derivative      : str = "futures"
+    start_date      : str = (date.today() - timedelta(days=120)).strftime("%Y-%m-%d")
+    end_date        : str = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+    base_timeframe  : str = "1m"
 
     # Step 2 — Feature picker (dipakai feature_checkbox_grid)
     selected_features: list[str] = ["vwap", "ema", "bollinger", "aggression"]
