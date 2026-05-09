@@ -23,6 +23,10 @@ from __future__ import annotations
 import reflex as rx
 
 
+
+
+
+
 # =============================================================================
 #  STYLE TOKENS — LOKAL UNTUK RESEARCH_LAB SAJA
 # =============================================================================
@@ -335,6 +339,9 @@ def research_lab_section() -> rx.Component:
         header → alur research → fitur candle anatomy →
         output flat parquet → code reference.
     """
+    
+    
+    
     return rx.vstack(
         _header(),
         rx.divider(margin_y="2"),

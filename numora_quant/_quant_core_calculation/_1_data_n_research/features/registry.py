@@ -37,10 +37,11 @@ import pkgutil
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
+logger = logging.getLogger(__name__) 
 
 import pandas as pd
 
-logger = logging.getLogger(__name__)
+
 
 
 # =============================================================================
@@ -141,10 +142,12 @@ def _index_aliases(spec: FeatureSpec) -> None:
 def register_spec(spec: FeatureSpec, *, override: bool = False) -> FeatureSpec:
     """Daftar spec ke registry. Idempotent kalau override=True."""
     key = spec.name.lower()
+    
     if key in FEATURE_REGISTRY and not override:
         raise FeatureRegistryError(
             f"Feature '{spec.name}' sudah terdaftar. Pakai override=True untuk replace."
         )
+        
     FEATURE_REGISTRY[key] = spec
     _index_aliases(spec)
     return spec
@@ -411,6 +414,8 @@ def load_plugin_features(*, force: bool = False) -> list[str]:
     default_params={"lookback": 100, "spike_threshold": 3.0},
     override=True,
 )
+
+
 def _apply_aggression_zscore(
     df: pd.DataFrame,
     *,

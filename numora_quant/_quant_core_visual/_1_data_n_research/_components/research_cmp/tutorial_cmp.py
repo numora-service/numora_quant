@@ -136,7 +136,6 @@ def _step1_data() -> rx.Component:
                 ")"
             ),
             language="python",
-            # theme="dracula",
             font_size="0.8em",
             width="100%",
         ),
@@ -164,10 +163,17 @@ def _step2_feature() -> rx.Component:
             size="2",
             color="gray",
         ),
-        feature_checkbox_grid(TutorialState, tiers=(2, 3), columns=2),
+        #  Feature Enginering adalah kita dapat memilih indicator
+        feature_checkbox_grid(
+            TutorialState, 
+            tiers=(2, 3), 
+            columns=2
+            ), 
+        
         rx.divider(),
         rx.text("Feature aktif: ", size="2", weight="medium", color="gray", as_="span"),
-        rx.code(TutorialState.selected_features_display, color_scheme="amber"),
+        
+        rx.code(TutorialState.selected_features_display),
         spacing="3",
         width="100%",
         align="start",

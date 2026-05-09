@@ -198,6 +198,20 @@ class Chart_State(rx.State):
         loop_block_size = loop_int * 60 / 48
         TPO_BLOCK_SIZE = f'{loop_block_size}min'
         TPO_TICKS_PER_ROW = 1000
+        
+        
+        # from numora_quant._quant_core_calculation._1_data_n_research.api import apply_labels
+
+        # result = apply_labels(
+        #     symbol="BTCUSDT",
+        #     timeframe="1d",
+        #     start="2025-01-01",
+        #     end="2026-04-30",
+        #     labelers=["forward_return", "mp_shape"],
+        #     derivative="futures",
+        #     offline_only=True,   # langsung pakai parquet, tanpa Binance
+        # )
+        # print(result["written_files"])
 
         for idx in self.Session_PointIndex:
             try:
