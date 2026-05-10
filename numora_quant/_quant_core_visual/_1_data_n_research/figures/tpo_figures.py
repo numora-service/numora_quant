@@ -33,6 +33,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
     MAX_TPO_WIDTH_MS    = ((Hours_Segment * 60) / 48) * 60000 
     # MAX_TPO_WIDTH_MS    = loop_int * (60/100) * 60 * 60000  if len(tpo_results) == 1 else 86400000
     
+    
 
     if tpo_results:
         
@@ -40,7 +41,9 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
             
             Anchor_Time     = pd.to_datetime(tpo_item["Anchor_Time"])
             profile_prices  = tpo_item["Price_Index"]
+            
             tpo_counts      = tpo_item["TPO_Values"]
+            tpo_positions   = tpo_item["TPO_Positions"]
             
             if len(profile_prices) > 1:
                 tick_size = abs(profile_prices[1] - profile_prices[0])
@@ -52,13 +55,14 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
             # Kalkulasi Skala Milidetik (Horizontal)
             max_profile_value = max(tpo_item["TPO_Values"])
             
+            
             if max_profile_value > 0:
                 ms_per_unit = MAX_TPO_WIDTH_MS * max_profile_value
             else:
                 ms_per_unit = 60000
                 
             
-            # widths_in_ms    = [v * ms_per_unit for v in tpo_item["TPO_Values"]]
+            
             max_width_time  = Anchor_Time + pd.Timedelta(milliseconds=MAX_TPO_WIDTH_MS * max_profile_value)
             
             vah, val, poc, vp_poc = tpo_item['TPO_Vah'], tpo_item['TPO_Val'], tpo_item['TPO_Poc'], tpo_item['VP_Poc']
@@ -75,16 +79,23 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
             y_prices = [] # Posisi harga
             c_colors = [] # Warna
             
-            for tpo_count, price_level, color in zip(tpo_item["TPO_Values"], y_shifted, tpo_colors):
+            for tpo_count, tpo_position, price_level, color  in zip(tpo_counts, tpo_positions, y_shifted, tpo_colors ):
                 
                 for i in range(int(tpo_count)):
                     # Titik mulai balok ini
-                    x_pos = Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i))
+                    # x_pos = Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) // Normal Distributed
+                    x_pos = pd.to_datetime(tpo_position[i]) # TPO Actual Position
                     
                     x_bases.append(x_pos)
                     y_prices.append(price_level)
+                    
                     c_colors.append(color)
                     
+                    # if i == 1:
+                    #     c_colors.append("white")
+                    # else:
+                    #     c_colors.append(color)
+
                     # Lebar balok selalu 30 Menit (1.800.000 ms)
                     x_widths.append(MAX_TPO_WIDTH_MS)
 
@@ -104,7 +115,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                     marker=dict(
                         color=c_colors,
                         # Garis tepi agar baloknya terlihat terpisah seperti Pictogram
-                        line=dict(width=1, color="rgba(0,0,0,0.4)") 
+                        # line=dict(width=1, color="rgba(0,0,0,0.4)") 
                     ),
                     
                     hoverinfo='skip',
@@ -123,6 +134,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
             Line_POC    = poc - offset
             
             max_width_line_shape = Anchor_Time + pd.Timedelta(milliseconds=(loop_int * 60 * 60000 ))
+         
             
             # fig.add_shape(type="line", x0=Anchor_Time, x1=max_width_line_shape, y0=tpo_item["Price_Index"][0], y1=tpo_item["Price_Index"][0], line=dict(color="rgba(255, 255, 255, 0.3)", width=1))
 
@@ -263,7 +275,7 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
             
             # Sedikit penyesuaian warna agar lebih solid (Opacity dinaikkan ke 0.5)
             tpo_colors          = [ 'rgba(255, 255, 255, 0.5)' if price == tpo_poc else 'rgba(242, 255, 56, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.3)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
-            tpo_border_colors   = [  'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.5)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
+            tpo_border_colors   = [ 'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.5)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
              
             
             # rgb(242 255 56)
@@ -422,7 +434,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
         return str(int(v))
 
     if tpo_results:
-        for item in tpo_results:
+        for i, item in enumerate(tpo_results):
             
             Anchor_Time = pd.to_datetime(item.get("Anchor_Time", item.get("anchor_time"))) 
             prices      = item.get("Price_Index", item.get("profile_index", []))
@@ -442,7 +454,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             if not bear_vols: bear_vols = [0.0] * len(prices)
 
             deltas = [b - s for b, s in zip(bull_vols, bear_vols)]
-            vp_poc = item.get("vp_poc", item.get("poc", 0.0))
+            vp_poc = item.get("VP_Poc", item.get("poc", 0.0))
             
             # 💡 KUNCI ARSITEKTUR 2: HEATMAP LOGIC
             # Cari volume tertinggi untuk menentukan 100% Solid Color
@@ -451,12 +463,14 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             
             bear_colors = []
             bull_colors = []
+            text_colors = []
             
             for p, b, s in zip(prices, bull_vols, bear_vols):
                 if p == vp_poc:
                     # Baris POC dicat Abu-abu/Putih seperti referensi gambar Anda
-                    bear_colors.append('rgba(255, 255, 255, 0.85)')
-                    bull_colors.append('rgba(255, 255, 255, 0.85)')
+                    bear_colors.append('rgba(242, 255, 56, 0.8)')
+                    bull_colors.append('rgba(242, 255, 56, 0.8)')
+                    text_colors.append('black')
                 else:
                     # Hitung Opacity (Semakin besar volume, Alpha semakin mendekati 1.0)
                     # Base alpha 0.15 agar kotak yang volumenya 0 tetap terlihat kotaknya
@@ -465,6 +479,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     
                     bear_colors.append(f'rgba(229, 57, 53, {bear_alpha:.2f})')   # Merah (Bid)
                     bull_colors.append(f'rgba(38, 166, 154, {bull_alpha:.2f})')  # Hijau (Ask)
+                    text_colors.append('white')
             
             # Array lebar fix untuk semua kotak
             fixed_widths = [FIXED_BLOCK_WIDTH_MS] * len(prices)
@@ -479,6 +494,8 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 f"Price: {p:,.1f}<br>Bull Vol: {b:,.2f}<br>Bear Vol: {s:,.2f}<br>Delta: {d:,.2f}" 
                 for p, b, s, d in zip(prices, bull_vols, bear_vols, deltas)
             ]
+            
+            
             
             # =======================================================
             # TRACE 1: SAYAP BEAR (MERAH) - STATIS KIRI
@@ -498,7 +515,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 text=[format_vol(s) for s in bear_vols], 
                 textposition='inside',
                 insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color="white", size=11),
+                textfont=dict(color=text_colors, size=11),
                 
                 hovertext=hover_texts,
                 hoverinfo="text",
@@ -523,7 +540,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 text=[format_vol(b) for b in bull_vols], 
                 textposition='inside',
                 insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color="white", size=11),
+                textfont=dict(color= text_colors, size=11),
                 
                 hovertext=hover_texts,
                 hoverinfo="text",
@@ -532,13 +549,13 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
 
             # =======================================================
             # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)
-            # =======================================================
-            fig.add_shape(
-                type="line", xref=f"x{col_index}", yref=f"y{col_index}",
-                x0=Anchor_Time, x1=Anchor_Time, 
-                y0=min(prices) - tick_size, y1=max(prices) + tick_size, 
-                line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
-            )
+            # # =======================================================
+            # fig.add_shape(
+            #     type="line", xref=f"x{col_index}", yref=f"y{col_index}",
+            #     x0=Anchor_Time, x1=Anchor_Time, 
+            #     y0=min(prices) - tick_size, y1=max(prices) + tick_size, 
+            #     line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
+            # )
 
     fig.update_layout(barmode='overlay')
     return fig

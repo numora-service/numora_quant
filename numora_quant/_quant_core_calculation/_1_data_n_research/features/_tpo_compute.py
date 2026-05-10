@@ -56,7 +56,6 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
   
     while current_tpo_start < end_time:
         current_tpo_end = current_tpo_start + delta_loop
-
         
         mask_chunk               = (df_Session['datetime'] >= current_tpo_start) & (df_Session["datetime"] < current_tpo_end)
         df_chunk:pd.DataFrame    = df_Session.loc[mask_chunk]
@@ -69,9 +68,12 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
             # ====================================================================
             # 💡 INJEKSI AGGTRADES (MENGIKUTI CETAKAN KEYS DARI ULTRA_TPO!)
             # ====================================================================
+            
             if df_aggTrades is not None and not df_aggTrades.empty:
                 mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
                 chunk_agg = df_aggTrades.loc[mask_agg]
+                
+                # print("chunk_agg", chunk_agg)
                 
                 if not chunk_agg.empty:
                     row_size = int(get_row_size(symbol, ticks_per_row))
@@ -82,13 +84,14 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                     
                     # 2. Sanitasi Boolean
                     maker_str = chunk_agg['is_buyer_maker'].astype(str).str.lower()
+                    
                     chunk_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), chunk_agg['quantity'], 0.0)
                     chunk_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), chunk_agg['quantity'], 0.0)
                     
                     # 3. Jumlahkan secara kilat menggunakan kunci yang sudah dibulatkan
                     grouped = chunk_agg.groupby('matched_key')[['vol_bull', 'vol_bear', 'quantity']].sum()
                     
-                    # 4. 💡 REQUEST MAS SURYA: Pakai Keys murni dari Ultra_TPO!
+            
                     vp_bull = {}
                     vp_bear = {}
                     vp_total = {}
@@ -115,13 +118,17 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                         tpo['vp_poc'] = float(vp_poc)
                         tpo['vp_vah'] = float(vp_vah)
                         tpo['vp_val'] = float(vp_val)
+                    
             # ====================================================================
 
             # Karena sekarang VP_Values dipaksa mengikuti tpo_profile.keys(), 
             # penyusunan index akhirnya menjadi SANGAT SEDERHANA dan bersih:
-            price_index = sorted(list(tpo['tpo_profile'].keys()))
+            price_index          = sorted(list(tpo['tpo_profile'].keys()))
+            # price_index_position = sorted(list(tpo['tpo_profile_position'].values()))
             
             tpo_values = [tpo['tpo_profile'].get(p, 0) for p in price_index]
+            tpo_positions = [tpo['tpo_profile_position'].get(p, []) for p in price_index]
+            
             vp_values  = [tpo['VP_Values'].get(p, 0.0) for p in price_index]
             vp_bull    = [tpo['VP_Values_Bull'].get(p, 0.0) for p in price_index]
             vp_bear    = [tpo['VP_Values_Bear'].get(p, 0.0) for p in price_index]
@@ -130,6 +137,7 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                 "Anchor_Time"       : str(current_tpo_start), 
                 "Price_Index"       : price_index,  
                 "TPO_Values"        : tpo_values, 
+                "TPO_Positions"     : tpo_positions,
                 
                 "TPO_Poc"           : float(tpo['tpo_poc']),
                 "TPO_Vah"           : float(tpo['tpo_vah']),
@@ -147,6 +155,8 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         
         # lanjut ke waktu selanjutnya
         current_tpo_start = current_tpo_end
+        
+    # print("tpo_results", tpo_results, tpo_results[0]['Anchor_Time'])
     
     return tpo_results
     
@@ -157,8 +167,9 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     from collections import defaultdict
     
     if df_1m.empty: return {
-        "tpo_profile"       : dict(), 
-        "tpo_developing"    : pd.DataFrame(),
+        "tpo_profile"           : dict(), 
+        "tpo_profile_position"  : dict([]),
+        "tpo_developing"        : pd.DataFrame(),
         
         "tpo_poc"           : 0.0, 
         "tpo_vah"           : 0.0, 
@@ -177,6 +188,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     row_size = int(get_row_size(symbol, ticks_per_row))
     
     global_profile = defaultdict(int)
+    global_profile_position = defaultdict(list)
     
     # 💡 TAMBAHAN: Memori untuk Volume Profile
     bullish_VP_Values   = defaultdict(float)
@@ -241,6 +253,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
             if x not in current_bracket_visited:
                 current_bracket_visited.add(x)
                 global_profile[x] += 1
+                global_profile_position[x].append(current_bracket_time)
                 
                 if( global_profile[x] > current_max_tpo):
                     current_max_tpo = global_profile[x]
@@ -313,6 +326,8 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         "row_size"          : row_size,
         
         "tpo_profile"       : dict(global_profile), 
+        "tpo_profile_position": dict(global_profile_position),
+        
         "tpo_developing"    : df_developing, 
         
         "tpo_poc"           : float(dev_tpo_poc[-1]) if dev_tpo_poc else 0.0,

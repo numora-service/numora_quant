@@ -69,7 +69,7 @@ class Chart_State(rx.State):
                 year_month  = target_date,
                 derivative  = "futures",
                 data_dir    = DATA_DIR_BASE,
-                # use_legacy_fallback = True,
+               
             )
             
             if df.empty:
@@ -241,6 +241,8 @@ class Chart_State(rx.State):
                     # Load secepat kilat menggunakan pandas parquet
                     df_agg_day = pd.read_parquet(agg_path)
                     
+                    # print("df_agg_day",df_agg_day)
+                    
                     # Potong rentang waktu agar presisi sejajar dengan Klines
                     mask_agg = (df_agg_day['datetime'] >= start_time) & (df_agg_day['datetime'] < end_time)
                     df_agg_session = df_agg_day.loc[mask_agg].copy()
@@ -267,13 +269,15 @@ class Chart_State(rx.State):
         if list_df_agg_sessions:
             combined_agg_df = pd.concat(list_df_agg_sessions, ignore_index=True).sort_values('datetime')
         
+        
+        
         # Lempar kedua DataFrame ke Deep_Chart
         fig = Deep_Chart(
                 DataFrame_Resample  =   df_resampled, 
                 DataFrame_Ori       =   df_ori, 
                 
-                # 💡 INJEKSI DATA AGGTRADES KE DALAM DEEP CHART!
-                DataFrame_AggTrades =   combined_agg_df, 
+                
+                DataFrame_AggTrades =   combined_agg_df, # 💡 INJEKSI DATA AGGTRADES KE DALAM DEEP CHART!
                 
                 Show_Aggression     =   True,
                 TPO_Settings        =   dict(
@@ -285,6 +289,7 @@ class Chart_State(rx.State):
                                             Hours_Segment   =   24
                                         )
             )
+        
             
         return fig
 

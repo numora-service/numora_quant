@@ -78,7 +78,7 @@ def _parse_year_month_window(year_month: str) -> tuple[pd.Timestamp, pd.Timestam
     # else:
     #     end = pd.Timestamp(year=y, month=m + 1, day=1, tz="UTC")
     
-    end = start + pd.DateOffset(months=1) - pd.Timedelta(seconds=1)  # akhir bulan (inklusif)
+    end = start + pd.DateOffset(months=1) - pd.Timedelta(seconds=1)
     return start, end
 
 
