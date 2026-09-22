@@ -163,11 +163,12 @@ def test_load_monthly_df_empty_returns_empty(tmp_path: Path):
 #  TEST 5 — Helper window parser
 # =============================================================================
 def test_parse_year_month_window():
+    # Semantik main: end = akhir bulan minus 1 detik (bukan awal bulan berikutnya)
     start, end = fa._parse_year_month_window("2026-04-15")
     assert start == pd.Timestamp("2026-04-01", tz="UTC")
-    assert end == pd.Timestamp("2026-05-01", tz="UTC")
+    assert end == pd.Timestamp("2026-04-30 23:59:59", tz="UTC")
 
     # December edge — naik tahun
     start, end = fa._parse_year_month_window("2026-12")
     assert start == pd.Timestamp("2026-12-01", tz="UTC")
-    assert end == pd.Timestamp("2027-01-01", tz="UTC")
+    assert end == pd.Timestamp("2026-12-31 23:59:59", tz="UTC")

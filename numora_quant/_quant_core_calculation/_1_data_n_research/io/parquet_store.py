@@ -15,6 +15,8 @@ Tier 3 (footprint) di-cache lewat `cache.py`, bukan disimpan di parquet utama.
 
 from __future__ import annotations
 
+import logging
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +26,8 @@ from ..normalize.schema import (
     add_deterministic_features,
     validate_ohlcv,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # =============================================================================
@@ -71,14 +75,62 @@ class ParquetStore:
             return pd.DataFrame()
 
         frames: list[pd.DataFrame] = []
+        failed: list[tuple[str, str]] = []
         for fp in sorted(folder.glob("*.parquet")):
             try:
                 frames.append(pd.read_parquet(fp))
-            except Exception:
+            except Exception as e:  # noqa: BLE001 - kita log dan lanjut
+                failed.append((fp.name, f"{type(e).__name__}: {e}"))
+                logger.warning(
+                    "read_range: gagal baca %s (%s: %s) \u2014 file di-skip",
+                    fp.name, type(e).__name__, e,
+                )
                 continue
+
+        if failed:
+            warnings.warn(
+                f"ParquetStore.read_range({symbol}/{derivative}/{timeframe}): "
+                f"{len(failed)} file gagal dibaca dan di-skip: "
+                + ", ".join(f"{n} ({err})" for n, err in failed[:5])
+                + ("..." if len(failed) > 5 else ""),
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
         if not frames:
             return pd.DataFrame()
+
+        # ------------ RECONCILE SCHEMA sebelum concat --------------------
+        # File lama vs baru bisa beda kolom (tz-aware vs naive, kolom extra),
+        # yang bikin pd.concat lempar warning dan bahkan drop dtype-nya.
+        all_cols: list[str] = []
+        seen: set[str] = set()
+        for f in frames:
+            for c in f.columns:
+                if c not in seen:
+                    seen.add(c)
+                    all_cols.append(c)
+        for i, f in enumerate(frames):
+            missing = [c for c in all_cols if c not in f.columns]
+            if missing:
+                for c in missing:
+                    f[c] = pd.NA
+                frames[i] = f[all_cols]
+            else:
+                frames[i] = f[all_cols]
+
+        # Normalisasi kolom datetime SEBELUM concat supaya tz seragam.
+        for i, f in enumerate(frames):
+            if "datetime" in f.columns:
+                if not pd.api.types.is_datetime64_any_dtype(f["datetime"]):
+                    f["datetime"] = pd.to_datetime(
+                        f["datetime"], utc=True, errors="coerce"
+                    )
+                elif f["datetime"].dt.tz is None:
+                    f["datetime"] = f["datetime"].dt.tz_localize("UTC")
+                else:
+                    f["datetime"] = f["datetime"].dt.tz_convert("UTC")
+                frames[i] = f
 
         df = pd.concat(frames, ignore_index=True)
 
@@ -169,6 +221,63 @@ class ParquetStore:
         df = add_deterministic_features(df)
         self.write_yearly(df, symbol, timeframe, derivative=derivative)
         return df
+
+
+    # ------------------------------------------------------------- diagnostic
+    def list_gaps(
+        self,
+        symbol: str,
+        timeframe: str,
+        start: str | pd.Timestamp,
+        end: str | pd.Timestamp,
+        *,
+        derivative: str = "spot",
+    ) -> dict:
+        """Cek gap file harian antara ``start`` dan ``end``.
+
+        Return dict:
+            {
+              "folder": <Path>,
+              "expected_days": int,
+              "found_days": int,
+              "missing_dates": list[str],
+              "unreadable": list[(fname, error_str)],
+            }
+
+        Berguna buat cek cepat apakah ada bulan yang tidak lengkap tanpa
+        harus buka satu-satu.
+        """
+        folder = self.folder(symbol, derivative, timeframe)
+        start_ts = pd.Timestamp(start).normalize()
+        end_ts = pd.Timestamp(end).normalize()
+        expected_dates = pd.date_range(start_ts, end_ts, freq="D").strftime("%Y-%m-%d").tolist()
+        expected_set = set(expected_dates)
+
+        found: set[str] = set()
+        unreadable: list[tuple[str, str]] = []
+        if folder.exists():
+            for fp in folder.glob("*.parquet"):
+                # Nama file harian: YYYY-MM-DD.parquet, cuma yang ada di window.
+                stem = fp.stem
+                if (
+                    len(stem) == 10
+                    and stem[4] == "-" and stem[7] == "-"
+                    and stem in expected_set
+                ):
+                    try:
+                        pd.read_parquet(fp, columns=[])  # cepat, cuma cek buka
+                        found.add(stem)
+                    except Exception as e:  # noqa: BLE001
+                        unreadable.append((fp.name, f"{type(e).__name__}: {e}"))
+
+        missing = [d for d in expected_dates if d not in found]
+        return {
+            "folder": folder,
+            "expected_days": len(expected_dates),
+            "found_days": len(found),
+            "missing_dates": missing,
+            "unreadable": unreadable,
+        }
 
 
 __all__ = ["ParquetStore"]

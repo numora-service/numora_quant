@@ -133,9 +133,9 @@ def Tab_Research()->rx.Component:
             # width="100%", 
         ),
         # plotly_event_test(),
-        
+
         Session_Chart(),
-        
+
         # ===== Research Lab — pengantar workspace (di atas tutorial) =====
         research_lab_section(),
 

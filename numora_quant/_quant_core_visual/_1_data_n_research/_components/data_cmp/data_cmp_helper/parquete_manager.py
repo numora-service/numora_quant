@@ -465,7 +465,11 @@ def process_from_api_path(file_path: str, symbol: str, exchange: str, derivative
 def download_and_process_binance_vision(symbol: str, interval: str, start_date: str, end_date: str, base_data_dir: str, derivative: str, data_type: str = "klines"):
     data_dir_obj = Path(base_data_dir)
     symbol = symbol.upper()
-    months_to_download = pd.date_range(start=start_date, end=end_date, freq='MS')
+    # 🛠️ FIX: normalisasi start_date ke tanggal 1 bulan tsb supaya bulan
+    # pertama TIDAK diskip kalau user mulai di tengah bulan. `freq='MS'`
+    # (Month Start) meng-skip anchor kalau start_date bukan tanggal 1.
+    start_month = pd.Timestamp(start_date).to_period("M").to_timestamp()
+    months_to_download = pd.date_range(start=start_month, end=end_date, freq='MS')
 
     binance_columns = [
         "open_time", "open", "high", "low", "close", "volume", 
