@@ -33,6 +33,50 @@ class binance_downloader(rx.ComponentState):
     data_type: str = "klines"
 
     # --- FUNGSI TEMBAK API (MONTHLY) ---
+    
+    @rx.event
+    def set_symbol(self, value: str):
+        self.symbol = value.strip().upper()
+        yield
+        
+    @rx.event
+    def set_isSpot(self, value:bool):
+        self.isSpot = value
+        yield
+    
+    @rx.event
+    def set_data_type(self, value:str):
+        self.data_type = value
+        yield
+    
+    @rx.event
+    def set_selected_from_month(self, value:str):
+        self.selected_from_month = value
+        yield
+    
+    @rx.event
+    def set_selected_to_month(self, value:str):
+        self.selected_to_month = value
+        yield
+        
+    @rx.event
+    def set_selected_to_month(self, value:str):
+        self.selected_to_month = value
+        yield
+        
+    @rx.event
+    def set_selected_from_date(self, value:str):
+        self.selected_from_date = value
+        yield
+        
+    @rx.event
+    def set_selected_to_date(self, value:str):
+        self.selected_to_date = value
+        yield
+        
+
+        
+    
     @rx.event
     async def fetch_monthly_data(self):
         self.is_downloading = True

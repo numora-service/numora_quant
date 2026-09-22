@@ -2,10 +2,13 @@ import reflex as rx
 import datetime
 import calendar
 
+from typing import Any, List, Dict
+
 # ==========================================
 # 1. IMPORT GLOBAL STATE
 # ==========================================
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
+from .research_chart_opt import Chart_State 
 
 
 # ==========================================
@@ -96,19 +99,20 @@ class CalendarViewState(rx.State):
 
     # --- FUNGSI PEMBENTUK GRID (MENGGUNAKAN DICTIONARY MURNI) ---
     @rx.var
-    def day_grid(self) -> list[dict[str, str]]:
+    def day_grid(self) -> list[dict[str, Any]]:
         year = self.view_date.year
         month = self.view_date.month
         cal = calendar.monthcalendar(year, month)
         result = []
+        
         for week in cal:
             for day in week:
                 if day == 0:
                     # Gunakan string "true"/"false" agar aman di-parsing ke UI Reflex
-                    result.append({"label": "", "full_date": "", "is_empty": "true"})
+                    result.append({"label": "", "full_date": "", "is_empty": "true", "points": -1})
                 else:
                     full_date_str = datetime.date(year, month, day).strftime("%Y-%m-%d")
-                    result.append({"label": str(day), "full_date": full_date_str, "is_empty": "false"})
+                    result.append({"label": str(day), "full_date": full_date_str, "is_empty": "false", "points": int(day - 1)})
         return result
 
     @rx.var
@@ -199,6 +203,8 @@ class CalendarViewState(rx.State):
     @rx.var
     def view_symbol(self) -> str:
         return f"BTCUSDT - {self.view_date.day} {self.months_list[self.view_date.month - 1]} {self.view_date.year}"
+    
+    
 
 # ==========================================
 # 4A. PRIVATE COMPONENTS: HEADERS
@@ -267,6 +273,85 @@ def _body_day() -> rx.Component:
         width="100%"
         
     )
+    
+def _body_day2_point_picker()-> rx.Component:
+    return rx.vstack(
+            rx.grid(
+                rx.foreach(
+                    ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"], 
+                    lambda day: rx.center(rx.text(day, size="2", color="gray", weight="bold"))
+                ), 
+                columns="7", 
+                margin_bottom="2", 
+                width="100%"
+            ),
+            rx.grid(
+                rx.foreach(
+                    CalendarViewState.day_grid,
+                    lambda item: 
+                        rx.text(
+                            rx.checkbox(
+                                # item["label"],
+                                id = f"{item["label"]}",
+                                as_child=True,
+                                on_change=lambda: Chart_State.set_session_selection_date(item["points"]),     
+                                
+                                # variant=rx.cond(item["full_date"] == Research_State.research_date, "solid", "soft"),
+                                # variant=rx.cond(Chart_State.Session_PointIndex.contains(item["points"]), "solid", "soft"),
+                                checked=rx.cond(Chart_State.Session_PointIndex.contains(item["points"]), True, False),
+                                
+                                display="none"
+                            ),
+                            
+                            rx.el.style("""
+                                        .label {
+                                            background: rgba(0, 150, 95, 0.2);
+                                            border-radius: 5px;
+                                            padding:5px 0px;
+                                            cursor:pointer;
+                                            opacity:0.7;
+                                            display:grid;
+                                            place-items:center;
+                                        }
+                                        .label:hover {
+                                            background: rgba(39, 163, 131, 1);
+                                            transition: opacity 0.2s ease-in-out;
+                                        
+                                        }
+                                        .label:has(button[data-state="checked"]) {
+                                            background: rgba(39, 163, 131, 1);
+                                            color: rgba(255, 255, 255, 1);
+                                        }
+                                        """), 
+                            
+                            
+                            f"{item["label"]}", 
+                            as_             = "label", 
+                            html_for        = f"{item["label"]}",
+                            
+                            size            = "3",
+                            weight          = "medium",
+                            color_scheme    = "jade",
+                            variant         = "soft",
+                            class_name      ="label",
+                            
+                            opacity         = rx.cond(Chart_State.Session_PointIndex.contains(item["points"]), 1, 0.7),
+                            visibility      = rx.cond(item["is_empty"] == "true", "hidden", "visible"),
+                            
+                            on_mouse_enter  = lambda: Chart_State.hover_session_selection_date(item["points"]),
+                            on_mouse_leave  = lambda: Chart_State.hover_session_selection_date(-1),
+                        ),
+                        
+                     
+                ),
+                columns="7", 
+                spacing="2", 
+                width="100%",
+              
+            ),
+            width="100%"
+            
+        )
 
 def _body_month() -> rx.Component:
     return rx.grid( 
@@ -326,8 +411,24 @@ def _body_month2() -> rx.Component:
         
             justify_items="center",
         ),
+    
         key="_body_month2"
     )
+
+def _comprehensive_date_picker()->rx.components:
+    return rx.fragment(
+        
+        
+            _body_month2(),
+            _body_day(),
+            
+        
+       
+        
+        key="comprehensive_date_picker"
+    )
+    
+
 
 def _body_year() -> rx.Component:
     return rx.grid(
@@ -415,6 +516,7 @@ def research_calendar(mode: str = "day", include_header:bool=True,**props):
                 ("day", _body_day()),
                 ("month", _body_month2()),
                 ("year", _body_year()),
+                ("point_picker", _body_day2_point_picker()),
                 _body_day() # default
             ),
             

@@ -3,8 +3,11 @@ from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State, Monthly_Chart, Session_Chart
 
+
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.test_chart import plotly_event_test
+
 # Component
-from ._components.data_cmp.Upload_cmp           import upload_cmp
+from ._components.data_cmp.Upload_cmp               import upload_cmp
 # from ._components.research_cmp.charting1        import research_cmp
 # from ._components.research_cmp.composite_chart  import numora_composite_chart
 from ._components.research_cmp.research_calendar_cmp    import research_calendar, research_calendar_str
@@ -77,6 +80,8 @@ def Tab_Research()->rx.Component:
                             # render_monthly_btc_chart(),
                             research_calendar(mode="month", include_header=False),
                             Monthly_Chart(),
+                            research_calendar(mode="point_picker", include_header=False),
+                                                       
                             # research_calendar(mode="day", include_header=False),
                             
                             columns="3",
@@ -84,7 +89,7 @@ def Tab_Research()->rx.Component:
                             align_items= "stretch",
                             
                             grid_template_areas="symbol year day",
-                            grid_template_columns="1fr 0.5fr 1fr",
+                            grid_template_columns="0.7fr 1fr 0.7fr",
                             spacing="1"
                         ),
                         
@@ -127,6 +132,8 @@ def Tab_Research()->rx.Component:
             spacing="2",
             # width="100%", 
         ),
+        # plotly_event_test(),
+        
         Session_Chart(),
         
         # ===== Research Lab — pengantar workspace (di atas tutorial) =====
@@ -148,8 +155,8 @@ def Tab_Research()->rx.Component:
     on_load=[
         Research_State.set_date(),
         Chart_State.set_session_selection,
-        # Chart_State.set_Monthly_DF
-        
+        Chart_State.set_Monthly_DF,
+        # TestPlotlyState.init_chart
         ]
 )
 @terminal_template

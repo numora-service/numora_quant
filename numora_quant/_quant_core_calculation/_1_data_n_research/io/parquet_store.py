@@ -109,6 +109,8 @@ class ParquetStore:
             df["symbol"] = symbol.upper()
         if "timeframe" not in df.columns:
             df["timeframe"] = timeframe
+            
+        print(f"✅ PARQUETE STORE data yang tersedia: {df.shape} | Jumlah Baris: {len(df)}", flush=True)
 
         return df
 

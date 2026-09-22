@@ -49,7 +49,7 @@ def Deep_Chart(
         # column_widths=[1],
         
         rows=1, cols=2, 
-        column_widths       =   [0.5, 0.5],
+        column_widths       =   [0.8, 0.2],
         
         horizontal_spacing  =   0.04, # Jarak antar chart diperlebar
         shared_yaxes        =   True,       # Sangat penting agar skala harga kiri-kanan independen
@@ -178,7 +178,7 @@ def Deep_Chart(
     
 
 
-def numora_template_layout_figure(target_fig: go.Figure, clickmode:str="select+event", hovermode:str="x")-> go.Figure:
+def numora_template_layout_figure(target_fig: go.Figure, clickmode:str="event+select", hovermode:str="x")-> go.Figure:
     fig = target_fig
     
     # 1. Atur Global Layout (HANYA warna dan margin)
@@ -188,6 +188,7 @@ def numora_template_layout_figure(target_fig: go.Figure, clickmode:str="select+e
         plot_bgcolor    = "#131722",
         hovermode       = hovermode,
         clickmode       = clickmode,
+        # dragmode        = "pan",
         margin          = dict(l=0, r=30, t=0, b=30), # Beri margin kanan untuk angka
         showlegend      = False,
     )

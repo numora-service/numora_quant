@@ -26,143 +26,161 @@ from numora_quant._quant_core_calculation._1_data_n_research.features.price_leve
 )
 
 
+def format_vol(v):
+    if v == 0: return "0"
+    if v >= 1000: return f"{v/1000:.2f} K"
+    return str(int(v))
+
+
 def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, col_index:int=1)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
     MAX_TPO_WIDTH_MS    = ((Hours_Segment * 60) / 48) * 60000 
-    # MAX_TPO_WIDTH_MS    = loop_int * (60/100) * 60 * 60000  if len(tpo_results) == 1 else 86400000
     
+    # 💡 IMBALANCE RATIO (Rekomendasi Institusi: 3.0 / 300%)
+    IMBALANCE_RATIO     = 3.0 
+    MIN_VOL_THRESHOLD   = 1.0 
     
+    def format_vol(v):
+        if v == 0: return "0"
+        if v >= 1000: return f"{v/1000:.1f}k"
+        return str(int(v))
 
     if tpo_results:
-        
         for tpo_item in tpo_results:
             
             Anchor_Time     = pd.to_datetime(tpo_item["Anchor_Time"])
             profile_prices  = tpo_item["Price_Index"]
             
-            tpo_counts      = tpo_item["TPO_Values"]
-            tpo_positions   = tpo_item["TPO_Positions"]
+            tpo_counts      = tpo_item.get("TPO_Values", [])
+            tpo_positions   = tpo_item.get("TPO_Positions", [])
+            tpo_bear_vols   = tpo_item.get("TPO_Positions_Bear_Vol", [])
+            tpo_bull_vols   = tpo_item.get("TPO_Positions_Bull_Vol", [])
             
+            def get_cum_vols_up_to(p_idx, target_time):
+                if p_idx < 0 or p_idx >= len(profile_prices):
+                    return 0.0, 0.0
+                
+                p_arr = tpo_positions[p_idx] if p_idx < len(tpo_positions) else []
+                br_arr = tpo_bear_vols[p_idx] if p_idx < len(tpo_bear_vols) else []
+                bl_arr = tpo_bull_vols[p_idx] if p_idx < len(tpo_bull_vols) else []
+                
+                c_br, c_bl = 0.0, 0.0
+                for k, t in enumerate(p_arr):
+                    if pd.to_datetime(t) <= target_time:
+                        c_br += br_arr[k] if k < len(br_arr) else 0.0
+                        c_bl += bl_arr[k] if k < len(bl_arr) else 0.0
+                    else:
+                        break 
+                return c_br, c_bl
+
             if len(profile_prices) > 1:
                 tick_size = abs(profile_prices[1] - profile_prices[0])
             else:
-                tick_size = 10 # Angka aman jika hanya ada 1 baris harga
+                tick_size = 10 
                 
             bar_thickness = tick_size * 1
-            
-            # Kalkulasi Skala Milidetik (Horizontal)
-            max_profile_value = max(tpo_item["TPO_Values"])
-            
-            
-            if max_profile_value > 0:
-                ms_per_unit = MAX_TPO_WIDTH_MS * max_profile_value
-            else:
-                ms_per_unit = 60000
-                
-            
-            
+            max_profile_value = max(tpo_counts) if tpo_counts else 0
             max_width_time  = Anchor_Time + pd.Timedelta(milliseconds=MAX_TPO_WIDTH_MS * max_profile_value)
             
             vah, val, poc, vp_poc = tpo_item['TPO_Vah'], tpo_item['TPO_Val'], tpo_item['TPO_Poc'], tpo_item['VP_Poc']
-            
-            # tpo_colors = ['rgba(255, 255, 255, 0.4)' if price == poc else 'rgba(46, 139, 87, 0.4)' if val <= price <= vah else 'rgba(54, 60, 78, 0.4)' for price in profile_prices]
             tpo_colors = [ 'rgba(242, 255, 56, 0.5)' if price == vp_poc else 'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.3)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
-            
             y_shifted = [price - (tick_size/2) for price in profile_prices]
             
+            x_widths, x_bases, y_prices, c_colors, text_arrays = [], [], [], [], []
             
-            # 1. Siapkan array untuk "Balok Lego" kita
-            x_widths = [] # Lebar horizontal (konstan 30 menit)
-            x_bases  = [] # Titik awal waktu (Anchor)
-            y_prices = [] # Posisi harga
-            c_colors = [] # Warna
-            
-            for tpo_count, tpo_position, price_level, color  in zip(tpo_counts, tpo_positions, y_shifted, tpo_colors ):
+            for idx, (tpo_count, price_level, default_color) in enumerate(zip(tpo_counts, y_shifted, tpo_colors)):
+                
+                pos_arr  = tpo_positions[idx] if idx < len(tpo_positions) else []
+                bear_arr = tpo_bear_vols[idx] if idx < len(tpo_bear_vols) else []
+                bull_arr = tpo_bull_vols[idx] if idx < len(tpo_bull_vols) else []
+                
+                cum_bear = 0.0
+                cum_bull = 0.0
                 
                 for i in range(int(tpo_count)):
-                    # Titik mulai balok ini
-                    # x_pos = Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) // Normal Distributed
-                    x_pos = pd.to_datetime(tpo_position[i]) # TPO Actual Position
+                    x_pos = Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) # Distribusi
+                    # x_pos = pd.to_datetime(pos_arr[i]) if i < len(pos_arr) else Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) # candle
                     
+                    cum_bear += bear_arr[i] if i < len(bear_arr) else 0.0
+                    cum_bull += bull_arr[i] if i < len(bull_arr) else 0.0
+                    
+                    diag_bear_below, _ = get_cum_vols_up_to(idx - 1, x_pos) 
+                    _, diag_bull_above = get_cum_vols_up_to(idx + 1, x_pos) 
+                    
+                    final_color = default_color
+                    is_bull_imb = False
+                    is_bear_imb = False
+                    
+                    # ====================================================================
+                    # 💡 FIX: WAJIB ADA VOLUME DI KEDUA SISI DIAGONAL (> 0)
+                    # ====================================================================
+                    
+                    # 1. Cek Bullish Imbalance: Ask[P] vs Bid[P-1]
+                    if idx > 0: 
+                        if cum_bull > 0 and diag_bear_below > 0: # <-- Kunci Anti-Noise
+                            if cum_bull >= (diag_bear_below * IMBALANCE_RATIO):
+                                is_bull_imb = True
+                                
+                    # 2. Cek Bearish Imbalance: Bid[P] vs Ask[P+1]
+                    if idx < (len(profile_prices) - 1): 
+                        if cum_bear > 0 and diag_bull_above > 0: # <-- Kunci Anti-Noise
+                            if cum_bear >= (diag_bull_above * IMBALANCE_RATIO):
+                                is_bear_imb = True
+                    # ====================================================================
+
+                    if is_bull_imb and not is_bear_imb:
+                        final_color = 'rgba(38, 166, 154, 0.85)' # Hijau Solid
+                    elif is_bear_imb and not is_bull_imb:
+                        final_color = 'rgba(239, 83, 80, 0.85)' # Merah Solid
+                    elif is_bull_imb and is_bear_imb:
+                        final_color = 'rgba(156, 39, 176, 0.85)' # Ungu
+
                     x_bases.append(x_pos)
                     y_prices.append(price_level)
-                    
-                    c_colors.append(color)
-                    
-                    # if i == 1:
-                    #     c_colors.append("white")
-                    # else:
-                    #     c_colors.append(color)
-
-                    # Lebar balok selalu 30 Menit (1.800.000 ms)
+                    c_colors.append(final_color)
                     x_widths.append(MAX_TPO_WIDTH_MS)
+                    
+                    if (cum_bear + cum_bull) >= MIN_VOL_THRESHOLD:
+                        text_arrays.append(f"{format_vol(cum_bear)} | {format_vol(cum_bull)}")
+                    else:
+                        text_arrays.append("") 
 
-            # 2. Cetak ribuan balok kecil ini dalam SATU Bar Trace
             fig.add_trace(go.Bar(
                     name='TPO Pictogram',
-                    orientation='h', # Horizontal
+                    orientation='h',
+                    x       = x_widths,      
+                    base    = x_bases,    
+                    y       = y_prices,      
+                    width   = tick_size * 0.95, 
                     
-                    x       =   x_widths,      # Panjang setiap kotak ke kanan
-                    base    =   x_bases,    # Posisi awal waktu setiap kotak
-                    y       =   y_prices,      # Posisi harga
-                    
-                    # 💡 INI KUNCINYA: Ketebalan kotak di sumbu Y (Harga)
-                    # Karena menggunakan go.Bar, dia akan menempel sempurna tanpa celah!
-                    width=tick_size, 
-                    
-                    marker=dict(
-                        color=c_colors,
-                        # Garis tepi agar baloknya terlihat terpisah seperti Pictogram
-                        # line=dict(width=1, color="rgba(0,0,0,0.4)") 
-                    ),
-                    
+                    marker=dict(color=c_colors),
                     hoverinfo='skip',
                     showlegend=False,
+                    
+                    text=text_arrays, 
+                    textposition='inside',
+                    insidetextanchor='middle',
+                    textfont=dict(color='white', size=9) 
                 ),
-                row=1, 
-                col=col_index
+                row=1, col=col_index
             )
             
-            
-            
-            # style
             offset      = bar_thickness / 2
             Line_VAH    = vah
             Line_VAL    = val - tick_size
             Line_POC    = poc - offset
             
             max_width_line_shape = Anchor_Time + pd.Timedelta(milliseconds=(loop_int * 60 * 60000 ))
-         
             
-            # fig.add_shape(type="line", x0=Anchor_Time, x1=max_width_line_shape, y0=tpo_item["Price_Index"][0], y1=tpo_item["Price_Index"][0], line=dict(color="rgba(255, 255, 255, 0.3)", width=1))
-
-            # Garis POC
-            # fig.add_shape(type="line", xref="x2", yref="y2", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=dict(color="rgba(255, 255, 255, 0.7)", width=1,   ))
-            # fig.add_shape(type="line", xref="x2", yref="y2", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=dict(color="rgba(224, 137, 237, 0.7)", width=1, dash="dot", ))
-            # fig.add_shape(type="line", xref="x2", yref="y2", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=dict(color="rgba(150, 237, 137, 0.7)", width=1, dash="dot", ))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=dict(color="rgba(255, 255, 255, 0.7)", width=1))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=dict(color="rgba(224, 137, 237, 0.7)", width=1, dash="dot"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=dict(color="rgba(150, 237, 137, 0.7)", width=1, dash="dot"))
             
-            
-            
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=dict(color="rgba(255, 255, 255, 0.7)", width=1,   ))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=dict(color="rgba(224, 137, 237, 0.7)", width=1, dash="dot", ))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=dict(color="rgba(150, 237, 137, 0.7)", width=1, dash="dot", ))
-            
-            
-            
-            # DEVELOPING TPO
-            df_dev = tpo_item["TPO_Developing"]
-            
+            df_dev = tpo_item.get("TPO_Developing")
             if df_dev is not None and not df_dev.empty:
-        
-                Line_VAH = df_dev['tpo_vah']
-                Line_VAL = df_dev['tpo_val'] - tick_size
-                Line_POC = df_dev['tpo_poc'] - offset
                 Line_Mid = df_dev['tpo_mid']
-                
-            #     # Line_POC_Width = [2 if poc == poc_val else 1 for poc_val in df_dev['poc']]
-                
                 fig.add_trace(go.Scatter(
                         x=df_dev['datetime'], 
                         y=Line_Mid,
@@ -171,65 +189,14 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                         line=dict(color='rgba(237, 174, 137, 1)', width=1, shape='hv'),
                         hoverinfo='skip',
                         showlegend=False,
-                        # xaxis="x2",
                     ),
-                    row=1, 
-                    col=1
+                    row=1, col=1
                 )
-        
-                # fig.add_trace(go.Scatter(
-                #     x=df_dev['datetime'], 
-                #     y=Line_POC,
-                #     mode='lines',
-                #     name='Dev. POC',
-                #     # KUNCI: shape='hv' membuat garis patah-patah/berundak
-                #     line=dict(color='rgba(255, 255, 255, 0.4)', width=2, shape='hv',  dash="dot"),
-                #     hoverinfo='skip',
-                #     showlegend=False,
-                #     xaxis="x2",
-                # ))
-
-                # # Garis Developing VAH (Dash Biru)
-                # fig.add_trace(go.Scatter(
-                #     x=df_dev['datetime'],
-                #     y=Line_VAH,
-                #     mode='lines',
-                #     name='Dev. VAH',
-                #     line=dict(color='rgba(224, 137, 237, 0.4)', width=2, dash='dot', shape='hv'),
-                #     hoverinfo='skip',
-                #     showlegend=False,
-                #     xaxis="x2",
-                # ))
-
-                # # Garis Developing VAL (Dash Biru)
-                # fig.add_trace(go.Scatter(
-                #     x=df_dev['datetime'],
-                #     y=Line_VAL,
-                #     mode='lines',
-                #     name='Dev. VAL',
-                #     line=dict(color='rgba(150, 237, 137, 0.4)', width=2, dash='dot', shape='hv'),
-                #     hoverinfo='skip',
-                #     showlegend=False,
-                #     xaxis="x2",
-                # ))
             
-    # Harus ada fig.update_layout(barmode='overlay', ...) di akhir agar histogram tidak menumpuk aneh 
-    
     fig.update_layout(
         barmode='overlay',
-        
-        xaxis=dict(
-            type='date',
-            showspikes=True, 
-            spikemode="across"
-        ),
-        
-        xaxis2=dict(
-            type='date',
-            # overlaying='x', # Menimpa sumbu X utama
-            # matches='x',    # Kunci pergerakan zoom/pan agar selalu sinkron dengan sumbu X utama
-            visible=False   # Sembunyikan garis dan angkanya agar tidak tumpang tindih
-        )
+        xaxis=dict(type='date', showspikes=True, spikemode="across"),
+        xaxis2=dict(type='date', visible=False)
     )
 
     return fig

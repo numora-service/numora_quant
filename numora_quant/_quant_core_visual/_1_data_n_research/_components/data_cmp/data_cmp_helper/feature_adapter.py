@@ -144,6 +144,7 @@ def load_monthly_df(
     try:
         print("START END", start, end)
         
+        
         loader = FeatureLoader(data_dir=data_dir)
         df = loader.load_features(
             symbol          = symbol,
@@ -155,6 +156,8 @@ def load_monthly_df(
             cache           = True,
             params          = params,
         )
+        
+        print(f"✅ FEATURE ADAPTER data yang tersedia: {df.shape} | Jumlah Baris: {len(df)}")
         
     except Exception as exc:  # noqa: BLE001 — adapter must be resilient
         # Jangan crash UI — log saja.

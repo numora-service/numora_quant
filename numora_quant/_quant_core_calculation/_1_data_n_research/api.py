@@ -176,6 +176,7 @@ class FeatureLoader:
         df_core = self.store.read_range(
             symbol, timeframe, start, end, derivative=derivative
         )
+        
         if df_core.empty:
             adapter = _resolve_source(source)
             df_core = adapter.fetch_klines(
