@@ -34,7 +34,7 @@ from .price_level import (
 
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades: pd.DataFrame=None)->list[dict]:
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None)->list[dict]:
     
     if(hours > 24):
         hours = 24
@@ -52,11 +52,14 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
     
     current_tpo_start = start_time
     delta_loop = pd.Timedelta(loop_time)
+    
+    
 
   
     while current_tpo_start < end_time:
         current_tpo_end = current_tpo_start + delta_loop
-
+        
+        # print("current_tpo_start", current_tpo_start, "current_tpo_end", current_tpo_end, flush=True)
         
         mask_chunk               = (df_Session['datetime'] >= current_tpo_start) & (df_Session["datetime"] < current_tpo_end)
         df_chunk:pd.DataFrame    = df_Session.loc[mask_chunk]
@@ -64,14 +67,24 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         # Jika di jam ini ada data candle, buatkan TPO-nya
         if not df_chunk.empty:
             
-            tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent)
+            chunk_agg_copy = pd.DataFrame()
+            
+            if df_aggTrades is not None and not df_aggTrades.empty:
+                mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
+                chunk_agg1 = df_aggTrades.loc[mask_agg]
+                chunk_agg_copy = chunk_agg1.copy()
+            
+            tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent, chunk_agg_copy)
             
             # ====================================================================
             # 💡 INJEKSI AGGTRADES (MENGIKUTI CETAKAN KEYS DARI ULTRA_TPO!)
             # ====================================================================
+            
             if df_aggTrades is not None and not df_aggTrades.empty:
                 mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
                 chunk_agg = df_aggTrades.loc[mask_agg]
+                
+                # print(current_tpo_start, flush=True)
                 
                 if not chunk_agg.empty:
                     row_size = int(get_row_size(symbol, ticks_per_row))
@@ -82,13 +95,16 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                     
                     # 2. Sanitasi Boolean
                     maker_str = chunk_agg['is_buyer_maker'].astype(str).str.lower()
+                    
                     chunk_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), chunk_agg['quantity'], 0.0)
                     chunk_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), chunk_agg['quantity'], 0.0)
                     
                     # 3. Jumlahkan secara kilat menggunakan kunci yang sudah dibulatkan
                     grouped = chunk_agg.groupby('matched_key')[['vol_bull', 'vol_bear', 'quantity']].sum()
                     
-                    # 4. 💡 REQUEST MAS SURYA: Pakai Keys murni dari Ultra_TPO!
+                    # print( chunk_agg, flush=True)
+                    # print("grouped", grouped, flush=True)
+            
                     vp_bull = {}
                     vp_bear = {}
                     vp_total = {}
@@ -115,13 +131,20 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                         tpo['vp_poc'] = float(vp_poc)
                         tpo['vp_vah'] = float(vp_vah)
                         tpo['vp_val'] = float(vp_val)
+                    
             # ====================================================================
 
             # Karena sekarang VP_Values dipaksa mengikuti tpo_profile.keys(), 
             # penyusunan index akhirnya menjadi SANGAT SEDERHANA dan bersih:
-            price_index = sorted(list(tpo['tpo_profile'].keys()))
+            price_index          = sorted(list(tpo['tpo_profile'].keys()))
             
             tpo_values = [tpo['tpo_profile'].get(p, 0) for p in price_index]
+            tpo_positions = [tpo['tpo_profile_position'].get(p, []) for p in price_index]
+            
+            # 💡 AMBIL DATA BEAR & BULL UNTUK SETIAP BLOK TPO
+            tpo_positions_bear_vol = [tpo['tpo_profile_position_bear_vol'].get(p, []) for p in price_index]
+            tpo_positions_bull_vol = [tpo['tpo_profile_position_bull_vol'].get(p, []) for p in price_index]
+            
             vp_values  = [tpo['VP_Values'].get(p, 0.0) for p in price_index]
             vp_bull    = [tpo['VP_Values_Bull'].get(p, 0.0) for p in price_index]
             vp_bear    = [tpo['VP_Values_Bear'].get(p, 0.0) for p in price_index]
@@ -130,6 +153,11 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                 "Anchor_Time"       : str(current_tpo_start), 
                 "Price_Index"       : price_index,  
                 "TPO_Values"        : tpo_values, 
+                "TPO_Positions"     : tpo_positions,
+                
+                # 💡 INJEKSI KE HASIL AKHIR
+                "TPO_Positions_Bear_Vol" : tpo_positions_bear_vol,
+                "TPO_Positions_Bull_Vol" : tpo_positions_bull_vol,
                 
                 "TPO_Poc"           : float(tpo['tpo_poc']),
                 "TPO_Vah"           : float(tpo['tpo_vah']),
@@ -147,18 +175,23 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         
         # lanjut ke waktu selanjutnya
         current_tpo_start = current_tpo_end
+        
+    # print("tpo_results", tpo_results, tpo_results[0]['Anchor_Time'])
     
     return tpo_results
     
 
 
-def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int):
+def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, chunk_agg_copy:pd.DataFrame = None):
     
     from collections import defaultdict
     
     if df_1m.empty: return {
-        "tpo_profile"       : dict(), 
-        "tpo_developing"    : pd.DataFrame(),
+        "tpo_profile"           : dict(), 
+        "tpo_profile_position"  : dict(),
+        "tpo_profile_position_bear_vol": dict(),
+        "tpo_profile_position_bull_vol": dict(),
+        "tpo_developing"        : pd.DataFrame(),
         
         "tpo_poc"           : 0.0, 
         "tpo_vah"           : 0.0, 
@@ -177,8 +210,10 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     row_size = int(get_row_size(symbol, ticks_per_row))
     
     global_profile = defaultdict(int)
+    global_profile_position = defaultdict(list)
+    global_profile_bear_vol = defaultdict(list)
+    global_profile_bull_vol = defaultdict(list)
     
-    # 💡 TAMBAHAN: Memori untuk Volume Profile
     bullish_VP_Values   = defaultdict(float)
     bearish_VP_Values   = defaultdict(float)
     VP_Values           = defaultdict(float)
@@ -189,7 +224,6 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     dev_tpo_val     = []
     dev_tpo_mid     = []
     
-    # Memori untuk melacak status sesi 30-menit saat ini
     current_bracket_time = None
     current_bracket_visited = set()
     current_max_tpo = 0
@@ -205,130 +239,135 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     if 'datetime' not in df_1m.columns:
         df_1m = df_1m.reset_index()
 
-    # 💡 EFISIENSI MAKSIMAL: Gunakan itertuples() alih-alih iterrows(). 
-    # Kecepatannya bisa 50x sampai 100x lebih cepat!
+    # =========================================================================
+    # PRE-COMPUTE AGGTRADES
+    # =========================================================================
+    agg_vol_dict = {}
+    if chunk_agg_copy is not None and not chunk_agg_copy.empty:
+        df_agg = chunk_agg_copy.copy()
+        df_agg['price_level'] = (np.ceil(df_agg['price'] / row_size) * row_size).astype(int)
+        df_agg['bracket_time'] = df_agg['datetime'].dt.floor(block_size)
+        
+        maker_str = df_agg['is_buyer_maker'].astype(str).str.lower()
+        df_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), df_agg['quantity'], 0.0)
+        df_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), df_agg['quantity'], 0.0)
+        
+        grouped_agg = df_agg.groupby(['price_level', 'bracket_time'])[['vol_bull', 'vol_bear', 'quantity']].sum()
+        agg_vol_dict = grouped_agg.to_dict('index')
+        
+    # 💡 DETEKSI APAKAH KITA PUNYA DATA TICK ATAU HARUS FALLBACK
+    has_agg = bool(agg_vol_dict) 
+    # =========================================================================
+
+    # Loop Klines 1 Menit
     for row in df_1m.itertuples(index=False):
         current_time = row.datetime
-        
-       
         bracket_time = current_time.floor(block_size)
-        
         
         if bracket_time != current_bracket_time:
             current_bracket_visited.clear()
             current_bracket_time = bracket_time
             
-        
         upper_bin = int(np.ceil(row.high / row_size) * row_size)
         lower_bin = int(np.ceil(row.low / row_size) * row_size)
         
-        # =========================================================
-        # 💡 INTI VOLUME PROFILE: Klasifikasi & Porsi (Uniform Slice)
-        # =========================================================
-        # 1. Tentukan arah lilin
         is_bullish = row.close >= row.open
-        
-        # 2. Hitung jumlah baris harga (level TPO) yang disentuh lilin ini
         num_bins = int((upper_bin - lower_bin) / row_size) + 1
-        
-        # 3. Potong volume sama rata untuk setiap level yang disentuhnya
         vol_per_bin = row.volume / num_bins if num_bins > 0 else 0
-        # =========================================================
-        
        
         for x in range(lower_bin, upper_bin + row_size, row_size):
             
             if x not in current_bracket_visited:
                 current_bracket_visited.add(x)
                 global_profile[x] += 1
+                global_profile_position[x].append(current_bracket_time)
                 
+                # =============================================================
+                # 💡 SISTEM FALLBACK OTOMATIS: AGGTRADES vs OHLCV
+                # =============================================================
+                if has_agg:
+                    # 1. Jika ada data Tick, pakai data presisi dari kamus AggTrades
+                    vol_data = agg_vol_dict.get((x, current_bracket_time), {'vol_bull': 0.0, 'vol_bear': 0.0})
+                    bear_to_add = float(vol_data['vol_bear'])
+                    bull_to_add = float(vol_data['vol_bull'])
+                else:
+                    # 2. Jika TIDAK ADA data Tick, fallback porsi volume lilin (OHLCV)
+                    bear_to_add = vol_per_bin if not is_bullish else 0.0
+                    bull_to_add = vol_per_bin if is_bullish else 0.0
+                    
+                global_profile_bear_vol[x].append(bear_to_add)
+                global_profile_bull_vol[x].append(bull_to_add)
+                # =============================================================
+
                 if( global_profile[x] > current_max_tpo):
                     current_max_tpo = global_profile[x]
                     current_poc_array.clear()
                     current_poc_array = [x]
-                    
                 elif(current_max_tpo == global_profile[x] ):
                     if x not in current_poc_array:
                         current_poc_array.append(x)
                         
-            #VP
-            # 💡 INJEKSI KE DICTIONARY VOLUME
+            # Volume Profile Uniform Slicing (Sebagai backup data Klines)
             if is_bullish:
                 bullish_VP_Values[x] += vol_per_bin
                 VP_Values[x] += vol_per_bin
-                
             else:
                 bearish_VP_Values[x] += vol_per_bin
                 VP_Values[x] += vol_per_bin
-                        
                         
             if(VP_Values[x] > current_max_vp):
                 current_max_vp = VP_Values[x]
                 current_vp_poc_price = x
                         
-                
         current_keys = global_profile.keys()
         current_tpo_mid = (max(current_keys) + min(current_keys)) / 2
         
-        # mencari TPO POC apabila ada nilai kembar
         if(len(current_poc_array) == 1):
             current_tpo_poc_price = current_poc_array[0]
         elif(len(current_poc_array) > 1):
             current_tpo_poc_price = min(current_poc_array, key=lambda x: (abs(x - current_tpo_mid), x))
 
-
         current_tpo_vah, current_tpo_val = Generate_Value_Area(dict(global_profile), row_size, va_percent, current_tpo_poc_price)
-        
         current_vp_vah, current_vp_val   = Generate_Value_Area(dict(VP_Values), row_size, va_percent, current_vp_poc_price)
         
-        
-        # Simpan jejak historis
         dev_times.append(current_time)
         dev_tpo_poc.append(float(current_tpo_poc_price))
         dev_tpo_vah.append(float(current_tpo_vah))
         dev_tpo_val.append(float(current_tpo_val))
-        
         dev_tpo_mid.append(float(current_tpo_mid))
-        
         dev_vp_poc.append(float(current_vp_poc_price))
         dev_vp_vah.append(float(current_vp_vah))
         dev_vp_val.append(float(current_vp_val))
        
-        
-        
     df_developing = pd.DataFrame({
         "datetime"  : dev_times,
         "tpo_poc"   : dev_tpo_poc,
         "tpo_vah"   : dev_tpo_vah,
         "tpo_val"   : dev_tpo_val,
         "tpo_mid"   : dev_tpo_mid,
-        
-        "vp_poc"   : dev_tpo_poc,
-        "vp_vah"   : dev_tpo_vah,
-        "vp_val"   : dev_tpo_val,
+        "vp_poc"    : dev_vp_poc,
+        "vp_vah"    : dev_vp_vah,
+        "vp_val"    : dev_vp_val,
     })
-    
     
     return {
         "row_size"          : row_size,
-        
         "tpo_profile"       : dict(global_profile), 
-        "tpo_developing"    : df_developing, 
+        "tpo_profile_position": dict(global_profile_position),
+        "tpo_profile_position_bear_vol" : dict(global_profile_bear_vol),
+        "tpo_profile_position_bull_vol" : dict(global_profile_bull_vol), 
         
+        "tpo_developing"    : df_developing, 
         "tpo_poc"           : float(dev_tpo_poc[-1]) if dev_tpo_poc else 0.0,
         "tpo_vah"           : float(dev_tpo_vah[-1]) if dev_tpo_vah else 0.0,
         "tpo_val"           : float(dev_tpo_val[-1]) if dev_tpo_val else 0.0,
         
-        
-        # 💡 VOLUME PROFILE
         "VP_Values"         : dict(VP_Values),
         "VP_Values_Bull"    : dict(bullish_VP_Values),
         "VP_Values_Bear"    : dict(bearish_VP_Values),
-        
         "vp_poc"           : float(dev_vp_poc[-1]) if dev_vp_poc else 0.0,
         "vp_vah"           : float(dev_vp_vah[-1]) if dev_vp_vah else 0.0,
         "vp_val"           : float(dev_vp_val[-1]) if dev_vp_val else 0.0,
-        
     }
 
 

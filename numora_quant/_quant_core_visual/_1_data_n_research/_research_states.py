@@ -69,6 +69,8 @@ class Research_State(rx.State):
                 close   = df['close'],     
                 name    = "Daily"
             )])
+            
+            
 
             fig.update_layout(
                 xaxis_rangeslider_visible   =False,

@@ -71,7 +71,7 @@ class Chart_State(rx.State):
                 print(f"⚠️ Data Kosong untuk {target_date}. Periksa path folder Anda!")
                 return
 
-            print(f"✅ Data Berhasil Dimuat. Kolom yang tersedia: {df.columns.tolist()}")
+            print(f"✅ Data Berhasil Dimuat. Kolom yang tersedia: {df.columns.tolist()} | Jumlah Baris: {len(df)}")
 
             
      

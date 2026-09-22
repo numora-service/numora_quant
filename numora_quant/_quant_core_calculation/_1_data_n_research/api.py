@@ -172,10 +172,11 @@ class FeatureLoader:
             if hit is not None:
                 return hit
 
-        # 2. ACQUIRE — parquet → fallback API
+        # 2. ACQUIRE — parquet → fallback API (PENGAMBILAN PARQUETE OFFLINE)
         df_core = self.store.read_range(
             symbol, timeframe, start, end, derivative=derivative
         )
+        
         if df_core.empty:
             adapter = _resolve_source(source)
             df_core = adapter.fetch_klines(

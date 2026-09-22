@@ -1,12 +1,11 @@
 import reflex as rx
 import pandas as pd
-import  plotly.graph_objects as go
+import plotly.graph_objects as go
 
 
+# from reflex.components.plotly.plotly import Point 
+from typing import Any, List, Dict
 
-
-
-from reflex.components.plotly.plotly import Point 
 from datetime import datetime, date, timedelta      
 from pathlib import Path
 # Pintu tunggal Pilar 1 (load_features) via adapter UI.
@@ -26,6 +25,9 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
 
+
+
+
 DATA_DIR_BASE           = Path("numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data")
 TPO_TICKS_PER_ROW       = 1000
 TPO_VALUE_AREA_PERCENT  = 70
@@ -39,8 +41,9 @@ class Chart_State(rx.State):
     
     # Session_Dataframe  : pd.DataFrame  = pd.DataFrame()
     
-    Session_Timeframe  : str           = "1min"
-    Session_PointIndex : list[int]     = [0]
+    Session_Timeframe  : str                    = "1min"
+    Session_PointIndex : list[int]              = [0]
+    Session_PointIndex_hover : list[int]        = [-1]
     
     Monthly_Dataframe  : pd.DataFrame  = pd.DataFrame()
     Monthly_Timeframe  : str           = "1440min"
@@ -69,13 +72,14 @@ class Chart_State(rx.State):
                 year_month  = target_date,
                 derivative  = "futures",
                 data_dir    = DATA_DIR_BASE,
+               
             )
             
             if df.empty:
                 print(f"⚠️ Data Kosong untuk {target_date}. Periksa path folder Anda!")
                 return
 
-            print(f"✅ Data Berhasil Dimuat. Kolom yang tersedia: {df.columns.tolist()}")
+            print(f"✅ ORI Data Berhasil Dimuat. Kolom yang tersedia: {df.shape} | Jumlah Baris: {len(df)}")
 
             
      
@@ -95,14 +99,16 @@ class Chart_State(rx.State):
       
         
     
-    
+    @rx.event
+    def test(self):
+        print(f"\n[DEBUG] TESTTT", flush=True)
     
     
     
     
     @rx.event
-    def set_session_selection(self, points: list[Point]= []):
-        # print(f"\n[DEBUG] Sinyal klik masuk! Data: {points}", flush=True)
+    def set_session_selection(self, points: list[dict[str, Any]]= []):
+        print(f"\n[DEBUG] Sinyal klik masuk! Data: {points}", flush=True)
         
         Catch:list[int] = []
         
@@ -113,9 +119,30 @@ class Chart_State(rx.State):
         if len(Catch) > 0:
            self.Session_PointIndex = Catch
        
+  
         
-        # print(f"[SESI TERPILIH] 🎯 Index: {self.Session_PointIndex}", flush=True)
+        print(f"[SESI TERPILIH] 🎯 Index: {self.Session_PointIndex}", flush=True)
     
+    @rx.event
+    def set_session_selection_date(self, index:int):
+ 
+        
+        if index in self.Session_PointIndex:
+            self.Session_PointIndex.remove(index)
+        else:
+            self.Session_PointIndex.append(index)
+        
+        # self.Session_PointIndex = Catch
+        
+    @rx.event
+    def hover_session_selection_date(self, index:int):
+    
+        self.Session_PointIndex_hover = [index]
+        
+        # self.Session_PointIndex = Catch
+
+        
+        
         
     @rx.var
     def Monthly_Figure(self) -> go.Figure:
@@ -128,6 +155,8 @@ class Chart_State(rx.State):
         try:
             df = self.Monthly_Dataframe
             
+            print(f"\n[DEBUG] Memuat Monthly_Figure {df.shape}", flush=True)
+            
             if df.empty or 'datetime' not in df.columns:
                 return numora_loading_chart(msg="⏳ Memuat Data Bulanan...")
             
@@ -138,7 +167,6 @@ class Chart_State(rx.State):
                 x       = df['datetime'], 
                 open    = df['open'],   high    = df['high'],   
                 low     = df['low'],    close   = df['close'],
-                
                 
             ))
             
@@ -161,13 +189,35 @@ class Chart_State(rx.State):
                         unselected=dict(marker=dict(opacity=0)),
                   
                         hoveron='points', 
-                        hoverinfo='skip',
+                        hoverinfo='none',
                         showlegend=False
                     )
                 )
             
-            # dsiini lanjutkan go Scater
+            fig.add_trace(
+                go.Scatter(
+                    x=df['datetime'], 
+                    y=df['high'], 
+                    mode='markers',
+                    marker=dict(
+                        size=15,
+                        color='rgba(255, 255, 255, 0.4)', 
+                        symbol='star-dot',
+                    ),
+                    
+                    selectedpoints=self.Session_PointIndex_hover,  
+                    
+                    unselected=dict(marker=dict(opacity=0)),
+                
+                    hoveron='points', 
+                    hoverinfo='none',
+                    showlegend=False
+                )
+            )
+           
             
+            # dsiini lanjutkan go Scater
+           
             return fig
         
         except Exception as e:
@@ -240,6 +290,8 @@ class Chart_State(rx.State):
                     # Load secepat kilat menggunakan pandas parquet
                     df_agg_day = pd.read_parquet(agg_path)
                     
+                    # print("df_agg_day",df_agg_day)
+                    
                     # Potong rentang waktu agar presisi sejajar dengan Klines
                     mask_agg = (df_agg_day['datetime'] >= start_time) & (df_agg_day['datetime'] < end_time)
                     df_agg_session = df_agg_day.loc[mask_agg].copy()
@@ -266,13 +318,15 @@ class Chart_State(rx.State):
         if list_df_agg_sessions:
             combined_agg_df = pd.concat(list_df_agg_sessions, ignore_index=True).sort_values('datetime')
         
+        
+        
         # Lempar kedua DataFrame ke Deep_Chart
         fig = Deep_Chart(
                 DataFrame_Resample  =   df_resampled, 
                 DataFrame_Ori       =   df_ori, 
                 
-                # 💡 INJEKSI DATA AGGTRADES KE DALAM DEEP CHART!
-                DataFrame_AggTrades =   combined_agg_df, 
+                
+                DataFrame_AggTrades =   combined_agg_df, # 💡 INJEKSI DATA AGGTRADES KE DALAM DEEP CHART!
                 
                 Show_Aggression     =   True,
                 TPO_Settings        =   dict(
@@ -284,9 +338,9 @@ class Chart_State(rx.State):
                                             Hours_Segment   =   24
                                         )
             )
+        
             
         return fig
-
 
     @rx.event
     def set_Session_Timeframe(self, tf_str:str = "1m"):
@@ -353,15 +407,23 @@ def Monthly_Chart() ->rx.Component:
         Container_Template_Chart(
             rx.plotly(
                 data=Chart_State.Monthly_Figure,
-                width="34vw",
+                width="100%",
                 height="100%",
-                on_selected= Chart_State.set_session_selection,
+                # selection_mode="points",
+                on_click = lambda Test :  Chart_State.set_session_selection(Test),
+                on_selected= lambda Test :  Chart_State.set_session_selection(Test),
+                # on_hover = Chart_State.set_session_selection,
+                # on_selecting = Chart_State.set_session_selection,
                 
+                config={
+                    "scrollZoom": True,
+                    "displaylogo": False,
+                },
             ),
         ),
 
         on_mount=Chart_State.set_Monthly_DF,
-        Key="Main_Chart"
+        key="Main_Chart"
     )
     
     
@@ -435,7 +497,7 @@ def Container_Template_Chart(content:rx.Component= rx.fragment(key="Null"))->rx.
         ),
         content, 
     
-        width           = "34vw",
+        width           = "100%",
         height          = "100%",
         border          = "1px solid #2b2b43",
         padding         = "0",
