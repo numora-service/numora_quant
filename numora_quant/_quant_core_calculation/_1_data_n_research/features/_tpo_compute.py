@@ -277,6 +277,13 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
        
         for x in range(lower_bin, upper_bin + row_size, row_size):
             
+            # FIX sinkron Footprint: pada mode fallback OHLCV, volume setiap menit
+            # di bracket yang sama harus DIAKUMULASI ke slot bracket (bukan hanya
+            # menit pertama), supaya total TPO Bear/Bull = VP_Values_Bear/Bull.
+            if (not has_agg) and (x in current_bracket_visited):
+                global_profile_bear_vol[x][-1] += vol_per_bin if not is_bullish else 0.0
+                global_profile_bull_vol[x][-1] += vol_per_bin if is_bullish else 0.0
+            
             if x not in current_bracket_visited:
                 current_bracket_visited.add(x)
                 global_profile[x] += 1
