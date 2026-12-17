@@ -1,7 +1,10 @@
 # 1. Hapus memori UI yang rusak
 # rm -rf .web
 
-# 2. Bunuh port yang nyangkut (jaga-jaga)
+# 2. Hapus Cache Parquete Lama
+# rm -rf numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/_cache/*.parquet
+
+# 3. Bunuh port yang nyangkut (jaga-jaga)
 # kill -9 $(lsof -ti:8000)
 
 # reflex run

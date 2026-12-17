@@ -133,39 +133,65 @@ class FeatureLoader:
     cache: FeatureCache | None = None
 
     def __post_init__(self) -> None:
-        self.data_dir = Path(self.data_dir)
-        self.store = self.store or ParquetStore(self.data_dir)
-        self.cache = self.cache or FeatureCache(self.data_dir / "_cache")
+        self.data_dir   = Path(self.data_dir)
+        self.store      = self.store or ParquetStore(self.data_dir)
+        self.cache      = self.cache or FeatureCache(self.data_dir / "_cache")
 
     # ------------------------------------------------------------------ public
     def load_features(
         self,
-        symbol: str,
-        timeframe: str,
-        start: pd.Timestamp,
-        end: pd.Timestamp,
+        symbol          : str,
+        timeframe       : str,
+        start           : pd.Timestamp,
+        end             : pd.Timestamp,
         *,
-        features: list[str] | None = None,
-        source: str = "binance",
-        derivative: str = "spot",
-        cache: bool = True,
-        params: dict[str, dict[str, Any]] | None = None,
-        force_refresh: bool = False,
+        features        : list[str] | None                  = None,
+        source          : str                               = "binance",
+        derivative      : str                               = "spot",
+        cache           : bool                              = True,
+        params          : dict[str, dict[str, Any]] | None  = None,
+        force_refresh   : bool                              = False,
+        
     ) -> pd.DataFrame:
-        features = list(features or [])
-        params = params or {}
-        start = _to_utc(start)
-        end = _to_utc(end)
+        """ Ambil Dataframe + fitur tambahan
+        
+        Pipeline:
+            1. Membuat Cache Key berdasarkan parameter input
+            2. Ambil data parquete offline
+            3. Normalize Data Parquete
+            4. Menambahkan fitur untuk di analisis
+            5. Menyimpan data ke cache dengan Cache Key
+
+        Args:
+            symbol (str): _description_
+            timeframe (str): _description_
+            start (pd.Timestamp): _description_
+            end (pd.Timestamp): _description_
+            features (list[str] | None, optional): _description_. Defaults to None.
+            source (str, optional): _description_. Defaults to "binance".
+            derivative (str, optional): _description_. Defaults to "spot".
+            cache (bool, optional): _description_. Defaults to True.
+            params (dict[str, dict[str, Any]] | None, optional): _description_. Defaults to None.
+            force_refresh (bool, optional): _description_. Defaults to False.
+
+        Returns:
+            pd.DataFrame: _description_
+        """
+        
+        features    = list(features or [])
+        params      = params or {}
+        start       = _to_utc(start)
+        end         = _to_utc(end)
 
         # 1. CACHE HIT?
         cache_key = make_cache_key(
-            symbol=symbol,
-            timeframe=timeframe,
-            start=start,
-            end=end,
-            features=features,
-            params=params,
-            derivative=derivative,
+            symbol      = symbol,
+            timeframe   = timeframe,
+            start       = start,
+            end         = end,
+            features    = features,
+            params      = params,
+            derivative  =derivative,
         )
         if cache and not force_refresh:
             hit = self.cache.get(cache_key)
