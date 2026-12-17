@@ -1,9 +1,9 @@
 import  reflex                  as rx
 import  pandas                  as pd
 import  plotly.graph_objects    as go
-import  httpx
+# import  httpx
 
-from    reflex.components.plotly.plotly import Point 
+# from    reflex.components.plotly.plotly import Point 
 from    pathlib                         import Path
 from    datetime                        import date, timedelta
 

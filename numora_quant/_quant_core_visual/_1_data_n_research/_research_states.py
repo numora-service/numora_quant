@@ -2,7 +2,7 @@ import  reflex as rx
 import  pandas as pd
 
 import  plotly.graph_objects as go
-from    reflex.components.plotly.plotly import Point
+# from    reflex_components_plotly.plotly import Point
 from    datetime                        import date, timedelta
 
 from ._data_states import Data_State_Parquete_Getter

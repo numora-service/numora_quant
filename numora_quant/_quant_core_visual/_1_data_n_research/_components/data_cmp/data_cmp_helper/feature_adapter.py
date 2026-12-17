@@ -102,17 +102,18 @@ def _ensure_dt_tz(df: pd.DataFrame, tz: str | None) -> pd.DataFrame:
 #  PUBLIC: MONTHLY LOADER (drop-in untuk Chart_State.set_Monthly_DF)
 # =============================================================================
 def load_monthly_df(
-    symbol: str,
-    timeframe: str,
-    year_month: str,
+    symbol              : str,
+    timeframe           : str,
+    year_month          : str,
     *,
-    derivative: str = "futures",
-    tz: str | None = DEFAULT_UI_TZ,
-    features: list[str] | None = None,
-    params: dict[str, dict[str, Any]] | None = None,
-    data_dir: Path | None = None,
-    use_legacy_fallback: bool = True,
-) -> pd.DataFrame:
+    derivative          : str                               = "futures",
+    tz                  : str | None                        = DEFAULT_UI_TZ,
+    features            : list[str] | None                  = None,
+    params              : dict[str, dict[str, Any]] | None  = None,
+    data_dir            : Path | None                       = None,
+    use_legacy_fallback : bool                              = True,
+    
+) -> pd.DataFrame:  
     """Ambil DataFrame 1m (atau timeframe yang diminta) untuk satu bulan kalender.
 
     Pipeline:
@@ -190,14 +191,14 @@ def load_monthly_df(
 #  PUBLIC: DAILY LOADER (drop-in untuk Data_State_Parquete_Getter)
 # =============================================================================
 def load_daily_df(
-    symbol: str,
-    date_str: str,
+    symbol              : str,
+    date_str            : str,
     *,
-    derivative: str = "futures",
-    timeframe: str = "1m",
-    tz: str | None = DEFAULT_UI_TZ,
-    data_dir: Path | None = None,
-    use_legacy_fallback: bool = True,
+    derivative          : str = "futures",
+    timeframe           : str = "1m",
+    tz                  : str | None = DEFAULT_UI_TZ,
+    data_dir            : Path | None = None,
+    use_legacy_fallback : bool = True,
 ) -> pd.DataFrame:
     """Ambil DataFrame untuk satu hari kalender (00:00 → 24:00 UTC).
 
@@ -244,9 +245,25 @@ def load_daily_df(
     return _ensure_dt_tz(df, tz)
 
 
+def load_entire_df(
+    symbol              : str,
+    # date_str            : str,
+    *,
+    derivative          : str           = "futures",
+    timeframe           : str           = "1m",
+    tz                  : str | None    = DEFAULT_UI_TZ,
+    data_dir            : Path | None   = None,
+    use_legacy_fallback : bool          = True,
+    
+) -> pd.DataFrame:
+    data_dir = Path(data_dir) if data_dir is not None else DATA_DIR_BASE
+    
+    
+
 __all__ = [
     "DATA_DIR_BASE",
     "DEFAULT_UI_TZ",
     "load_monthly_df",
     "load_daily_df",
+    "load_entire_df"
 ]

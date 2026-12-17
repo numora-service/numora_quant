@@ -4,11 +4,16 @@ cache.py — Hybrid cache dua layer untuk Pilar 1.
 L1: RAM (OrderedDict LRU)  — sangat cepat, hilang saat proses mati.
 L2: Disk (parquet)         — persistent, di folder `data_dir / "_cache"`.
 
-Cache key dibangun dari tuple deterministik:
-    (symbol, timeframe, start_iso, end_iso, feature_set_str, params_hash)
+Cache key format (dibangun di make_cache_key):
+    <SYMBOL>__<derivative>__<tf>__<startZ>__<endZ>__<feature_set>__<params_hash>
 
-`feature_set_str` adalah daftar feature names di-sort lalu di-join "|".
-`params_hash` adalah md5 8-char dari JSON kwargs override (stabil antar run).
+Invalidation:
+    `_disk_get` mem-parse filename cache dan mengecek mtime file parquet di
+    folder source (`data_dir/<SYMBOL>/<derivative>/<tf>/`). Kalau ada file
+    source dalam window [start, end) yang lebih baru dari cache file itu
+    sendiri, cache dianggap **stale** → dihapus & return None (miss).
+    Ini menutup bug di mana user re-download data tapi chart terus baca
+    versi lama dari cache.
 
 Cache HANYA dipakai untuk Tier 2/3 (parametric / footprint). Tier 1 (CORE)
 disimpan di parquet_store sebagai source of truth.
@@ -18,6 +23,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,6 +70,30 @@ def make_cache_key(
 
 
 # =============================================================================
+#  KEY PARSER (untuk staleness check)
+# =============================================================================
+# Cache filename: SYMBOL__derivative__tf__STARTZ__ENDZ__feat__hash.parquet
+_KEY_PAT = re.compile(
+    r"^([A-Z0-9]+)__(spot|futures)__([^_]+)__"
+    r"(\d{8}T\d{6}Z)__(\d{8}T\d{6}Z)__"
+    r".+\.parquet$"
+)
+
+
+def _parse_key(name: str) -> tuple[str, str, str, pd.Timestamp, pd.Timestamp] | None:
+    m = _KEY_PAT.match(name)
+    if not m:
+        return None
+    sym, deriv, tf, s, e = m.groups()
+    try:
+        s_dt = pd.to_datetime(s, utc=True)
+        e_dt = pd.to_datetime(e, utc=True)
+    except Exception:
+        return None
+    return sym, deriv, tf, s_dt, e_dt
+
+
+# =============================================================================
 #  CACHE
 # =============================================================================
 @dataclass
@@ -71,6 +102,8 @@ class FeatureCache:
 
     Args:
         cache_dir: Folder L2 disk. Default ``./_offline_data/_cache``.
+                   Source data source dianggap ada di `cache_dir.parent`,
+                   yaitu `data_dir/` — untuk pengecekan staleness.
         max_ram_entries: Kapasitas LRU L1.
     """
 
@@ -95,13 +128,67 @@ class FeatureCache:
         while len(self._ram) > self.max_ram_entries:
             self._ram.popitem(last=False)
 
+    def _ram_drop(self, key: str) -> None:
+        self._ram.pop(key, None)
+
     # ---------------------------------------------------------------------- L2
     def _disk_path(self, key: str) -> Path:
         return self.cache_dir / f"{key}.parquet"
 
+    def _is_stale(self, cache_path: Path) -> bool:
+        """Cache stale kalau ada file source (dalam window [start, end)) yang
+        mtime-nya lebih baru dari mtime cache file.
+
+        Parse `symbol/derivative/timeframe/start/end` dari nama cache,
+        lalu bandingkan mtime file `YYYY-MM-DD.parquet` di
+        `data_dir/<SYMBOL>/<derivative>/<tf>/`.
+        """
+        parsed = _parse_key(cache_path.name)
+        if parsed is None:
+            return False  # tidak bisa parse — jangan sembarang invalidate
+        sym, deriv, tf, s_dt, e_dt = parsed
+        try:
+            cache_mtime = cache_path.stat().st_mtime
+        except OSError:
+            return True
+
+        source_dir = self.cache_dir.parent / sym / deriv / tf
+        if not source_dir.exists():
+            return False  # tidak ada source folder — biar cache tetap dipakai
+
+        for p in source_dir.glob("*.parquet"):
+            # Filter file yang berada dalam window window [start, end).
+            try:
+                day = pd.to_datetime(p.stem, utc=True, errors="coerce")
+            except Exception:
+                day = None
+            if day is None or pd.isna(day):
+                continue
+            if not (s_dt <= day < e_dt):
+                continue
+            try:
+                if p.stat().st_mtime > cache_mtime:
+                    return True
+            except OSError:
+                continue
+        return False
+
     def _disk_get(self, key: str) -> pd.DataFrame | None:
         path = self._disk_path(key)
         if not path.exists():
+            return None
+        if self._is_stale(path):
+            warnings.warn(
+                f"FeatureCache: invalidate stale cache {path.name} "
+                "(source parquet lebih baru).",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            self._ram_drop(key)
             return None
         try:
             return pd.read_parquet(path)
@@ -117,13 +204,16 @@ class FeatureCache:
 
     # ------------------------------------------------------------------- public
     def get(self, key: str) -> pd.DataFrame | None:
-        ram = self._ram_get(key)
-        if ram is not None:
-            return ram
+        # Cek disk dulu (dengan staleness check), lalu RAM.
+        # Alasan: kalau disk stale, RAM juga harus di-drop.
         disk = self._disk_get(key)
         if disk is not None:
             self._ram_put(key, disk)
             return disk.copy()
+        # Kalau disk miss/stale, RAM juga dianggap tidak reliable karena
+        # RAM biasanya di-populate dari disk. Return None supaya
+        # loader refetch dari parquet_store.
+        self._ram_drop(key)
         return None
 
     def put(self, key: str, df: pd.DataFrame) -> None:

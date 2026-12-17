@@ -58,18 +58,21 @@ class ParquetStore:
     # -------------------------------------------------------------------- read parquete
     def read_range(
         self,
-        symbol: str,
-        timeframe: str,
-        start: pd.Timestamp,
-        end: pd.Timestamp,
+        symbol      : str,
+        timeframe   : str,
+        start       : pd.Timestamp,
+        end         : pd.Timestamp,
         *,
-        derivative: str = "spot",
+        derivative  : str = "spot",
+        
     ) -> pd.DataFrame:
+        
         """Baca semua file parquet yang relevan dalam window [start, end].
 
         Karena file dipecah harian/tahunan, kita scan folder lalu filter.
         Bila tidak ada file, return DataFrame kosong (caller akan fallback ke API).
         """
+        
         folder = self.folder(symbol, derivative, timeframe)
         if not folder.exists():
             return pd.DataFrame()
@@ -79,7 +82,7 @@ class ParquetStore:
         for fp in sorted(folder.glob("*.parquet")):
             try:
                 frames.append(pd.read_parquet(fp))
-            except Exception as e:  # noqa: BLE001 - kita log dan lanjut
+            except Exception as e:  
                 failed.append((fp.name, f"{type(e).__name__}: {e}"))
                 logger.warning(
                     "read_range: gagal baca %s (%s: %s) \u2014 file di-skip",

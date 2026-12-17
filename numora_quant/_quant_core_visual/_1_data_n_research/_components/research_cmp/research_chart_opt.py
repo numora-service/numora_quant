@@ -49,6 +49,9 @@ class Chart_State(rx.State):
     Monthly_Timeframe  : str           = "1440min"
     Monthly_Dataframe_load: bool       = False   
     
+    Yearly_Dataframe : pd.DataFrame  = pd.DataFrame()
+    
+    
     plug_datestr       : str = "2026-03-01"
     
     
