@@ -156,6 +156,18 @@ def Deep_Chart(
             # Mode harian (perilaku lama): TPO + Footprint penuh.
             fig = TPO_Figure(fig, tpo_results, segment_hours, 1, Block_Minutes=block_minutes)
             fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
+        elif TPO_Settings.get("Mode") == "footprint_segments":
+            # Chart per jam / per menit: footprint penuh per candle (dipusatkan
+            # di candle) + garis POC/VAH/VAL; panel kanan = footprint gabungan.
+            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
+                VP_Segment_Figure, Merge_Segments,
+            )
+            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
+            fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1, lines_only=True)
+            merged = Merge_Segments(tpo_results)
+            if merged and len(df_1D) > 0:
+                merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
+            fig = Footprint_Figure(fig, merged, 24, 2)
         else:
             # Mode drill-down (per jam / per menit): Volume Profile per segmen
             # di chart utama; panel kanan = footprint gabungan seluruh jendela.

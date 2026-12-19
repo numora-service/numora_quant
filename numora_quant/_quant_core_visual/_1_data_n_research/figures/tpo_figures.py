@@ -423,7 +423,7 @@ def Merge_Segments(tpo_results: list) -> list:
     }]
 
 
-def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1) -> go.Figure:
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False) -> go.Figure:
     """Volume Profile per segmen (per jam / per menit) di atas chart candle.
 
     Tiap segmen digambar mulai dari Anchor_Time ke kanan: sayap merah = volume
@@ -457,19 +457,26 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
             for p, b, s_ in zip(prices, bull, bear)
         ]
         poc_flags = [p == vp_poc for p in prices]
-        fig.add_trace(go.Bar(
-            name="VP Bear", orientation="h", y=y, x=bear_w, base=[Anchor_Time] * len(prices),
-            width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
-            marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(229,57,53,0.45)' for f in poc_flags]),
-        ), row=1, col=col_index)
-        bull_bases = [Anchor_Time + pd.Timedelta(milliseconds=w) for w in bear_w]
-        fig.add_trace(go.Bar(
-            name="VP Bull", orientation="h", y=y, x=bull_w, base=bull_bases,
-            width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
-            marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(38,166,154,0.45)' for f in poc_flags]),
-        ), row=1, col=col_index)
+        if not lines_only:
+            fig.add_trace(go.Bar(
+                name="VP Bear", orientation="h", y=y, x=bear_w, base=[Anchor_Time] * len(prices),
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(229,57,53,0.45)' for f in poc_flags]),
+            ), row=1, col=col_index)
+            bull_bases = [Anchor_Time + pd.Timedelta(milliseconds=w) for w in bear_w]
+            fig.add_trace(go.Bar(
+                name="VP Bull", orientation="h", y=y, x=bull_w, base=bull_bases,
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(38,166,154,0.45)' for f in poc_flags]),
+            ), row=1, col=col_index)
 
-        end = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
+        if lines_only:
+            # Garis dipusatkan di candle (footprint juga dipusatkan di Anchor_Time).
+            line_start = Anchor_Time - pd.Timedelta(milliseconds=seg_ms * 0.4)
+            end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms * 0.4)
+        else:
+            line_start = Anchor_Time
+            end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
         for lvl, color, dash in (
             (item.get("VP_Vah"), "rgba(224,137,237,0.7)", "dot"),
             (item.get("VP_Val"), "rgba(150,237,137,0.7)", "dot"),
@@ -477,7 +484,7 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
         ):
             if lvl:
                 fig.add_shape(type="line", xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}",
-                              x0=Anchor_Time, x1=end, y0=lvl, y1=lvl,
+                              x0=line_start, x1=end, y0=lvl, y1=lvl,
                               line=dict(color=color, width=1, dash=dash))
     fig.update_layout(barmode="overlay")
     return fig
