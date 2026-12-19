@@ -1,0 +1,22 @@
+import pandas as pd
+from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import segment_block_minutes
+from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import Merge_Segments
+
+
+def test_segment_block_minutes():
+    assert segment_block_minutes(1440) == 30.0
+    assert segment_block_minutes(240) == 5.0
+    assert segment_block_minutes(60) == 1.0
+    assert segment_block_minutes(1) == 1.0
+
+
+def test_merge_segments_sums_volume():
+    a = dict(Anchor_Time=pd.Timestamp("2026-04-01 08:00"), Price_Index=[100, 110],
+             VP_Values_Bull=[1.0, 2.0], VP_Values_Bear=[3.0, 4.0])
+    b = dict(Anchor_Time=pd.Timestamp("2026-04-01 09:00"), Price_Index=[110, 120],
+             VP_Values_Bull=[5.0, 6.0], VP_Values_Bear=[7.0, 8.0])
+    m = Merge_Segments([a, b])[0]
+    assert m["Price_Index"] == [100, 110, 120]
+    assert m["VP_Values_Bull"] == [1.0, 7.0, 6.0]
+    assert m["VP_Values_Bear"] == [3.0, 11.0, 8.0]
+    assert m["VP_Poc"] == 110.0

@@ -121,6 +121,9 @@ def Deep_Chart(
         from numora_quant._quant_core_calculation._1_data_n_research.features.tpo import (
             Segmented_TPO,
         )
+        from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import (
+            segment_block_minutes,
+        )
         # Figure builders (Plotly) — visual layer
         from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
             TPO_Figure,
@@ -130,7 +133,11 @@ def Deep_Chart(
         
         tpo_results = []
         
-        # VP_results = []
+        # Drill-down: Segment_Minutes (mis. 1440 = harian, 60 = per jam, 1 = per menit).
+        # Default tetap 24 jam supaya perilaku lama tidak berubah.
+        segment_minutes = float(TPO_Settings.get("Segment_Minutes") or (TPO_Settings.get("Hours_Segment", 24) * 60))
+        segment_hours   = segment_minutes / 60.0
+        block_minutes   = segment_block_minutes(segment_minutes)
         
         tpo_results.extend(
                 Segmented_TPO(
@@ -140,17 +147,26 @@ def Deep_Chart(
                         ticks_per_row   = TPO_Settings.get("Ticks_Per_Row"), 
                         va_percent      = TPO_Settings.get("VA_Percentage"),
                         hours           = TPO_Settings.get("Hours_Segment"),
-                        df_aggTrades    = DataFrame_AggTrades # 💡 LEMPAR KE TPO GENERATOR
-                    
+                        df_aggTrades    = DataFrame_AggTrades, # 💡 LEMPAR KE TPO GENERATOR
+                        minutes         = segment_minutes,
                     )
                 )
         
-        fig = TPO_Figure(fig, tpo_results, 24)
-        
-        # fig = VP_Figure(fig, tpo_results, 24)
-        
-        # fig = TPO_Figure(fig, tpo_results, 24, 2)
-        fig = Footprint_Figure(fig, tpo_results, 24, 2)
+        if segment_minutes >= 1440:
+            # Mode harian (perilaku lama): TPO + Footprint penuh.
+            fig = TPO_Figure(fig, tpo_results, segment_hours, 1, Block_Minutes=block_minutes)
+            fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
+        else:
+            # Mode drill-down (per jam / per menit): Volume Profile per segmen
+            # di chart utama; panel kanan = footprint gabungan seluruh jendela.
+            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
+                VP_Segment_Figure, Merge_Segments,
+            )
+            fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1)
+            merged = Merge_Segments(tpo_results)
+            if merged and len(df_1D) > 0:
+                merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
+            fig = Footprint_Figure(fig, merged, 24, 2)
     
     return fig
 

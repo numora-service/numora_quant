@@ -32,11 +32,13 @@ def format_vol(v):
     return str(int(v))
 
 
-def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, col_index:int=1)->go.Figure:
+def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
-    MAX_TPO_WIDTH_MS    = ((Hours_Segment * 60) / 48) * 60000 
+    # Lebar satu huruf TPO. Default lama: segmen / 48. Untuk drill-down (segmen
+    # pendek) Block_Minutes dikirim eksplisit supaya sama dengan blok di compute.
+    MAX_TPO_WIDTH_MS    = (Block_Minutes if Block_Minutes else ((Hours_Segment * 60) / 48)) * 60000
     
     # 💡 IMBALANCE RATIO (Rekomendasi Institusi: 3.0 / 300%)
     IMBALANCE_RATIO     = 3.0 
@@ -384,6 +386,101 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
     return fig  
 
 
+
+
+def Merge_Segments(tpo_results: list) -> list:
+    """Gabungkan banyak segmen (per jam / per menit) menjadi 1 profil.
+
+    Dipakai panel Footprint kanan pada mode drill-down: volume Bear/Bull
+    dijumlahkan per level harga sehingga total sama dengan seluruh jendela.
+    """
+    if not tpo_results:
+        return []
+    steps = []
+    for r in tpo_results:
+        pi = r.get("Price_Index", [])
+        if len(pi) > 1:
+            steps.append(abs(pi[1] - pi[0]))
+    step = min(steps) if steps else 1
+    lo = min(min(r["Price_Index"]) for r in tpo_results if r.get("Price_Index"))
+    hi = max(max(r["Price_Index"]) for r in tpo_results if r.get("Price_Index"))
+    prices = list(range(int(lo), int(hi) + int(step), int(step)))
+    bull = {p: 0.0 for p in prices}
+    bear = {p: 0.0 for p in prices}
+    for r in tpo_results:
+        for p, b, s_ in zip(r["Price_Index"], r["VP_Values_Bull"], r["VP_Values_Bear"]):
+            bull[int(p)] = bull.get(int(p), 0.0) + float(b)
+            bear[int(p)] = bear.get(int(p), 0.0) + float(s_)
+    total = {p: bull[p] + bear[p] for p in prices}
+    poc = max(total, key=total.get) if total else 0
+    return [{
+        "Anchor_Time"   : tpo_results[0]["Anchor_Time"],
+        "Price_Index"   : prices,
+        "VP_Values_Bull": [bull[p] for p in prices],
+        "VP_Values_Bear": [bear[p] for p in prices],
+        "VP_Values"     : [total[p] for p in prices],
+        "VP_Poc"        : float(poc),
+    }]
+
+
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1) -> go.Figure:
+    """Volume Profile per segmen (per jam / per menit) di atas chart candle.
+
+    Tiap segmen digambar mulai dari Anchor_Time ke kanan: sayap merah = volume
+    Bear (sell aggressor), hijau = Bull (buy aggressor), ditumpuk. Lebar
+    dinormalisasi per segmen (bentuk profil), angka asli ada di hover.
+    Garis POC (kuning) dan VAH/VAL (putus-putus) digambar per segmen.
+    """
+    fig = target_fig
+    seg_ms = float(Segment_Minutes) * 60000.0
+    max_w  = seg_ms * 0.92
+
+    for item in tpo_results:
+        prices = item.get("Price_Index", [])
+        if not prices:
+            continue
+        Anchor_Time = pd.to_datetime(item["Anchor_Time"])
+        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
+        bull = list(item.get("VP_Values_Bull", [])) or [0.0] * len(prices)
+        bear = list(item.get("VP_Values_Bear", [])) or [0.0] * len(prices)
+        total = [b + s_ for b, s_ in zip(bull, bear)]
+        peak = max(total) if total else 0
+        if peak <= 0:
+            continue
+        k = max_w / peak
+        bear_w = [s_ * k for s_ in bear]
+        bull_w = [b * k for b in bull]
+        y = [p - tick / 2 for p in prices]
+        vp_poc = item.get("VP_Poc", 0.0)
+        hover = [
+            f"{Anchor_Time:%H:%M} | Harga {p:,.0f}<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Delta {b - s_:,.2f}"
+            for p, b, s_ in zip(prices, bull, bear)
+        ]
+        poc_flags = [p == vp_poc for p in prices]
+        fig.add_trace(go.Bar(
+            name="VP Bear", orientation="h", y=y, x=bear_w, base=[Anchor_Time] * len(prices),
+            width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+            marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(229,57,53,0.45)' for f in poc_flags]),
+        ), row=1, col=col_index)
+        bull_bases = [Anchor_Time + pd.Timedelta(milliseconds=w) for w in bear_w]
+        fig.add_trace(go.Bar(
+            name="VP Bull", orientation="h", y=y, x=bull_w, base=bull_bases,
+            width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+            marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(38,166,154,0.45)' for f in poc_flags]),
+        ), row=1, col=col_index)
+
+        end = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
+        for lvl, color, dash in (
+            (item.get("VP_Vah"), "rgba(224,137,237,0.7)", "dot"),
+            (item.get("VP_Val"), "rgba(150,237,137,0.7)", "dot"),
+            (vp_poc,             "rgba(242,255,56,0.9)",  "solid"),
+        ):
+            if lvl:
+                fig.add_shape(type="line", xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}",
+                              x0=Anchor_Time, x1=end, y0=lvl, y1=lvl,
+                              line=dict(color=color, width=1, dash=dash))
+    fig.update_layout(barmode="overlay")
+    return fig
 
 
 def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2) -> go.Figure:

@@ -43,6 +43,10 @@ class Chart_State(rx.State):
     
     Session_Timeframe  : str                    = "1min"
     Session_PointIndex : list[int]              = [0]
+    # Drill-down: "1D" (TPO+Footprint harian), "1H"/"30m"/"15m" (VP per segmen
+    # sepanjang hari), "1m" (VP per menit dalam 1 jam terpilih: Drill_Hour).
+    Session_Segment    : str                    = "1D"
+    Drill_Hour         : int                    = 0
     Session_PointIndex_hover : list[int]        = [-1]
     
     Monthly_Dataframe  : pd.DataFrame  = pd.DataFrame()
@@ -266,10 +270,18 @@ class Chart_State(rx.State):
         # )
         # print(result["written_files"])
 
+        seg_map = {"1D": 1440.0, "1H": 60.0, "30m": 30.0, "15m": 15.0, "1m": 1.0}
+        segment_minutes = seg_map.get(self.Session_Segment, 1440.0)
+        drill_minute_mode = self.Session_Segment == "1m"
+
         for idx in self.Session_PointIndex:
             try:
                 start_time  = df_monthly.iloc[idx]['datetime']
                 end_time    = start_time + pd.Timedelta(hours=24)
+                if drill_minute_mode:
+                    # Per menit: hanya 1 jam dari sesi yang dipilih (60 profil).
+                    start_time = start_time + pd.Timedelta(hours=int(self.Drill_Hour))
+                    end_time   = start_time + pd.Timedelta(hours=1)
                 
                 # 1. Mask data 24 JAM (Untuk Candlestick Chart Klines)
                 mask_24h        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
@@ -338,7 +350,8 @@ class Chart_State(rx.State):
                                             Block_Size      =   TPO_BLOCK_SIZE,
                                             Ticks_Per_Row   =   TPO_TICKS_PER_ROW,
                                             VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
-                                            Hours_Segment   =   24
+                                            Hours_Segment   =   24,
+                                            Segment_Minutes =   segment_minutes
                                         )
             )
         
@@ -348,6 +361,21 @@ class Chart_State(rx.State):
     @rx.event
     def set_Session_Timeframe(self, tf_str:str = "1m"):
         self.Session_Timeframe = tf_str
+
+    @rx.event
+    def set_Session_Segment(self, seg: str = "1D"):
+        self.Session_Segment = seg
+        # Drill per menit lebih terbaca dengan candle 1 menit.
+        if seg == "1m":
+            self.Session_Timeframe = "1min"
+        elif seg in ("1H", "30m", "15m") and self.Session_Timeframe == "1min":
+            self.Session_Timeframe = "5min"
+
+    @rx.event
+    def set_Drill_Hour(self, hour: int = 0):
+        self.Drill_Hour = int(hour)
+        self.Session_Segment = "1m"
+        self.Session_Timeframe = "1min"
 
 
 def TimeFrame() -> rx.components:
@@ -381,10 +409,60 @@ def TimeFrame() -> rx.components:
     )
     
     
+def Drill_Controls() -> rx.Component:
+    """Baris tombol drill-down: Hari (TPO+Footprint) -> per jam -> per menit."""
+    segments: dict[str, str] = {
+        "Hari (TPO+Footprint)": "1D",
+        "VP per jam": "1H",
+        "VP 30 menit": "30m",
+        "VP 15 menit": "15m",
+        "VP per menit": "1m",
+    }
+    hours: list[int] = list(range(24))
+    return rx.vstack(
+        rx.flex(
+            rx.foreach(
+                segments,
+                lambda item: rx.button(
+                    item[0],
+                    variant=rx.cond(Chart_State.Session_Segment == item[1], "solid", "soft"),
+                    on_click=Chart_State.set_Session_Segment(item[1]),
+                ),
+            ),
+            spacing="2",
+            padding="10px",
+            wrap="wrap",
+        ),
+        rx.cond(
+            Chart_State.Session_Segment == "1m",
+            rx.flex(
+                rx.text("Jam (WITA sesi):", size="2"),
+                rx.foreach(
+                    hours,
+                    lambda h: rx.button(
+                        h,
+                        size="1",
+                        variant=rx.cond(Chart_State.Drill_Hour == h, "solid", "soft"),
+                        on_click=Chart_State.set_Drill_Hour(h),
+                    ),
+                ),
+                spacing="1",
+                padding="0 10px 10px 10px",
+                wrap="wrap",
+                align="center",
+            ),
+            rx.fragment(),
+        ),
+        spacing="0",
+        width="100%",
+    )
+
+
 def Session_Chart() ->rx.Component:
     return rx.fragment(
         
             rx.box(
+                Drill_Controls(),
                 TimeFrame(),
                 rx.plotly(
                     data=Chart_State.Session_Figures,

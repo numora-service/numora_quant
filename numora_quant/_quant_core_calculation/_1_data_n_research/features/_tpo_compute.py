@@ -34,16 +34,36 @@ from .price_level import (
 
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None)->list[dict]:
-    
-    if(hours > 24):
-        hours = 24
+def segment_block_minutes(segment_minutes: float) -> float:
+    """Lebar satu blok TPO (menit) untuk sebuah segmen.
+
+    Aturan lama: segmen dibagi 48 blok (24h -> 30 menit, 4h -> 5 menit).
+    Untuk segmen pendek (< 1.5 menit per blok, mis. 1H, 15m, 1m) dipakai
+    1 menit, karena data dasar adalah kline 1 menit.
+    """
+    block = float(segment_minutes) / 48.0
+    return block if block >= 1.5 else 1.0
+
+
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None, minutes: float | None = None)->list[dict]:
+    """Pecah sesi menjadi segmen TPO/VP/Footprint.
+
+    Args:
+        hours  : panjang segmen dalam jam (maks 24). Perilaku lama.
+        minutes: panjang segmen dalam menit (drill-down: 60 = per jam,
+                 15 = per 15 menit, 1 = per menit). Kalau diisi, menimpa `hours`.
+    """
+    if minutes is not None:
+        segment_minutes = max(1.0, min(float(minutes), 24 * 60.0))
+    else:
+        if(hours > 24):
+            hours = 24
+        segment_minutes = float(hours) * 60.0
   
     tpo_results = []
-    loop_int    = hours
-    loop_time   = f'{loop_int}h' # Bisa diganti "4h", "2h", "30min", dll
+    loop_time   = f'{segment_minutes}min'
 
-    loop_block_size = f'{loop_int * 60 / 48}min'
+    loop_block_size = f'{segment_block_minutes(segment_minutes)}min'
     
     start_time  = df_Session.iloc[0]['datetime']
     end_time    = df_Session.iloc[-1]['datetime']
