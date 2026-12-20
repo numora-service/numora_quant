@@ -488,17 +488,54 @@ class Chart_State(rx.State):
                 agg_df = agg_df.loc[a_ofs.isin(hours_sel)]
         return klines.sort_values('datetime'), agg_df
 
-    def _opts(self, prefix: str) -> dict:
-        """Kumpulkan semua setting sebuah chart (Day / Hr / Mn) menjadi dict."""
-        g = lambda n: getattr(self, f"{prefix}_{n}")
+    def _opts_Hr(self) -> dict:
+        """Setting chart Hr. Atribut ditulis eksplisit agar Reflex melacak dependensi var."""
         return dict(
-            Show_TPO=g("Show_TPO"), Combine=g("Combine"), TPO_Scope=g("TPO_Scope"), Show_VP=g("Show_VP"),
-            VP_Scope=g("VP_Scope"), VP_Style=g("VP_Style"), Show_Footprint=g("Show_Footprint"),
-            Show_Subplot=g("Show_Subplot"), Dev_TPO=g("Dev_TPO"), Dev_VP=g("Dev_VP"),
-            Dev_VP_Bull=g("Dev_VP_Bull"), Dev_VP_Bear=g("Dev_VP_Bear"),
-            Show_Median=g("Show_Median"), Dev_Median=g("Dev_Median"),
-            VP_Mode=g("VP_Mode"), VP_Source=g("VP_Source"), Show_CVD=g("Show_CVD"), CVD_Scope=g("CVD_Scope"),
-            TPO_Ticks=g("TPO_Ticks"), VP_Ticks=g("VP_Ticks"),
+            Show_TPO=self.Hr_Show_TPO,
+            Combine=self.Hr_Combine,
+            TPO_Scope=self.Hr_TPO_Scope,
+            Show_VP=self.Hr_Show_VP,
+            VP_Scope=self.Hr_VP_Scope,
+            VP_Style=self.Hr_VP_Style,
+            Show_Footprint=self.Hr_Show_Footprint,
+            Show_Subplot=self.Hr_Show_Subplot,
+            Dev_TPO=self.Hr_Dev_TPO,
+            Dev_VP=self.Hr_Dev_VP,
+            Dev_VP_Bull=self.Hr_Dev_VP_Bull,
+            Dev_VP_Bear=self.Hr_Dev_VP_Bear,
+            Show_Median=self.Hr_Show_Median,
+            Dev_Median=self.Hr_Dev_Median,
+            VP_Mode=self.Hr_VP_Mode,
+            VP_Source=self.Hr_VP_Source,
+            Show_CVD=self.Hr_Show_CVD,
+            CVD_Scope=self.Hr_CVD_Scope,
+            TPO_Ticks=self.Hr_TPO_Ticks,
+            VP_Ticks=self.Hr_VP_Ticks,
+        )
+
+    def _opts_Mn(self) -> dict:
+        """Setting chart Mn. Atribut ditulis eksplisit agar Reflex melacak dependensi var."""
+        return dict(
+            Show_TPO=self.Mn_Show_TPO,
+            Combine=self.Mn_Combine,
+            TPO_Scope=self.Mn_TPO_Scope,
+            Show_VP=self.Mn_Show_VP,
+            VP_Scope=self.Mn_VP_Scope,
+            VP_Style=self.Mn_VP_Style,
+            Show_Footprint=self.Mn_Show_Footprint,
+            Show_Subplot=self.Mn_Show_Subplot,
+            Dev_TPO=self.Mn_Dev_TPO,
+            Dev_VP=self.Mn_Dev_VP,
+            Dev_VP_Bull=self.Mn_Dev_VP_Bull,
+            Dev_VP_Bear=self.Mn_Dev_VP_Bear,
+            Show_Median=self.Mn_Show_Median,
+            Dev_Median=self.Mn_Dev_Median,
+            VP_Mode=self.Mn_VP_Mode,
+            VP_Source=self.Mn_VP_Source,
+            Show_CVD=self.Mn_Show_CVD,
+            CVD_Scope=self.Mn_CVD_Scope,
+            TPO_Ticks=self.Mn_TPO_Ticks,
+            VP_Ticks=self.Mn_VP_Ticks,
         )
 
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
@@ -547,14 +584,14 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, self._opts("Hr"))
+        return self._drill_figure(None, "60min", 60.0, 100, self._opts_Hr())
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if not self.Drill_Hours:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts("Mn"))
+        return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts_Mn())
 
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD", "Show_Footprint", "Show_Subplot")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
