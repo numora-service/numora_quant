@@ -58,13 +58,32 @@ class Chart_State(rx.State):
     # Drill-down: hari terpilih -> chart per jam -> klik jam -> chart per menit.
     Drill_Hour         : int = -1      # -1 = belum ada jam dipilih
 
-    # Pengaturan Deep Chart (dipakai chart hari, per jam, per menit)
-    Opt_Show_TPO       : bool = True       # huruf TPO (hanya chart hari)
-    Opt_Combine        : bool = True       # TPO + volume Bear|Bull + imbalance
-    Opt_Show_VP        : bool = False      # Volume Profile (hanya chart hari)
-    Opt_VP_Scope       : str  = "segment"  # "segment" | "session"
-    Opt_Show_Subplot   : bool = True       # panel kanan (candle 1D + footprint)
-    Opt_Show_Footprint : bool = True       # footprint
+    # Pengaturan Deep Chart - SETIAP chart punya setting sendiri:
+    #   Day_ = chart hari, Hr_ = chart per jam, Mn_ = chart per menit
+    Day_Show_TPO       : bool = True
+    Day_Combine        : bool = True
+    Day_Show_VP        : bool = False
+    Day_VP_Scope       : str  = "segment"   # "segment" | "session"
+    Day_VP_Style       : str  = "bars"     # "bars" | "lines"
+    Day_Show_Footprint : bool = True
+    Day_Show_Subplot   : bool = True
+
+    Hr_Show_TPO       : bool = False
+    Hr_Combine        : bool = True
+    Hr_Show_VP        : bool = True
+    Hr_VP_Scope       : str  = "segment"   # "segment" | "session"
+    Hr_VP_Style       : str  = "lines"     # "bars" | "lines"
+    Hr_Show_Footprint : bool = True
+    Hr_Show_Subplot   : bool = True
+
+    Mn_Show_TPO       : bool = False
+    Mn_Combine        : bool = True
+    Mn_Show_VP        : bool = True
+    Mn_VP_Scope       : str  = "segment"   # "segment" | "session"
+    Mn_VP_Style       : str  = "lines"     # "bars" | "lines"
+    Mn_Show_Footprint : bool = True
+    Mn_Show_Subplot   : bool = True
+
     
     
     
@@ -351,12 +370,13 @@ class Chart_State(rx.State):
                                             Ticks_Per_Row   =   TPO_TICKS_PER_ROW,
                                             VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
                                             Hours_Segment   =   24,
-                                            Show_TPO        =   self.Opt_Show_TPO,
-                                            Combine_TPO_VP  =   self.Opt_Combine,
-                                            Show_VP         =   self.Opt_Show_VP,
-                                            VP_Scope        =   self.Opt_VP_Scope,
-                                            Show_Subplot    =   self.Opt_Show_Subplot,
-                                            Show_Footprint  =   self.Opt_Show_Footprint,
+                                            Show_TPO        =   self.Day_Show_TPO,
+                                            Combine_TPO_VP  =   self.Day_Combine,
+                                            Show_VP         =   self.Day_Show_VP,
+                                            VP_Scope        =   self.Day_VP_Scope,
+                                            VP_Style        =   self.Day_VP_Style,
+                                            Show_Subplot    =   self.Day_Show_Subplot,
+                                            Show_Footprint  =   self.Day_Show_Footprint,
                                         )
             )
         
@@ -397,8 +417,7 @@ class Chart_State(rx.State):
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()
         return klines.sort_values('datetime'), agg_df
 
-
-    def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int):
+    def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
         klines, agg_df = self._load_drill_window(hour)
         if klines is None:
             return numora_loading_chart("Pilih sesi harian terlebih dahulu...")
@@ -410,47 +429,52 @@ class Chart_State(rx.State):
             DataFrame_AggTrades = agg_df,
             Show_Aggression     = False,
             TPO_Settings        = dict(
-                Show            = False,
+                Show            = True,
                 Symbol          = self.SYMBOL,
                 Block_Size      = f"{max(segment_minutes / 48, 1.0)}min",
                 Ticks_Per_Row   = ticks_per_row,
                 VA_Percentage   = TPO_VALUE_AREA_PERCENT,
                 Hours_Segment   = 24,
                 Segment_Minutes = segment_minutes,
-                # Chart per jam / per menit: footprint per candle + garis POC/VAH/VAL
-                Show_TPO            = False,
-                Show_VP             = True,
-                VP_Style            = "lines",
-                VP_Scope            = self.Opt_VP_Scope,
+                # Setting per chart (Hr_ / Mn_) + footprint per candle
+                Show_TPO            = opts["Show_TPO"],
+                Combine_TPO_VP      = opts["Combine"],
+                Show_VP             = opts["Show_VP"],
+                VP_Scope            = opts["VP_Scope"],
+                VP_Style            = opts["VP_Style"],
                 Footprint_On_Candle = True,
-                Show_Footprint      = self.Opt_Show_Footprint,
-                Show_Subplot        = self.Opt_Show_Subplot,
+                Show_Footprint      = opts["Show_Footprint"],
+                Show_Subplot        = opts["Show_Subplot"],
             ),
         )
 
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100)
+        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if self.Drill_Hour < 0:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100)
+        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot))
 
     @rx.event
     def toggle_Opt(self, name: str):
-        """Hidup/matikan opsi boolean Deep Chart."""
-        if name in ("Opt_Show_TPO", "Opt_Combine", "Opt_Show_VP",
-                    "Opt_Show_Subplot", "Opt_Show_Footprint"):
+        """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
+        prefix, _, opt = name.partition("_")
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP",
+                                                      "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
 
     @rx.event
-    def set_Opt_VP_Scope(self, scope: str):
-        if scope in ("segment", "session"):
-            self.Opt_VP_Scope = scope
+    def set_Opt(self, name: str, value: str):
+        """Atur opsi teks sebuah chart (VP_Scope / VP_Style)."""
+        prefix, _, opt = name.partition("_")
+        allowed = {"VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines")}
+        if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
+            setattr(self, name, value)
 
     @rx.event
     def set_Drill_Hour(self, hour: int = 0):
@@ -506,33 +530,41 @@ def TimeFrame() -> rx.components:
     )
     
     
-def Chart_Options() -> rx.Component:
-    """Panel pengaturan Deep Chart: TPO, Volume Profile, subplot, footprint."""
-    def _toggle(label: str, name: str, value) -> rx.Component:
+def Chart_Options(prefix: str, label: str = "") -> rx.Component:
+    """Panel setting untuk SATU chart. prefix: "Day" | "Hr" | "Mn".
+
+    Tiap chart punya state sendiri sehingga tidak saling memengaruhi.
+    """
+    def _get(opt: str):
+        return getattr(Chart_State, f"{prefix}_{opt}")
+
+    def _toggle(text: str, opt: str) -> rx.Component:
         return rx.button(
-            label,
-            size="2",
-            variant=rx.cond(value, "solid", "soft"),
-            on_click=Chart_State.toggle_Opt(name),
+            text,
+            size="1",
+            variant=rx.cond(_get(opt), "solid", "soft"),
+            on_click=Chart_State.toggle_Opt(f"{prefix}_{opt}"),
         )
+
+    def _choice(text: str, opt: str, value: str) -> rx.Component:
+        return rx.button(
+            text,
+            size="1",
+            variant=rx.cond(_get(opt) == value, "solid", "soft"),
+            on_click=Chart_State.set_Opt(f"{prefix}_{opt}", value),
+        )
+
     return rx.flex(
-        _toggle("TPO",               "Opt_Show_TPO",       Chart_State.Opt_Show_TPO),
-        _toggle("TPO + Volume",      "Opt_Combine",        Chart_State.Opt_Combine),
-        _toggle("Volume Profile",    "Opt_Show_VP",        Chart_State.Opt_Show_VP),
-        rx.button(
-            "VP: 1 session",
-            size="2",
-            variant=rx.cond(Chart_State.Opt_VP_Scope == "session", "solid", "soft"),
-            on_click=Chart_State.set_Opt_VP_Scope("session"),
-        ),
-        rx.button(
-            "VP: per segment",
-            size="2",
-            variant=rx.cond(Chart_State.Opt_VP_Scope == "segment", "solid", "soft"),
-            on_click=Chart_State.set_Opt_VP_Scope("segment"),
-        ),
-        _toggle("Footprint",         "Opt_Show_Footprint", Chart_State.Opt_Show_Footprint),
-        _toggle("Subplot kanan",     "Opt_Show_Subplot",   Chart_State.Opt_Show_Subplot),
+        rx.text(f"Setting {label}:" if label else "Setting:", size="2", weight="bold"),
+        _toggle("TPO",            "Show_TPO"),
+        _toggle("TPO + Volume",   "Combine"),
+        _toggle("Volume Profile", "Show_VP"),
+        _choice("VP 1 session",   "VP_Scope", "session"),
+        _choice("VP per segment", "VP_Scope", "segment"),
+        _choice("VP histogram",   "VP_Style", "bars"),
+        _choice("VP garis",       "VP_Style", "lines"),
+        _toggle("Footprint",      "Show_Footprint"),
+        _toggle("Subplot kanan",  "Show_Subplot"),
         spacing="2",
         padding="10px",
         wrap="wrap",
@@ -569,6 +601,7 @@ def Drill_Charts() -> rx.Component:
         rx.box(
             rx.text("Per jam (candle 1H + footprint + VP per jam). Klik jam untuk turun ke per menit.",
                     size="2", padding="10px"),
+            Chart_Options("Hr", "chart per jam"),
             rx.plotly(
                 data=Chart_State.Hour_Figures,
                 height="600px", width="100%",
@@ -581,6 +614,7 @@ def Drill_Charts() -> rx.Component:
             rx.text("Per menit (candle 1m + footprint + VP per menit) untuk jam terpilih.",
                     size="2", padding="10px"),
             Hour_Selector(),
+            Chart_Options("Mn", "chart per menit"),
             rx.plotly(
                 data=Chart_State.Minute_Figures,
                 height="650px", width="100%",
@@ -596,7 +630,7 @@ def Session_Chart() ->rx.Component:
     return rx.fragment(
         
             rx.box(
-                Chart_Options(),
+                Chart_Options("Day", "chart hari"),
                 TimeFrame(),
                 rx.plotly(
                     data=Chart_State.Session_Figures,
