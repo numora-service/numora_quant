@@ -38,6 +38,7 @@ TPO_BLOCK_SIZE          = "30min"
 class Chart_State(rx.State):
     
     Main_Dataframe : pd.DataFrame  = pd.DataFrame()
+    SYMBOL : str = "BTCUSDT"
     
     # Session_Dataframe  : pd.DataFrame  = pd.DataFrame()
     
@@ -396,10 +397,12 @@ class Chart_State(rx.State):
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()
         return klines.sort_values('datetime'), agg_df
 
+
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int):
         klines, agg_df = self._load_drill_window(hour)
         if klines is None:
             return numora_loading_chart("Pilih sesi harian terlebih dahulu...")
+        
         df_resampled, df_ori = numora_resampler(klines, timeframe, "8h", True)
         return Deep_Chart(
             DataFrame_Resample  = df_resampled,
@@ -407,8 +410,8 @@ class Chart_State(rx.State):
             DataFrame_AggTrades = agg_df,
             Show_Aggression     = False,
             TPO_Settings        = dict(
-                Show            = True,
-                Symbol          = "BTCUSDT",
+                Show            = False,
+                Symbol          = self.SYMBOL,
                 Block_Size      = f"{max(segment_minutes / 48, 1.0)}min",
                 Ticks_Per_Row   = ticks_per_row,
                 VA_Percentage   = TPO_VALUE_AREA_PERCENT,
@@ -570,7 +573,7 @@ def Drill_Charts() -> rx.Component:
                 data=Chart_State.Hour_Figures,
                 height="600px", width="100%",
                 on_click=lambda pts: Chart_State.set_Drill_Hour_from_click(pts),
-                config={"scrollZoom": True, "displaylogo": False},
+                config={"scrollZoom": False, "displaylogo": False},
             ),
             **box_style,
         ),
@@ -581,7 +584,7 @@ def Drill_Charts() -> rx.Component:
             rx.plotly(
                 data=Chart_State.Minute_Figures,
                 height="650px", width="100%",
-                config={"scrollZoom": True, "displaylogo": False},
+                config={"scrollZoom": False, "displaylogo": False},
             ),
             **box_style,
         ),

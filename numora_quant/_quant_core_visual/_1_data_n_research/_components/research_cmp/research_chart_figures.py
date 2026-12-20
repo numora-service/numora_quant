@@ -20,6 +20,7 @@ def Deep_Chart(
         DataFrame_Ori        :pd.DataFrame,
         Show_Aggression      :bool=False,
         TPO_Settings         :dict={},
+
         DataFrame_AggTrades: pd.DataFrame = None # 💡 TAMBAHKAN PARAMETER INI
         
     )-> go.Figure:
