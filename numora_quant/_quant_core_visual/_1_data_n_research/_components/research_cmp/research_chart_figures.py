@@ -202,7 +202,13 @@ def Deep_Chart(
         ticks_tpo = _clamp_ticks(TPO_Settings.get("Ticks_Per_Row"))
         ticks_vp  = _clamp_ticks(TPO_Settings.get("VP_Ticks_Per_Row") or ticks_tpo)
 
-        segment_dev_split = bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split"
+        dev_bull_on = bool(TPO_Settings.get("Dev_VP_Bull", False)) or (
+            bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split")
+        dev_bear_on = bool(TPO_Settings.get("Dev_VP_Bear", False)) or (
+            bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split")
+        segment_dev_split = dev_bull_on or dev_bear_on
+        show_median = bool(TPO_Settings.get("Show_Median", False))
+        dev_median  = bool(TPO_Settings.get("Dev_Median", False))
 
         def _segmented(ticks: int, minutes: float, dev_split: bool) -> list:
             return Segmented_TPO(
@@ -247,7 +253,7 @@ def Deep_Chart(
         va_pct         = TPO_Settings.get("VA_Percentage", 70)
 
         from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
-            VP_Segment_Figure, Merge_Segments, Developing_Figure,
+            VP_Segment_Figure, Merge_Segments, Developing_Figure, Median_Figure,
         )
 
         merged = Merge_Segments(tpo_results, va_pct)
@@ -260,16 +266,18 @@ def Deep_Chart(
                           pd.to_datetime(DataFrame_Ori["datetime"].iloc[0])).total_seconds() / 60.0 + 1.0
         window_minutes = float(min(max(span_min, segment_minutes), 1440.0))
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
-                         or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")
+                         or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
+                         or ((show_median or dev_median) and tpo_scope == "session") \
+                         or ((dev_bull_on or dev_bear_on) and vp_scope == "session")
         use_window = need_session and window_minutes > segment_minutes + 0.5
-        dev_split_vp = dev_vp and vp_mode == "split"
+        dev_split_vp = segment_dev_split
         if use_window:
             session_results = _segmented(ticks_tpo, window_minutes, dev_split_vp and ticks_vp == ticks_tpo)
         else:
             session_results = tpo_results
 
         # Tick VP berbeda dari tick TPO -> hitung ulang khusus VP / developing VP.
-        if (show_vp or dev_vp) and ticks_vp != ticks_tpo:
+        if (show_vp or dev_vp or segment_dev_split) and ticks_vp != ticks_tpo:
             vp_seg_results = _segmented(ticks_vp, segment_minutes, dev_split_vp)
             vp_session_results = _segmented(ticks_vp, window_minutes, dev_split_vp) if use_window else vp_seg_results
         else:
@@ -300,9 +308,19 @@ def Deep_Chart(
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1)
-        if dev_vp:
+        if dev_vp or dev_bull_on or dev_bear_on:
             fig = Developing_Figure(fig, vp_session_results if vp_scope == "session" else vp_seg_results,
-                                    False, True, 1, vp_split=(vp_mode == "split"))
+                                    False, (dev_vp and vp_mode != "split"), 1, vp_split=False,
+                                    show_bull=dev_bull_on, show_bear=dev_bear_on)
+        # Median TPO (statis per segmen / session) dan developing median
+        if show_median:
+            if tpo_scope == "session":
+                fig = Median_Figure(fig, session_results, window_minutes, 1)
+            else:
+                fig = Median_Figure(fig, tpo_results, segment_minutes, 1)
+        if dev_median:
+            fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results,
+                                    False, False, 1, show_median=True)
 
         # 4) Footprint
         if show_footprint:

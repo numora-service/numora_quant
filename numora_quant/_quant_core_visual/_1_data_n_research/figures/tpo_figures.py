@@ -392,7 +392,8 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 
-def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1, vp_split: bool = False) -> go.Figure:
+def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1, vp_split: bool = False,
+                      show_bull: bool = False, show_bear: bool = False, show_median: bool = False) -> go.Figure:
     """Garis developing POC / VAH / VAL per segmen (step, berubah tiap menit).
 
     TPO : POC putih, VAH ungu, VAL hijau (solid tipis).
@@ -407,14 +408,19 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
         "vp":  (("vp_poc",  "Dev VP POC",  "rgba(242,255,56,0.95)",  "dash"),
                 ("vp_vah",  "Dev VP VAH",  "rgba(255,138,128,0.95)", "dash"),
                 ("vp_val",  "Dev VP VAL",  "rgba(128,222,234,0.95)", "dash")),
-        "vp_split": (("vpbear_poc", "Dev Bear POC", "rgba(239,83,80,0.95)", "solid"),
-                     ("vpbear_vah", "Dev Bear VAH", "rgba(239,83,80,0.75)", "dot"),
-                     ("vpbear_val", "Dev Bear VAL", "rgba(239,83,80,0.75)", "dot"),
-                     ("vpbull_poc", "Dev Bull POC", "rgba(38,166,154,0.95)", "solid"),
-                     ("vpbull_vah", "Dev Bull VAH", "rgba(38,166,154,0.75)", "dot"),
-                     ("vpbull_val", "Dev Bull VAL", "rgba(38,166,154,0.75)", "dot")),
+        "bear": (("vpbear_poc", "Dev Bear POC", "rgba(255,167,38,0.95)", "solid"),
+                 ("vpbear_vah", "Dev Bear VAH", "rgba(239,83,80,0.95)",  "solid"),
+                 ("vpbear_val", "Dev Bear VAL", "rgba(171,71,188,0.95)", "solid")),
+        "bull": (("vpbull_poc", "Dev Bull POC", "rgba(255,167,38,0.95)", "solid"),
+                 ("vpbull_vah", "Dev Bull VAH", "rgba(38,166,154,0.95)", "solid"),
+                 ("vpbull_val", "Dev Bull VAL", "rgba(171,71,188,0.95)", "solid")),
+        "median": (("tpo_median", "Dev TPO Median", "rgba(0,229,255,0.95)", "solid"),),
     }
-    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp and not vp_split), ("vp_split", show_vp and vp_split)) if on]
+    # vp_split (lama) = Bull + Bear sekaligus
+    show_bull = show_bull or (show_vp and vp_split)
+    show_bear = show_bear or (show_vp and vp_split)
+    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp and not vp_split), ("bear", show_bear),
+                             ("bull", show_bull), ("median", show_median)) if on]
     for item in tpo_results:
         df = item.get("TPO_Developing")
         if df is None or len(df) == 0:
@@ -429,6 +435,41 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
                     hovertemplate=f"{name}: %{{y:,.1f}}<extra></extra>",
                     showlegend=False,
                 ), row=1, col=col_index)
+    return fig
+
+
+def tpo_median_level(prices: list, counts: list):
+    """Median TPO sebuah profil: level pertama tempat TPO kumulatif >= 50%."""
+    total = float(sum(counts)) if counts else 0.0
+    if total <= 0:
+        return None
+    acc = 0.0
+    for p, c in sorted(zip(prices, counts)):
+        acc += c
+        if acc >= total / 2.0:
+            return p
+    return None
+
+
+def Median_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1) -> go.Figure:
+    """Garis Median TPO per segmen / per session (cyan, putus-putus panjang) + label."""
+    fig = target_fig
+    seg_ms = float(Segment_Minutes) * 60000.0
+    xr = f"x{'' if col_index == 1 else col_index}"
+    yr = f"y{'' if col_index == 1 else col_index}"
+    for item in tpo_results:
+        prices = item.get("Price_Index", [])
+        med = tpo_median_level(prices, item.get("TPO_Values", []))
+        if med is None:
+            continue
+        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
+        t0 = pd.to_datetime(item["Anchor_Time"])
+        t1 = t0 + pd.Timedelta(milliseconds=seg_ms)
+        y = med - tick / 2
+        fig.add_shape(type="line", xref=xr, yref=yr, x0=t0, x1=t1, y0=y, y1=y,
+                      line=dict(color="rgba(0,229,255,0.9)", width=1.3, dash="longdash"))
+        fig.add_annotation(x=t1, y=y, xref=xr, yref=yr, text="Median", showarrow=False,
+                           xanchor="right", yanchor="bottom", font=dict(size=9, color="rgba(0,229,255,0.9)"))
     return fig
 
 

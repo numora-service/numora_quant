@@ -40,3 +40,12 @@ def test_dev_split_columns_and_profile_stats():
     from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import _profile_stats
     assert _profile_stats([1, 2, 3], [1.0, 5.0, 2.0])[0] == 2
     assert _profile_stats([1, 2], [0.0, 0.0])[0] is None
+
+
+def test_tpo_median():
+    from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import tpo_median_price
+    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import tpo_median_level
+    assert tpo_median_price({10: 1, 20: 1, 30: 1, 40: 1}) == 20.0
+    assert tpo_median_price({10: 5, 20: 1, 30: 1}) == 10.0
+    assert tpo_median_price({}) == 0.0
+    assert tpo_median_level([10, 20, 30], [1, 1, 5]) == 30

@@ -45,6 +45,22 @@ def segment_block_minutes(segment_minutes: float) -> float:
     return block if block >= 1.5 else 1.0
 
 
+def tpo_median_price(profile: dict) -> float:
+    """Median TPO: level harga tempat jumlah TPO kumulatif pertama kali mencapai 50%."""
+    if not profile:
+        return 0.0
+    keys  = sorted(profile)
+    total = float(sum(profile[k] for k in keys))
+    if total <= 0:
+        return float(keys[len(keys) // 2])
+    acc = 0.0
+    for k in keys:
+        acc += profile[k]
+        if acc >= total / 2.0:
+            return float(k)
+    return float(keys[-1])
+
+
 def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None, minutes: float | None = None, dev_split: bool = False)->list[dict]:
     """Pecah sesi menjadi segmen TPO/VP/Footprint.
 
@@ -251,6 +267,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     dev_tpo_vah     = []
     dev_tpo_val     = []
     dev_tpo_mid     = []
+    dev_tpo_median  = []
     
     current_bracket_time = None
     current_bracket_visited = set()
@@ -391,6 +408,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         dev_tpo_vah.append(float(current_tpo_vah))
         dev_tpo_val.append(float(current_tpo_val))
         dev_tpo_mid.append(float(current_tpo_mid))
+        dev_tpo_median.append(float(tpo_median_price(global_profile)))
         dev_vp_poc.append(float(current_vp_poc_price))
         dev_vp_vah.append(float(current_vp_vah))
         dev_vp_val.append(float(current_vp_val))
@@ -401,6 +419,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         "tpo_vah"   : dev_tpo_vah,
         "tpo_val"   : dev_tpo_val,
         "tpo_mid"   : dev_tpo_mid,
+        "tpo_median": dev_tpo_median,
         "vp_poc"    : dev_vp_poc,
         "vp_vah"    : dev_vp_vah,
         "vp_val"    : dev_vp_val,

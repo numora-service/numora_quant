@@ -57,7 +57,8 @@ class Chart_State(rx.State):
     plug_datestr       : str = "2026-03-01"
 
     # Drill-down: hari terpilih -> chart per jam -> klik jam -> chart per menit.
-    Drill_Hour         : int = -1      # -1 = belum ada jam dipilih
+    Drill_Hour         : int = -1      # -1 = belum ada jam dipilih (jam terakhir yang diklik)
+    Drill_Hours        : list[int] = []  # jam terpilih untuk chart per menit (boleh banyak)
 
     # Pengaturan Deep Chart - SETIAP chart punya setting sendiri:
     #   Day_ = chart hari, Hr_ = chart per jam, Mn_ = chart per menit
@@ -77,6 +78,10 @@ class Chart_State(rx.State):
     Day_Show_Subplot   : bool = True
     Day_Dev_TPO        : bool = False
     Day_Dev_VP         : bool = False
+    Day_Dev_VP_Bull    : bool = False   # developing VP khusus candle bullish (POC/VAH/VAL)
+    Day_Dev_VP_Bear    : bool = False   # developing VP khusus candle bearish (POC/VAH/VAL)
+    Day_Show_Median    : bool = False   # garis Median TPO per segmen / session
+    Day_Dev_Median     : bool = False   # developing Median TPO
     Day_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
     Day_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Day_Show_CVD       : bool = False
@@ -94,6 +99,10 @@ class Chart_State(rx.State):
     Hr_Show_Subplot   : bool = True
     Hr_Dev_TPO        : bool = False
     Hr_Dev_VP         : bool = False
+    Hr_Dev_VP_Bull    : bool = False   # developing VP khusus candle bullish (POC/VAH/VAL)
+    Hr_Dev_VP_Bear    : bool = False   # developing VP khusus candle bearish (POC/VAH/VAL)
+    Hr_Show_Median    : bool = False   # garis Median TPO per segmen / session
+    Hr_Dev_Median     : bool = False   # developing Median TPO
     Hr_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
     Hr_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Hr_Show_CVD       : bool = False
@@ -111,6 +120,10 @@ class Chart_State(rx.State):
     Mn_Show_Subplot   : bool = True
     Mn_Dev_TPO        : bool = False
     Mn_Dev_VP         : bool = False
+    Mn_Dev_VP_Bull    : bool = False   # developing VP khusus candle bullish (POC/VAH/VAL)
+    Mn_Dev_VP_Bear    : bool = False   # developing VP khusus candle bearish (POC/VAH/VAL)
+    Mn_Show_Median    : bool = False   # garis Median TPO per segmen / session
+    Mn_Dev_Median     : bool = False   # developing Median TPO
     Mn_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
     Mn_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Mn_Show_CVD       : bool = False
@@ -415,6 +428,10 @@ class Chart_State(rx.State):
                                             Show_Footprint  =   self.Day_Show_Footprint,
                                             Dev_TPO         =   self.Day_Dev_TPO,
                                             Dev_VP          =   self.Day_Dev_VP,
+                                            Dev_VP_Bull     =   self.Day_Dev_VP_Bull,
+                                            Dev_VP_Bear     =   self.Day_Dev_VP_Bear,
+                                            Show_Median     =   self.Day_Show_Median,
+                                            Dev_Median      =   self.Day_Dev_Median,
                                             VP_Mode         =   self.Day_VP_Mode,
                                             VP_Source       =   self.Day_VP_Source,
                                             Show_CVD        =   self.Day_Show_CVD,
@@ -433,7 +450,8 @@ class Chart_State(rx.State):
     # Drill-down helper: muat kline + aggTrades untuk sesi terpilih,
     # opsional dipotong ke 1 jam (hour) di dalam sesi.
     # ------------------------------------------------------------------
-    def _load_drill_window(self, hour: int | None = None):
+    def _load_drill_window(self, hour=None):
+        """hour: None (seluruh hari) | int (1 jam) | list[int] (beberapa jam, boleh tidak berurutan)."""
         if not self.Session_PointIndex or self.Main_Dataframe.empty or self.Monthly_Dataframe.empty:
             return None, None
         try:
@@ -442,12 +460,20 @@ class Chart_State(rx.State):
         except Exception:
             return None, None
         end_time = start_time + pd.Timedelta(hours=24)
+        day_start  = start_time
+        hours_sel  = None
         if hour is not None:
-            start_time = start_time + pd.Timedelta(hours=int(hour))
-            end_time   = start_time + pd.Timedelta(hours=1)
+            hours_sel  = sorted({int(h) for h in ([hour] if isinstance(hour, (int, float)) else hour) if 0 <= int(h) <= 23})
+            if not hours_sel:
+                return None, None
+            start_time = day_start + pd.Timedelta(hours=hours_sel[0])
+            end_time   = day_start + pd.Timedelta(hours=hours_sel[-1] + 1)
 
         df_full = self.Main_Dataframe
         klines  = df_full.loc[(df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)].copy()
+        if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1):
+            ofs = ((klines['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)
+            klines = klines.loc[ofs.isin(hours_sel)]
         if klines.empty:
             return None, None
 
@@ -457,7 +483,23 @@ class Chart_State(rx.State):
         if agg_path.exists():
             df_agg = pd.read_parquet(agg_path)
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()
+            if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1) and not agg_df.empty:
+                a_ofs  = ((agg_df['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)
+                agg_df = agg_df.loc[a_ofs.isin(hours_sel)]
         return klines.sort_values('datetime'), agg_df
+
+    def _opts(self, prefix: str) -> dict:
+        """Kumpulkan semua setting sebuah chart (Day / Hr / Mn) menjadi dict."""
+        g = lambda n: getattr(self, f"{prefix}_{n}")
+        return dict(
+            Show_TPO=g("Show_TPO"), Combine=g("Combine"), TPO_Scope=g("TPO_Scope"), Show_VP=g("Show_VP"),
+            VP_Scope=g("VP_Scope"), VP_Style=g("VP_Style"), Show_Footprint=g("Show_Footprint"),
+            Show_Subplot=g("Show_Subplot"), Dev_TPO=g("Dev_TPO"), Dev_VP=g("Dev_VP"),
+            Dev_VP_Bull=g("Dev_VP_Bull"), Dev_VP_Bear=g("Dev_VP_Bear"),
+            Show_Median=g("Show_Median"), Dev_Median=g("Dev_Median"),
+            VP_Mode=g("VP_Mode"), VP_Source=g("VP_Source"), Show_CVD=g("Show_CVD"), CVD_Scope=g("CVD_Scope"),
+            TPO_Ticks=g("TPO_Ticks"), VP_Ticks=g("VP_Ticks"),
+        )
 
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
         klines, agg_df = self._load_drill_window(hour)
@@ -491,6 +533,10 @@ class Chart_State(rx.State):
                 Show_Subplot        = opts["Show_Subplot"],
                 Dev_TPO             = opts["Dev_TPO"],
                 Dev_VP              = opts["Dev_VP"],
+                Dev_VP_Bull         = opts.get("Dev_VP_Bull", False),
+                Dev_VP_Bear         = opts.get("Dev_VP_Bear", False),
+                Show_Median         = opts.get("Show_Median", False),
+                Dev_Median          = opts.get("Dev_Median", False),
                 VP_Mode             = opts["VP_Mode"],
                 VP_Source           = opts["VP_Source"],
                 Show_CVD            = opts["Show_CVD"],
@@ -501,16 +547,16 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP, VP_Mode=self.Hr_VP_Mode, VP_Source=self.Hr_VP_Source, Show_CVD=self.Hr_Show_CVD, CVD_Scope=self.Hr_CVD_Scope, TPO_Ticks=self.Hr_TPO_Ticks, VP_Ticks=self.Hr_VP_Ticks))
+        return self._drill_figure(None, "60min", 60.0, 100, self._opts("Hr"))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
-        if self.Drill_Hour < 0:
+        if not self.Drill_Hours:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP, VP_Mode=self.Mn_VP_Mode, VP_Source=self.Mn_VP_Source, Show_CVD=self.Mn_Show_CVD, CVD_Scope=self.Mn_CVD_Scope, TPO_Ticks=self.Mn_TPO_Ticks, VP_Ticks=self.Mn_VP_Ticks))
+        return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts("Mn"))
 
-    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD", "Show_Footprint", "Show_Subplot")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
@@ -574,7 +620,7 @@ class Chart_State(rx.State):
     def toggle_Opt(self, name: str):
         """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
             self._autosave()
@@ -583,7 +629,7 @@ class Chart_State(rx.State):
     def set_Opt_Bool(self, name: str, value: bool):
         """Set eksplisit opsi boolean (dipakai switch). name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, bool(value))
             self._autosave()
@@ -612,7 +658,33 @@ class Chart_State(rx.State):
 
     @rx.event
     def set_Drill_Hour(self, hour: int = 0):
-        self.Drill_Hour = int(hour)
+        """Pilih satu jam saja (mengganti pilihan sebelumnya)."""
+        self.Drill_Hour  = int(hour)
+        self.Drill_Hours = [int(hour)]
+
+    @rx.event
+    def toggle_Drill_Hour(self, hour: int = 0):
+        """Tambah / lepas satu jam dari pilihan (multi-select)."""
+        h = int(hour)
+        cur = list(self.Drill_Hours)
+        if h in cur:
+            cur.remove(h)
+        else:
+            cur.append(h)
+        self.Drill_Hours = sorted(cur)
+        self.Drill_Hour  = self.Drill_Hours[-1] if self.Drill_Hours else -1
+
+    @rx.event
+    def set_Drill_Range(self, start: int = 0, end: int = 23):
+        """Pilih rentang jam berurutan, mis. 14 sampai 17."""
+        a, b = sorted((max(0, int(start)), min(23, int(end))))
+        self.Drill_Hours = list(range(a, b + 1))
+        self.Drill_Hour  = b
+
+    @rx.event
+    def clear_Drill_Hours(self):
+        self.Drill_Hours = []
+        self.Drill_Hour  = -1
 
     @rx.event
     def set_Drill_Hour_from_click(self, points: list[dict[str, Any]] = []):
@@ -629,6 +701,7 @@ class Chart_State(rx.State):
             hour = int((x - start).total_seconds() // 3600)
             if 0 <= hour <= 23:
                 self.Drill_Hour = hour
+                self.Drill_Hours = [hour]
         except Exception as e:
             print(f"[DRILL] klik jam gagal: {e}", flush=True)
 
@@ -755,6 +828,8 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _tick_select("Tick per baris TPO", "TPO_Ticks", "Row size = tick dasar x nilai (BTC 0.1)"),
             _switch("TPO + Volume", "Combine", "Angka Bear|Bull dan warna imbalance"),
             _switch("Developing TPO", "Dev_TPO", "POC, VAH, VAL yang berkembang"),
+            _switch("Median TPO", "Show_Median", "Garis median (50% TPO) per segmen"),
+            _switch("Developing Median", "Dev_Median", "Median yang berkembang"),
         ),
         _group(
             "Volume Profile", "bar-chart-horizontal",
@@ -765,6 +840,8 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _segmented("Sumber volume", "VP_Source", [("Candle", "candle"), ("Aggressor", "aggressor")]),
             _tick_select("Tick per baris VP", "VP_Ticks", "Boleh beda dari tick TPO"),
             _switch("Developing VP", "Dev_VP", "POC, VAH, VAL yang berkembang"),
+            _switch("Developing Bullish VP", "Dev_VP_Bull", "POC, VAH, VAL dari candle hijau saja"),
+            _switch("Developing Bearish VP", "Dev_VP_Bear", "POC, VAH, VAL dari candle merah saja"),
         ),
         _group(
             "Panel", "panel-right",
@@ -812,6 +889,9 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _badge("VP",         "Show_VP"),
         _badge("Dev TPO",    "Dev_TPO"),
         _badge("Dev VP",     "Dev_VP"),
+        _badge("Dev Bull",   "Dev_VP_Bull"),
+        _badge("Dev Bear",   "Dev_VP_Bear"),
+        _badge("Median",     "Show_Median"),
         _badge("Footprint",  "Show_Footprint"),
         _badge("CVD",        "Show_CVD"),
         _badge("Subplot",    "Show_Subplot"),
@@ -823,21 +903,34 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
 
 
 def Hour_Selector() -> rx.Component:
-    return rx.flex(
-        rx.text("Jam:", size="2"),
-        rx.foreach(
-            list(range(24)),
-            lambda h: rx.button(
-                h,
-                size="1",
-                variant=rx.cond(Chart_State.Drill_Hour == h, "solid", "soft"),
-                on_click=Chart_State.set_Drill_Hour(h),
+    """Pilih jam untuk chart per menit. Klik beberapa jam untuk digabung."""
+    return rx.vstack(
+        rx.flex(
+            rx.text("Jam:", size="2"),
+            rx.foreach(
+                list(range(24)),
+                lambda h: rx.button(
+                    h,
+                    size="1",
+                    variant=rx.cond(Chart_State.Drill_Hours.contains(h), "solid", "soft"),
+                    on_click=Chart_State.toggle_Drill_Hour(h),
+                ),
             ),
+            spacing="1",
+            wrap="wrap",
+            align="center",
         ),
-        spacing="1",
+        rx.flex(
+            rx.text("Pilih cepat:", size="1", color_scheme="gray"),
+            rx.button("Semua", size="1", variant="outline", on_click=Chart_State.set_Drill_Range(0, 23)),
+            rx.button("Hapus", size="1", variant="outline", color_scheme="gray", on_click=Chart_State.clear_Drill_Hours),
+            spacing="1",
+            wrap="wrap",
+            align="center",
+        ),
+        spacing="2",
         padding="10px",
-        wrap="wrap",
-        align="center",
+        align="start",
     )
 
 
@@ -861,7 +954,7 @@ def Drill_Charts() -> rx.Component:
             **box_style,
         ),
         rx.box(
-            rx.text("Per menit (candle 1m + footprint + VP per menit) untuk jam terpilih.",
+            rx.text("Per menit (candle 1m + footprint + VP per menit) untuk jam terpilih. Klik beberapa jam untuk digabung.",
                     size="2", padding="10px"),
             Hour_Selector(),
             Chart_Options("Mn", "chart per menit"),
