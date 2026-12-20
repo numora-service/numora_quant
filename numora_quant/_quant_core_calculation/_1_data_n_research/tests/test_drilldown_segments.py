@@ -49,3 +49,17 @@ def test_tpo_median():
     assert tpo_median_price({10: 5, 20: 1, 30: 1}) == 10.0
     assert tpo_median_price({}) == 0.0
     assert tpo_median_level([10, 20, 30], [1, 1, 5]) == 30
+
+
+def test_subplot_session_figure_slots():
+    import pandas as pd, plotly.graph_objects as go
+    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import Subplot_Session_Figure
+    item = {"Price_Index": [100, 110, 120], "TPO_Values": [1, 3, 2], "TPO_Poc": 110, "TPO_Vah": 120, "TPO_Val": 100,
+            "VP_Values_Bull": [1.0, 4.0, 2.0], "VP_Values_Bear": [2.0, 1.0, 3.0]}
+    from plotly.subplots import make_subplots
+    fig = make_subplots(rows=1, cols=1)
+    fig = Subplot_Session_Figure(fig, item, pd.Timestamp("2026-04-01"), 1, first_slot=0,
+                                 show_tpo=True, show_vp=True, show_delta=True, source="aggressor")
+    names = [t.name for t in fig.data]
+    assert names == ["Session TPO", "Session VP", "Session Delta"]
+    assert Subplot_Session_Figure(go.Figure(), item, pd.Timestamp("2026-04-01"), 1).data == ()

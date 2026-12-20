@@ -50,10 +50,17 @@ def Deep_Chart(
 
     show_cvd = bool(TPO_Settings.get("Show_CVD", False))
     n_cols   = 2 if show_subplot else 1
+    # Panel ringkasan session di subplot kanan (masing-masing mandiri)
+    sub_tpo   = show_subplot and bool(TPO_Settings.get("Sub_TPO", False))
+    sub_vp    = show_subplot and bool(TPO_Settings.get("Sub_VP", False))
+    sub_delta = show_subplot and bool(TPO_Settings.get("Sub_Delta", False))
+    sub_fp    = show_subplot and bool(TPO_Settings.get("Show_Footprint", True))
+    n_slots   = max(1, int(sub_tpo) + int(sub_vp) + int(sub_delta) + int(sub_fp))
+    right_w   = min(0.2 + 0.07 * (n_slots - 1), 0.45)
 
     fig = make_subplots(
         rows=(2 if show_cvd else 1), cols=n_cols,
-        column_widths       =   ([0.8, 0.2] if show_subplot else [1.0]),
+        column_widths       =   ([1.0 - right_w, right_w] if show_subplot else [1.0]),
         row_heights         =   ([0.74, 0.26] if show_cvd else None),
         specs               =   ([[{}, {}], [{}, None]] if (show_cvd and show_subplot)
                                  else ([[{}], [{}]] if show_cvd else None)),
@@ -253,7 +260,7 @@ def Deep_Chart(
         va_pct         = TPO_Settings.get("VA_Percentage", 70)
 
         from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
-            VP_Segment_Figure, Merge_Segments, Developing_Figure, Median_Figure,
+            VP_Segment_Figure, Merge_Segments, Developing_Figure, Median_Figure, Subplot_Session_Figure,
         )
 
         merged = Merge_Segments(tpo_results, va_pct)
@@ -268,9 +275,11 @@ def Deep_Chart(
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
                          or ((show_median or dev_median) and tpo_scope == "session") \
-                         or ((dev_bull_on or dev_bear_on) and vp_scope == "session")
+                         or ((dev_bull_on or dev_bear_on) and vp_scope == "session") \
+                         or sub_tpo or sub_vp or sub_delta
         use_window = need_session and window_minutes > segment_minutes + 0.5
         dev_split_vp = segment_dev_split
+        ticks_sub    = _clamp_ticks(TPO_Settings.get("Sub_Ticks") or ticks_tpo)
         if use_window:
             session_results = _segmented(ticks_tpo, window_minutes, dev_split_vp and ticks_vp == ticks_tpo)
         else:
@@ -321,6 +330,21 @@ def Deep_Chart(
         if dev_median:
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results,
                                     False, False, 1, show_median=True)
+
+        # 3b) Ringkasan session di subplot kanan: TPO / VP / Delta (tick sendiri)
+        if sub_tpo or sub_vp or sub_delta:
+            if ticks_sub == ticks_tpo:
+                sub_src = session_results if use_window else tpo_results
+            elif ticks_sub == ticks_vp and (show_vp or dev_vp or segment_dev_split):
+                sub_src = vp_session_results if use_window else vp_seg_results
+            else:
+                sub_src = _segmented(ticks_sub, window_minutes if use_window else segment_minutes, False)
+            if sub_src:
+                sub_anchor = df_1D["datetime"].iloc[0] if len(df_1D) > 0 else sub_src[0]["Anchor_Time"]
+                sub_item   = sub_src[0] if len(sub_src) == 1 else (Merge_Segments(sub_src, va_pct)[0])
+                fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2, first_slot=(1 if sub_fp else 0),
+                                             show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
+                                             source=vp_source, va_percent=va_pct)
 
         # 4) Footprint
         if show_footprint:

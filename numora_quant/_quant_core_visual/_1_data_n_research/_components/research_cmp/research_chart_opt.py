@@ -88,6 +88,10 @@ class Chart_State(rx.State):
     Day_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
     Day_TPO_Ticks      : int  = 1000        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
     Day_VP_Ticks       : int  = 1000        # tick per baris Volume Profile
+    Day_Sub_TPO        : bool = False   # subplot: Session TPO + POC/VAH/VAL
+    Day_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
+    Day_Sub_Delta      : bool = False   # subplot: Session Volume Delta
+    Day_Sub_Ticks      : int  = 1000        # tick per baris khusus subplot
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -109,6 +113,10 @@ class Chart_State(rx.State):
     Hr_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
     Hr_TPO_Ticks      : int  = 100        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
     Hr_VP_Ticks       : int  = 100        # tick per baris Volume Profile
+    Hr_Sub_TPO        : bool = False   # subplot: Session TPO + POC/VAH/VAL
+    Hr_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
+    Hr_Sub_Delta      : bool = False   # subplot: Session Volume Delta
+    Hr_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -130,6 +138,10 @@ class Chart_State(rx.State):
     Mn_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
     Mn_TPO_Ticks      : int  = 100        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
     Mn_VP_Ticks       : int  = 100        # tick per baris Volume Profile
+    Mn_Sub_TPO        : bool = False   # subplot: Session TPO + POC/VAH/VAL
+    Mn_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
+    Mn_Sub_Delta      : bool = False   # subplot: Session Volume Delta
+    Mn_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
 
     
     
@@ -416,6 +428,10 @@ class Chart_State(rx.State):
                                             Block_Size      =   TPO_BLOCK_SIZE,
                                             Ticks_Per_Row   =   self.Day_TPO_Ticks,
                                             VP_Ticks_Per_Row =  self.Day_VP_Ticks,
+                                            Sub_Ticks       =   self.Day_Sub_Ticks,
+                                            Sub_TPO         =   self.Day_Sub_TPO,
+                                            Sub_VP          =   self.Day_Sub_VP,
+                                            Sub_Delta       =   self.Day_Sub_Delta,
                                             VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
                                             Hours_Segment   =   24,
                                             Show_TPO        =   self.Day_Show_TPO,
@@ -511,6 +527,10 @@ class Chart_State(rx.State):
             CVD_Scope=self.Hr_CVD_Scope,
             TPO_Ticks=self.Hr_TPO_Ticks,
             VP_Ticks=self.Hr_VP_Ticks,
+            Sub_TPO=self.Hr_Sub_TPO,
+            Sub_VP=self.Hr_Sub_VP,
+            Sub_Delta=self.Hr_Sub_Delta,
+            Sub_Ticks=self.Hr_Sub_Ticks,
         )
 
     def _opts_Mn(self) -> dict:
@@ -536,6 +556,10 @@ class Chart_State(rx.State):
             CVD_Scope=self.Mn_CVD_Scope,
             TPO_Ticks=self.Mn_TPO_Ticks,
             VP_Ticks=self.Mn_VP_Ticks,
+            Sub_TPO=self.Mn_Sub_TPO,
+            Sub_VP=self.Mn_Sub_VP,
+            Sub_Delta=self.Mn_Sub_Delta,
+            Sub_Ticks=self.Mn_Sub_Ticks,
         )
 
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
@@ -555,6 +579,10 @@ class Chart_State(rx.State):
                 Block_Size      = f"{max(segment_minutes / 48, 1.0)}min",
                 Ticks_Per_Row   = opts.get("TPO_Ticks", ticks_per_row),
                 VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
+                Sub_Ticks        = opts.get("Sub_Ticks", ticks_per_row),
+                Sub_TPO          = opts.get("Sub_TPO", False),
+                Sub_VP           = opts.get("Sub_VP", False),
+                Sub_Delta        = opts.get("Sub_Delta", False),
                 VA_Percentage   = TPO_VALUE_AREA_PERCENT,
                 Hours_Segment   = 24,
                 Segment_Minutes = segment_minutes,
@@ -593,9 +621,9 @@ class Chart_State(rx.State):
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
         return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts_Mn())
 
-    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
-    _INT_OPTS = ("TPO_Ticks", "VP_Ticks")
+    _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "Sub_Ticks")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
 
@@ -657,7 +685,7 @@ class Chart_State(rx.State):
     def toggle_Opt(self, name: str):
         """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
             self._autosave()
@@ -666,7 +694,7 @@ class Chart_State(rx.State):
     def set_Opt_Bool(self, name: str, value: bool):
         """Set eksplisit opsi boolean (dipakai switch). name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Show_CVD",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, bool(value))
             self._autosave()
@@ -883,9 +911,16 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _group(
             "Panel", "panel-right",
             _switch("Footprint", "Show_Footprint", "Angka Bear dan Bull per level harga"),
-            _switch("Subplot kanan", "Show_Subplot", "Candle 1D dan footprint gabungan"),
             _switch("CVD (subplot bawah)", "Show_CVD", "Candle CVD dari delta volume 1 menit"),
             _segmented("Reset CVD", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
+        ),
+        _group(
+            "Subplot Session", "panel-right",
+            _switch("Subplot kanan", "Show_Subplot", "Candle 1D dan footprint gabungan"),
+            _switch("Session TPO", "Sub_TPO", "Profil TPO + POC, VAH, VAL"),
+            _switch("Session Volume Profile", "Sub_VP", "Profil volume + POC, VAH, VAL"),
+            _switch("Session Volume Delta", "Sub_Delta", "Delta Bull - Bear per level"),
+            _tick_select("Tick subplot", "Sub_Ticks", "Tick khusus subplot, bebas dari TPO dan VP"),
         ),
         _group(
             "Simpan Setting", "save",
@@ -929,6 +964,9 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _badge("Dev Bull",   "Dev_VP_Bull"),
         _badge("Dev Bear",   "Dev_VP_Bear"),
         _badge("Median",     "Show_Median"),
+        _badge("Sub TPO",    "Sub_TPO"),
+        _badge("Sub VP",     "Sub_VP"),
+        _badge("Sub Delta",  "Sub_Delta"),
         _badge("Footprint",  "Show_Footprint"),
         _badge("CVD",        "Show_CVD"),
         _badge("Subplot",    "Show_Subplot"),

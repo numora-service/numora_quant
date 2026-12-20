@@ -687,6 +687,116 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
     return fig
 
 
+def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index: int = 2, first_slot: int = 0,
+                           show_tpo: bool = False, show_vp: bool = False, show_delta: bool = False,
+                           source: str = "candle", va_percent: float = 70.0) -> go.Figure:
+    """Ringkasan session di subplot kanan (kesimpulan chart).
+
+    Tiga panel mandiri, masing-masing mengisi satu slot lebar 2 ms (sama dengan
+    lebar footprint) dan disusun ke kanan mulai dari slot `first_slot`:
+      TPO    : histogram TPO + garis POC / VAH / VAL
+      VP     : histogram volume total + garis POC / VAH / VAL
+      Delta  : delta (Bull - Bear) per level, hijau ke kanan, merah ke kiri
+    """
+    fig = target_fig
+    prices = item.get("Price_Index", [])
+    if not prices:
+        return fig
+    n = len(prices)
+    tick = abs(prices[1] - prices[0]) if n > 1 else 10
+    anchor = pd.to_datetime(anchor)
+    slot_ms, pad_ms = 2.0, 0.08
+    xr = f"x{'' if col_index == 1 else col_index}"
+    yr = f"y{'' if col_index == 1 else col_index}"
+    y = [p - tick / 2 for p in prices]
+    k = first_slot
+
+    def slot_start():
+        return anchor + pd.Timedelta(milliseconds=-1.0 + k * slot_ms + pad_ms)
+
+    def hline(level, x0, x1, color, dash="solid", width=1):
+        if level is None:
+            return
+        fig.add_shape(type="line", xref=xr, yref=yr, x0=x0, x1=x1, y0=level, y1=level,
+                      line=dict(color=color, width=width, dash=dash))
+
+    def title(x0, text):
+        fig.add_annotation(x=x0, y=0.995, xref=xr, yref=f"{yr} domain", text=text, showarrow=False,
+                           xanchor="left", yanchor="top", font=dict(size=9, color="rgba(200,200,200,0.8)"))
+
+    usable = slot_ms - 2 * pad_ms
+
+    if show_tpo:
+        counts = list(item.get("TPO_Values", []))
+        if counts and max(counts) > 0:
+            x0 = slot_start()
+            x1 = x0 + pd.Timedelta(milliseconds=usable)
+            poc, vah, val = item.get("TPO_Poc"), item.get("TPO_Vah"), item.get("TPO_Val")
+            kscale = usable / max(counts)
+            colors = ["rgba(255,255,255,0.55)" if p == poc else
+                      ("rgba(46,139,87,0.45)" if (val is not None and vah is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                      for p in prices]
+            fig.add_trace(go.Bar(
+                name="Session TPO", orientation="h", y=y, x=[c * kscale for c in counts], base=[x0] * n,
+                width=tick * 0.95, marker=dict(color=colors), showlegend=False,
+                hovertext=[f"TPO {p:,.0f}: {c}" for p, c in zip(prices, counts)], hoverinfo="text",
+            ), row=1, col=col_index)
+            hline(None if poc is None else poc - tick / 2, x0, x1, "rgba(255,255,255,0.9)")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot")
+            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot")
+            title(x0, "TPO")
+        k += 1
+
+    if show_vp or show_delta:
+        if source == "candle" and item.get("VPC_Bull") is not None:
+            bull = list(item.get("VPC_Bull")) or [0.0] * n
+            bear = list(item.get("VPC_Bear")) or [0.0] * n
+        else:
+            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * n
+            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * n
+    if show_vp:
+        total = [b + s_ for b, s_ in zip(bull, bear)]
+        if total and max(total) > 0:
+            x0 = slot_start()
+            x1 = x0 + pd.Timedelta(milliseconds=usable)
+            poc, vah, val = _profile_stats(prices, total, va_percent)
+            kscale = usable / max(total)
+            colors = ["rgba(242,255,56,0.65)" if p == poc else
+                      ("rgba(46,139,87,0.45)" if (val is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                      for p in prices]
+            fig.add_trace(go.Bar(
+                name="Session VP", orientation="h", y=y, x=[t * kscale for t in total], base=[x0] * n,
+                width=tick * 0.95, marker=dict(color=colors), showlegend=False,
+                hovertext=[f"VP {p:,.0f}<br>Total {t:,.2f}<br>Bull {b:,.2f} | Bear {s_:,.2f}"
+                           for p, t, b, s_ in zip(prices, total, bull, bear)], hoverinfo="text",
+            ), row=1, col=col_index)
+            hline(poc - tick / 2, x0, x1, "rgba(242,255,56,0.95)")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot")
+            hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot")
+            title(x0, "VP")
+        k += 1
+    if show_delta:
+        deltas = [b - s_ for b, s_ in zip(bull, bear)]
+        dmax = max((abs(d) for d in deltas), default=0.0)
+        if dmax > 0:
+            x0 = slot_start()
+            center = x0 + pd.Timedelta(milliseconds=usable / 2.0)
+            kscale = (usable / 2.0) / dmax
+            fig.add_trace(go.Bar(
+                name="Session Delta", orientation="h", y=y, x=[d * kscale for d in deltas], base=[center] * n,
+                width=tick * 0.95, showlegend=False,
+                marker=dict(color=["rgba(38,166,154,0.7)" if d >= 0 else "rgba(229,57,53,0.7)" for d in deltas]),
+                hovertext=[f"Delta {p:,.0f}: {d:,.2f}" for p, d in zip(prices, deltas)], hoverinfo="text",
+            ), row=1, col=col_index)
+            fig.add_shape(type="line", xref=xr, yref=yr, x0=center, x1=center,
+                          y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
+                          line=dict(color="rgba(255,255,255,0.35)", width=1))
+            title(x0, f"Delta {sum(deltas):,.0f}")
+        k += 1
+    fig.update_layout(barmode="overlay")
+    return fig
+
+
 def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2) -> go.Figure:
     
     fig = target_fig
