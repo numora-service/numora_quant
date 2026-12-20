@@ -67,6 +67,8 @@ class Chart_State(rx.State):
     Day_VP_Style       : str  = "bars"     # "bars" | "lines"
     Day_Show_Footprint : bool = True
     Day_Show_Subplot   : bool = True
+    Day_Dev_TPO        : bool = False
+    Day_Dev_VP         : bool = False
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -75,6 +77,8 @@ class Chart_State(rx.State):
     Hr_VP_Style       : str  = "lines"     # "bars" | "lines"
     Hr_Show_Footprint : bool = True
     Hr_Show_Subplot   : bool = True
+    Hr_Dev_TPO        : bool = False
+    Hr_Dev_VP         : bool = False
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -83,6 +87,8 @@ class Chart_State(rx.State):
     Mn_VP_Style       : str  = "lines"     # "bars" | "lines"
     Mn_Show_Footprint : bool = True
     Mn_Show_Subplot   : bool = True
+    Mn_Dev_TPO        : bool = False
+    Mn_Dev_VP         : bool = False
 
     
     
@@ -377,6 +383,8 @@ class Chart_State(rx.State):
                                             VP_Style        =   self.Day_VP_Style,
                                             Show_Subplot    =   self.Day_Show_Subplot,
                                             Show_Footprint  =   self.Day_Show_Footprint,
+                                            Dev_TPO         =   self.Day_Dev_TPO,
+                                            Dev_VP          =   self.Day_Dev_VP,
                                         )
             )
         
@@ -445,28 +453,38 @@ class Chart_State(rx.State):
                 Footprint_On_Candle = True,
                 Show_Footprint      = opts["Show_Footprint"],
                 Show_Subplot        = opts["Show_Subplot"],
+                Dev_TPO             = opts["Dev_TPO"],
+                Dev_VP              = opts["Dev_VP"],
             ),
         )
 
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot))
+        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if self.Drill_Hour < 0:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot))
+        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP))
 
     @rx.event
     def toggle_Opt(self, name: str):
         """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
+
+    @rx.event
+    def set_Opt_Bool(self, name: str, value: bool):
+        """Set eksplisit opsi boolean (dipakai switch). name = '<Day|Hr|Mn>_<Opsi>'."""
+        prefix, _, opt = name.partition("_")
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP",
+                                                      "Show_Footprint", "Show_Subplot"):
+            setattr(self, name, bool(value))
 
     @rx.event
     def set_Opt(self, name: str, value: str):
@@ -533,38 +551,112 @@ def TimeFrame() -> rx.components:
 def Chart_Options(prefix: str, label: str = "") -> rx.Component:
     """Panel setting untuk SATU chart. prefix: "Day" | "Hr" | "Mn".
 
+    Setting dikelompokkan (TPO, Volume Profile, Panel) di dalam popover.
     Tiap chart punya state sendiri sehingga tidak saling memengaruhi.
     """
     def _get(opt: str):
         return getattr(Chart_State, f"{prefix}_{opt}")
 
-    def _toggle(text: str, opt: str) -> rx.Component:
-        return rx.button(
-            text,
-            size="1",
-            variant=rx.cond(_get(opt), "solid", "soft"),
-            on_click=Chart_State.toggle_Opt(f"{prefix}_{opt}"),
+    def _switch(text: str, opt: str, hint: str = "") -> rx.Component:
+        return rx.flex(
+            rx.vstack(
+                rx.text(text, size="2", weight="medium"),
+                rx.cond(hint != "", rx.text(hint, size="1", color_scheme="gray"), rx.fragment()),
+                spacing="0",
+            ),
+            rx.switch(
+                checked=_get(opt),
+                on_change=lambda v: Chart_State.set_Opt_Bool(f"{prefix}_{opt}", v),
+                size="1",
+            ),
+            justify="between",
+            align="center",
+            width="100%",
+            gap="4",
         )
 
-    def _choice(text: str, opt: str, value: str) -> rx.Component:
-        return rx.button(
-            text,
-            size="1",
-            variant=rx.cond(_get(opt) == value, "solid", "soft"),
-            on_click=Chart_State.set_Opt(f"{prefix}_{opt}", value),
+    def _segmented(text: str, opt: str, items: list[tuple[str, str]]) -> rx.Component:
+        return rx.flex(
+            rx.text(text, size="2", weight="medium"),
+            rx.segmented_control.root(
+                *[rx.segmented_control.item(t, value=v) for t, v in items],
+                value=_get(opt),
+                on_change=lambda v: Chart_State.set_Opt(f"{prefix}_{opt}", v),
+                size="1",
+            ),
+            justify="between",
+            align="center",
+            width="100%",
+            gap="4",
         )
+
+    def _group(title: str, icon: str, *children) -> rx.Component:
+        return rx.card(
+            rx.vstack(
+                rx.hstack(
+                    rx.icon(icon, size=14),
+                    rx.text(title, size="2", weight="bold"),
+                    align="center",
+                    spacing="2",
+                ),
+                rx.divider(),
+                *children,
+                spacing="2",
+                width="100%",
+            ),
+            width="100%",
+            size="1",
+        )
+
+    def _badge(text: str, opt: str) -> rx.Component:
+        return rx.cond(
+            _get(opt),
+            rx.badge(text, color_scheme="green", variant="soft", size="1"),
+            rx.badge(text, color_scheme="gray", variant="outline", size="1"),
+        )
+
+    panel = rx.vstack(
+        _group(
+            "TPO", "layers",
+            _switch("Tampilkan TPO", "Show_TPO", "Huruf TPO per blok waktu"),
+            _switch("TPO + Volume", "Combine", "Angka Bear|Bull dan warna imbalance"),
+            _switch("Developing TPO", "Dev_TPO", "POC, VAH, VAL yang berkembang"),
+        ),
+        _group(
+            "Volume Profile", "bar-chart-horizontal",
+            _switch("Tampilkan Volume Profile", "Show_VP", "Sayap Bear (merah) dan Bull (hijau)"),
+            _segmented("Cakupan", "VP_Scope", [("Per segment", "segment"), ("1 session", "session")]),
+            _segmented("Gaya", "VP_Style", [("Histogram", "bars"), ("Garis", "lines")]),
+            _switch("Developing VP", "Dev_VP", "POC, VAH, VAL yang berkembang"),
+        ),
+        _group(
+            "Panel", "panel-right",
+            _switch("Footprint", "Show_Footprint", "Angka Bear dan Bull per level harga"),
+            _switch("Subplot kanan", "Show_Subplot", "Candle 1D dan footprint gabungan"),
+        ),
+        spacing="3",
+        width="320px",
+    )
 
     return rx.flex(
-        rx.text(f"Setting {label}:" if label else "Setting:", size="2", weight="bold"),
-        _toggle("TPO",            "Show_TPO"),
-        _toggle("TPO + Volume",   "Combine"),
-        _toggle("Volume Profile", "Show_VP"),
-        _choice("VP 1 session",   "VP_Scope", "session"),
-        _choice("VP per segment", "VP_Scope", "segment"),
-        _choice("VP histogram",   "VP_Style", "bars"),
-        _choice("VP garis",       "VP_Style", "lines"),
-        _toggle("Footprint",      "Show_Footprint"),
-        _toggle("Subplot kanan",  "Show_Subplot"),
+        rx.popover.root(
+            rx.popover.trigger(
+                rx.button(
+                    rx.icon("settings-2", size=14),
+                    f"Setting {label}" if label else "Setting",
+                    size="2",
+                    variant="surface",
+                ),
+            ),
+            rx.popover.content(panel, side="bottom", align="start"),
+        ),
+        _badge("TPO",        "Show_TPO"),
+        _badge("TPO+Vol",    "Combine"),
+        _badge("VP",         "Show_VP"),
+        _badge("Dev TPO",    "Dev_TPO"),
+        _badge("Dev VP",     "Dev_VP"),
+        _badge("Footprint",  "Show_Footprint"),
+        _badge("Subplot",    "Show_Subplot"),
         spacing="2",
         padding="10px",
         wrap="wrap",

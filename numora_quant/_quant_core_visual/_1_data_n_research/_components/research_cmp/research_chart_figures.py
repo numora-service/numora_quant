@@ -204,7 +204,14 @@ def Deep_Chart(
                 fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1,
                                         lines_only=(vp_style == "lines"))
 
-        # 3) Footprint
+        # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
+        dev_tpo = bool(TPO_Settings.get("Dev_TPO", False))
+        dev_vp  = bool(TPO_Settings.get("Dev_VP", False))
+        if dev_tpo or dev_vp:
+            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import Developing_Figure
+            fig = Developing_Figure(fig, tpo_results, dev_tpo, dev_vp, 1)
+
+        # 4) Footprint
         if show_footprint:
             if fp_on_candle and len(tpo_results) > 1:
                 # footprint penuh per candle (chart per jam / per menit)

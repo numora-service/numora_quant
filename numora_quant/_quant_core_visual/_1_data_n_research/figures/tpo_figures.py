@@ -392,6 +392,40 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 
+def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1) -> go.Figure:
+    """Garis developing POC / VAH / VAL per segmen (step, berubah tiap menit).
+
+    TPO : POC putih, VAH ungu, VAL hijau (solid tipis).
+    VP  : POC kuning, VAH merah muda, VAL hijau muda (putus-putus).
+    Data berasal dari item["TPO_Developing"] (dihitung di Ultra_TPO).
+    """
+    fig = target_fig
+    styles = {
+        "tpo": (("tpo_poc", "Dev TPO POC", "rgba(255,255,255,0.95)", "solid"),
+                ("tpo_vah", "Dev TPO VAH", "rgba(224,137,237,0.95)", "solid"),
+                ("tpo_val", "Dev TPO VAL", "rgba(150,237,137,0.95)", "solid")),
+        "vp":  (("vp_poc",  "Dev VP POC",  "rgba(242,255,56,0.95)",  "dash"),
+                ("vp_vah",  "Dev VP VAH",  "rgba(255,138,128,0.95)", "dash"),
+                ("vp_val",  "Dev VP VAL",  "rgba(128,222,234,0.95)", "dash")),
+    }
+    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp)) if on]
+    for item in tpo_results:
+        df = item.get("TPO_Developing")
+        if df is None or len(df) == 0:
+            continue
+        for kind in kinds:
+            for col, name, color, dash in styles[kind]:
+                if col not in df.columns:
+                    continue
+                fig.add_trace(go.Scatter(
+                    x=df["datetime"], y=df[col], mode="lines", name=name,
+                    line=dict(color=color, width=1.4, dash=dash, shape="hv"),
+                    hovertemplate=f"{name}: %{{y:,.1f}}<extra></extra>",
+                    showlegend=False,
+                ), row=1, col=col_index)
+    return fig
+
+
 def _value_area(prices: list, totals: dict, poc: float, pct: float = 70.0):
     """Value Area sederhana: melebar dari POC (pasangan 2 level) sampai pct% volume."""
     grand = sum(totals.values())
