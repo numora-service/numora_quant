@@ -112,25 +112,41 @@ def Deep_Chart(
 
     
      
-    # CVD (subplot di bawah chart harga)
+    # CVD (subplot di bawah chart harga) - candle: akumulasi delta volume 1 menit
+    # per candle timeframe chart (open = CVD awal, close = CVD akhir,
+    # high/low = ekstrem CVD per menit di dalam candle).
     if show_cvd:
-        df_cvd = DataFrame_Ori.copy()
+        import numpy as np
+        df_cvd = DataFrame_Ori.copy().reset_index(drop=True)
         df_cvd["_delta"] = df_cvd["taker_buy_base_asset_volume"] * 2.0 - df_cvd["volume"]
         cvd_scope = TPO_Settings.get("CVD_Scope", "session")
         seg_min   = float(TPO_Settings.get("Segment_Minutes") or (TPO_Settings.get("Hours_Segment", 24) * 60))
+        t_ori     = pd.to_datetime(df_cvd["datetime"])
         if cvd_scope == "segment":
-            t0  = pd.to_datetime(df_cvd["datetime"].iloc[0])
-            grp = ((pd.to_datetime(df_cvd["datetime"]) - t0).dt.total_seconds() // (seg_min * 60)).astype(int)
+            grp = ((t_ori - t_ori.iloc[0]).dt.total_seconds() // (seg_min * 60)).astype(int)
             df_cvd["_cvd"] = df_cvd.groupby(grp)["_delta"].cumsum()
         else:
             df_cvd["_cvd"] = df_cvd["_delta"].cumsum()
-        fig.add_trace(go.Scatter(
-            x=df_cvd["datetime"], y=df_cvd["_cvd"], mode="lines", name="CVD",
-            line=dict(color="rgba(66,165,245,0.95)", width=1.3),
-            fill="tozeroy", fillcolor="rgba(66,165,245,0.12)",
-            hovertemplate="CVD: %{y:,.1f}<extra></extra>", showlegend=False,
+        df_cvd["_start"] = df_cvd["_cvd"] - df_cvd["_delta"]
+
+        # kelompokkan menit ke candle timeframe chart (DataFrame_Resample)
+        t_res  = pd.to_datetime(DataFrame_Resample["datetime"]).reset_index(drop=True)
+        bucket = np.searchsorted(t_res.values.astype("datetime64[ns]"), t_ori.values.astype("datetime64[ns]"), side="right") - 1
+        df_cvd["_bucket"] = np.clip(bucket, 0, len(t_res) - 1)
+        g = df_cvd.groupby("_bucket")
+        c_open  = g["_start"].first()
+        c_close = g["_cvd"].last()
+        c_high  = pd.concat([g["_cvd"].max(), c_open], axis=1).max(axis=1)
+        c_low   = pd.concat([g["_cvd"].min(), c_open], axis=1).min(axis=1)
+        c_x     = t_res.iloc[c_open.index]
+        fig.add_trace(go.Candlestick(
+            x=c_x, open=c_open.values, high=c_high.values, low=c_low.values, close=c_close.values,
+            name="CVD", showlegend=False,
+            increasing_line_color="#26A69A", decreasing_line_color="#EF5350",
+            increasing_fillcolor="rgba(38,166,154,0.55)", decreasing_fillcolor="rgba(239,83,80,0.55)",
+            hoverinfo="x+y",
         ), row=2, col=1)
-        fig.update_xaxes(matches="x", row=2, col=1)
+        fig.update_xaxes(matches="x", row=2, col=1, rangeslider_visible=False)
         fig.update_yaxes(tickformat=",.0f", row=2, col=1)
         ax = "3" if show_subplot else "2"   # nomor sumbu baris ke-2
         fig.add_annotation(text="CVD", xref=f"x{ax} domain", yref=f"y{ax} domain", x=0.005, y=0.95,
@@ -183,6 +199,7 @@ def Deep_Chart(
                         hours           = TPO_Settings.get("Hours_Segment"),
                         df_aggTrades    = DataFrame_AggTrades, # 💡 LEMPAR KE TPO GENERATOR
                         minutes         = segment_minutes,
+                        dev_split       = bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split",
                     )
                 )
         
@@ -205,8 +222,8 @@ def Deep_Chart(
         show_vp        = bool(TPO_Settings.get("Show_VP", False))
         vp_scope       = TPO_Settings.get("VP_Scope", "segment")
         vp_style       = TPO_Settings.get("VP_Style", "bars")
-        vp_mode        = TPO_Settings.get("VP_Mode", "split")        # split | delta
-        vp_source      = TPO_Settings.get("VP_Source", "aggressor")  # aggressor | candle
+        vp_mode        = TPO_Settings.get("VP_Mode", "total")        # total | split | delta
+        vp_source      = TPO_Settings.get("VP_Source", "candle")     # candle | aggressor
         show_footprint = bool(TPO_Settings.get("Show_Footprint", True))
         fp_on_candle   = bool(TPO_Settings.get("Footprint_On_Candle", False))
         dev_tpo        = bool(TPO_Settings.get("Dev_TPO", False))
@@ -238,6 +255,7 @@ def Deep_Chart(
                 hours           = 24,
                 df_aggTrades    = DataFrame_AggTrades,
                 minutes         = window_minutes,
+                dev_split       = dev_vp and vp_mode == "split",
             )
         else:
             session_results = tpo_results
@@ -268,7 +286,8 @@ def Deep_Chart(
         if dev_tpo:
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1)
         if dev_vp:
-            fig = Developing_Figure(fig, session_results if vp_scope == "session" else tpo_results, False, True, 1)
+            fig = Developing_Figure(fig, session_results if vp_scope == "session" else tpo_results,
+                                    False, True, 1, vp_split=(vp_mode == "split"))
 
         # 4) Footprint
         if show_footprint:

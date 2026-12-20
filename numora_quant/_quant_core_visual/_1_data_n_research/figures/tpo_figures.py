@@ -392,7 +392,7 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 
-def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1) -> go.Figure:
+def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1, vp_split: bool = False) -> go.Figure:
     """Garis developing POC / VAH / VAL per segmen (step, berubah tiap menit).
 
     TPO : POC putih, VAH ungu, VAL hijau (solid tipis).
@@ -407,8 +407,14 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
         "vp":  (("vp_poc",  "Dev VP POC",  "rgba(242,255,56,0.95)",  "dash"),
                 ("vp_vah",  "Dev VP VAH",  "rgba(255,138,128,0.95)", "dash"),
                 ("vp_val",  "Dev VP VAL",  "rgba(128,222,234,0.95)", "dash")),
+        "vp_split": (("vpbear_poc", "Dev Bear POC", "rgba(239,83,80,0.95)", "solid"),
+                     ("vpbear_vah", "Dev Bear VAH", "rgba(239,83,80,0.75)", "dot"),
+                     ("vpbear_val", "Dev Bear VAL", "rgba(239,83,80,0.75)", "dot"),
+                     ("vpbull_poc", "Dev Bull POC", "rgba(38,166,154,0.95)", "solid"),
+                     ("vpbull_vah", "Dev Bull VAH", "rgba(38,166,154,0.75)", "dot"),
+                     ("vpbull_val", "Dev Bull VAL", "rgba(38,166,154,0.75)", "dot")),
     }
-    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp)) if on]
+    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp and not vp_split), ("vp_split", show_vp and vp_split)) if on]
     for item in tpo_results:
         df = item.get("TPO_Developing")
         if df is None or len(df) == 0:
@@ -490,17 +496,38 @@ def Merge_Segments(tpo_results: list, va_percent: float = 70.0) -> list:
     }]
 
 
-def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None, mode: str = "split", source: str = "aggressor", va_percent: float = 70.0) -> go.Figure:
-    """Volume Profile per segmen (per jam / per menit) di atas chart candle.
+def _profile_stats(prices: list, vols: list, va_percent: float = 70.0):
+    """POC, VAH, VAL sebuah profil (list harga ascending + list volume)."""
+    totals = {p: float(v) for p, v in zip(prices, vols)}
+    if not totals or max(totals.values()) <= 0:
+        return None, None, None
+    poc = max(totals, key=totals.get)
+    vah, val = _value_area(list(prices), totals, poc, va_percent)
+    return poc, vah, val
 
-    Tiap segmen digambar mulai dari Anchor_Time ke kanan: sayap merah = volume
-    Bear (sell aggressor), hijau = Bull (buy aggressor), ditumpuk. Lebar
-    dinormalisasi per segmen (bentuk profil), angka asli ada di hover.
-    Garis POC (kuning) dan VAH/VAL (putus-putus) digambar per segmen.
+
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1,
+                      lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None,
+                      mode: str = "split", source: str = "candle", va_percent: float = 70.0) -> go.Figure:
+    """Volume Profile per segmen / per session.
+
+    mode:
+      "total" : Volume Profile biasa (Bull + Bear digabung), 1 histogram + POC/VAH/VAL.
+      "split" : Bull dan Bear terpisah. Profil Bull dihitung dari candle hijau, profil
+                Bear dari candle merah (source="candle"), masing-masing dengan
+                POC / VAH / VAL sendiri + zona Value Area. Bear di separuh kiri
+                segmen, Bull di separuh kanan.
+      "delta" : Bull - Bear per level harga (hijau ke kanan, merah ke kiri dari garis tengah).
+    source: "candle" (volume menurut arah candle) atau "aggressor" (aggTrades).
+    lines_only: hanya garis POC/VAH/VAL (+ zona VA untuk split), tanpa histogram.
     """
     fig = target_fig
     seg_ms = float(Segment_Minutes) * 60000.0
     max_w  = seg_ms * float(width_frac)
+    ax = lambda: f"x{'' if col_index == 1 else col_index}"
+    ay = lambda: f"y{'' if col_index == 1 else col_index}"
+    if center_lines is None:
+        center_lines = lines_only
 
     for item in tpo_results:
         prices = item.get("Price_Index", [])
@@ -508,81 +535,113 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
             continue
         Anchor_Time = pd.to_datetime(item["Anchor_Time"])
         tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
+        n = len(prices)
         if source == "candle" and item.get("VPC_Bull") is not None:
-            bull = list(item.get("VPC_Bull")) or [0.0] * len(prices)
-            bear = list(item.get("VPC_Bear")) or [0.0] * len(prices)
+            bull = list(item.get("VPC_Bull")) or [0.0] * n
+            bear = list(item.get("VPC_Bear")) or [0.0] * n
         else:
-            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * len(prices)
-            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * len(prices)
+            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * n
+            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * n
         total = [b + s_ for b, s_ in zip(bull, bear)]
-        peak = max(total) if total else 0
-        if peak <= 0:
+        if not total or max(total) <= 0:
             continue
         y = [p - tick / 2 for p in prices]
-
-        if source == "candle":
-            totals_map = {p_: t for p_, t in zip(prices, total)}
-            vp_poc = max(totals_map, key=totals_map.get)
-            vp_vah, vp_val = _value_area(list(prices), totals_map, vp_poc, va_percent)
-        else:
-            vp_poc = item.get("VP_Poc", 0.0)
-            vp_vah, vp_val = item.get("VP_Vah"), item.get("VP_Val")
         src_label = "Candle" if source == "candle" else "Aggressor"
         hover = [
-            f"{Anchor_Time:%H:%M} | Harga {p:,.0f} ({src_label})<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Delta {b - s_:,.2f}"
+            f"{Anchor_Time:%H:%M} | Harga {p:,.0f} ({src_label})<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Total {b + s_:,.2f}<br>Delta {b - s_:,.2f}"
             for p, b, s_ in zip(prices, bull, bear)
         ]
-        poc_flags = [p == vp_poc for p in prices]
-        if not lines_only and mode == "delta":
-            deltas  = [b - s_ for b, s_ in zip(bull, bear)]
-            dmax    = max(abs(d) for d in deltas) or 1.0
-            half_w  = max_w / 2.0
-            center  = Anchor_Time + pd.Timedelta(milliseconds=half_w)
+
+        if center_lines:
+            x_from = Anchor_Time - pd.Timedelta(milliseconds=seg_ms * 0.4)
+            x_to   = Anchor_Time + pd.Timedelta(milliseconds=seg_ms * 0.4)
+        else:
+            x_from = Anchor_Time
+            x_to   = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
+
+        def hline(level, x0, x1, color, dash="solid", width=1):
+            if level is None:
+                return
+            fig.add_shape(type="line", xref=ax(), yref=ay(), x0=x0, x1=x1, y0=level, y1=level,
+                          line=dict(color=color, width=width, dash=dash))
+
+        def va_zone(vah, val, x0, x1, color):
+            if vah is None or val is None:
+                return
+            fig.add_shape(type="rect", xref=ax(), yref=ay(), x0=x0, x1=x1,
+                          y0=val - tick, y1=vah, fillcolor=color, line=dict(width=0), layer="below")
+
+        # ---------------------------------------------------------------- split
+        if mode == "split":
+            half_ms = max_w * 0.46
+            sides = (
+                ("Bear", bear, Anchor_Time,
+                 "rgba(229,57,53,0.50)", "rgba(239,83,80,0.95)", "rgba(239,83,80,0.65)", "rgba(229,57,53,0.10)"),
+                ("Bull", bull, Anchor_Time + pd.Timedelta(milliseconds=max_w * 0.5),
+                 "rgba(38,166,154,0.50)", "rgba(38,166,154,0.95)", "rgba(38,166,154,0.65)", "rgba(38,166,154,0.10)"),
+            )
+            for name, vols, base_t, bar_c, poc_c, va_c, zone_c in sides:
+                poc, vah, val = _profile_stats(prices, vols, va_percent)
+                if poc is None:
+                    continue
+                if lines_only:
+                    z0, z1 = x_from, x_to
+                else:
+                    z0, z1 = base_t, base_t + pd.Timedelta(milliseconds=half_ms)
+                va_zone(vah, val, z0, z1, zone_c)
+                if not lines_only:
+                    peak = max(vols)
+                    k = half_ms / peak if peak > 0 else 0
+                    fig.add_trace(go.Bar(
+                        name=f"VP {name}", orientation="h", y=y, x=[v * k for v in vols], base=[base_t] * n,
+                        width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                        marker=dict(color=[
+                            "rgba(242,255,56,0.60)" if p == poc else bar_c for p in prices]),
+                    ), row=1, col=col_index)
+                hline(poc - tick / 2, z0, z1, poc_c, "solid", 1.4)
+                hline(vah,            z0, z1, va_c, "dot")
+                hline(val - tick,     z0, z1, va_c, "dot")
+            continue
+
+        # ---------------------------------------------------------------- delta
+        if mode == "delta" and not lines_only:
+            deltas = [b - s_ for b, s_ in zip(bull, bear)]
+            dmax   = max(abs(d) for d in deltas) or 1.0
+            half_w = max_w / 2.0
+            center = Anchor_Time + pd.Timedelta(milliseconds=half_w)
+            poc_d  = prices[max(range(n), key=lambda i: abs(deltas[i]))]
             fig.add_trace(go.Bar(
                 name="VP Delta", orientation="h", y=y,
-                x=[d / dmax * half_w for d in deltas], base=[center] * len(prices),
+                x=[d / dmax * half_w for d in deltas], base=[center] * n,
                 width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
                 marker=dict(color=[
-                    'rgba(242,255,56,0.6)' if f else ('rgba(38,166,154,0.6)' if d >= 0 else 'rgba(229,57,53,0.6)')
-                    for f, d in zip(poc_flags, deltas)]),
+                    "rgba(242,255,56,0.60)" if p == poc_d else ("rgba(38,166,154,0.60)" if d >= 0 else "rgba(229,57,53,0.60)")
+                    for p, d in zip(prices, deltas)]),
             ), row=1, col=col_index)
-            fig.add_shape(type="line", xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}",
-                          x0=center, x1=center, y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
+            fig.add_shape(type="line", xref=ax(), yref=ay(), x0=center, x1=center,
+                          y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
                           line=dict(color="rgba(255,255,255,0.35)", width=1))
-        elif not lines_only:
-            k = max_w / peak
-            bear_w = [s_ * k for s_ in bear]
-            bull_w = [b * k for b in bull]
-            fig.add_trace(go.Bar(
-                name="VP Bear", orientation="h", y=y, x=bear_w, base=[Anchor_Time] * len(prices),
-                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
-                marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(229,57,53,0.45)' for f in poc_flags]),
-            ), row=1, col=col_index)
-            bull_bases = [Anchor_Time + pd.Timedelta(milliseconds=w) for w in bear_w]
-            fig.add_trace(go.Bar(
-                name="VP Bull", orientation="h", y=y, x=bull_w, base=bull_bases,
-                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
-                marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(38,166,154,0.45)' for f in poc_flags]),
-            ), row=1, col=col_index)
+            continue
 
-        if center_lines is None:
-            center_lines = lines_only
-        if center_lines:
-            # Garis dipusatkan di candle (footprint juga dipusatkan di Anchor_Time).
-            line_start = Anchor_Time - pd.Timedelta(milliseconds=seg_ms * 0.4)
-            end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms * 0.4)
+        # ---------------------------------------------------------------- total (biasa)
+        if source == "aggressor" and item.get("VP_Poc"):
+            poc, vah, val = item.get("VP_Poc"), item.get("VP_Vah"), item.get("VP_Val")
         else:
-            line_start = Anchor_Time
-            end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
-        for lvl, color, dash in (
-            (vp_vah, "rgba(224,137,237,0.7)", "dot"),
-            (vp_val, "rgba(150,237,137,0.7)", "dot"),
-            (vp_poc,             "rgba(242,255,56,0.9)",  "solid"),
-        ):
-            if lvl:
-                fig.add_shape(type="line", xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}",
-                              x0=line_start, x1=end, y0=lvl, y1=lvl,
-                              line=dict(color=color, width=1, dash=dash))
+            poc, vah, val = _profile_stats(prices, total, va_percent)
+        if not lines_only:
+            k = max_w / max(total)
+            fig.add_trace(go.Bar(
+                name="VP", orientation="h", y=y, x=[t * k for t in total], base=[Anchor_Time] * n,
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=[
+                    "rgba(242,255,56,0.60)" if p == poc
+                    else ("rgba(46,139,87,0.45)" if (val is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                    for p in prices]),
+            ), row=1, col=col_index)
+        hline(vah,                              x_from, x_to, "rgba(224,137,237,0.7)", "dot")
+        hline(None if val is None else val - tick, x_from, x_to, "rgba(150,237,137,0.7)", "dot")
+        hline(None if poc is None else poc - tick / 2, x_from, x_to, "rgba(242,255,56,0.9)", "solid")
+
     fig.update_layout(barmode="overlay")
     return fig
 

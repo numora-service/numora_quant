@@ -70,8 +70,8 @@ class Chart_State(rx.State):
     Day_Show_Subplot   : bool = True
     Day_Dev_TPO        : bool = False
     Day_Dev_VP         : bool = False
-    Day_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
-    Day_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Day_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
+    Day_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Day_Show_CVD       : bool = False
     Day_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
@@ -85,8 +85,8 @@ class Chart_State(rx.State):
     Hr_Show_Subplot   : bool = True
     Hr_Dev_TPO        : bool = False
     Hr_Dev_VP         : bool = False
-    Hr_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
-    Hr_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Hr_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
+    Hr_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Hr_Show_CVD       : bool = False
     Hr_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
@@ -100,8 +100,8 @@ class Chart_State(rx.State):
     Mn_Show_Subplot   : bool = True
     Mn_Dev_TPO        : bool = False
     Mn_Dev_VP         : bool = False
-    Mn_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
-    Mn_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Mn_VP_Mode        : str  = "total"      # "total" (biasa) | "split" (Bull & Bear terpisah) | "delta"
+    Mn_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Mn_Show_CVD       : bool = False
     Mn_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
@@ -516,7 +516,7 @@ class Chart_State(rx.State):
         """Atur opsi teks sebuah chart (VP_Scope / VP_Style)."""
         prefix, _, opt = name.partition("_")
         allowed = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
-                   "VP_Mode": ("split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
+                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
         if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
             setattr(self, name, value)
 
@@ -654,15 +654,15 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("Tampilkan Volume Profile", "Show_VP", "Sayap Bear (merah) dan Bull (hijau)"),
             _segmented("Cakupan", "VP_Scope", [("Per segment", "segment"), ("1 session", "session")]),
             _segmented("Gaya", "VP_Style", [("Histogram", "bars"), ("Garis", "lines")]),
-            _segmented("Versi", "VP_Mode", [("Pecahan Bear|Bull", "split"), ("Delta", "delta")]),
-            _segmented("Sumber volume", "VP_Source", [("Aggressor", "aggressor"), ("Candle", "candle")]),
+            _segmented("Versi", "VP_Mode", [("Biasa", "total"), ("Bull & Bear", "split"), ("Delta", "delta")]),
+            _segmented("Sumber volume", "VP_Source", [("Candle", "candle"), ("Aggressor", "aggressor")]),
             _switch("Developing VP", "Dev_VP", "POC, VAH, VAL yang berkembang"),
         ),
         _group(
             "Panel", "panel-right",
             _switch("Footprint", "Show_Footprint", "Angka Bear dan Bull per level harga"),
             _switch("Subplot kanan", "Show_Subplot", "Candle 1D dan footprint gabungan"),
-            _switch("CVD (subplot bawah)", "Show_CVD", "Cumulative Volume Delta dari taker buy/sell"),
+            _switch("CVD (subplot bawah)", "Show_CVD", "Candle CVD dari delta volume 1 menit"),
             _segmented("Reset CVD", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
         ),
         spacing="3",

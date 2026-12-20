@@ -45,7 +45,7 @@ def segment_block_minutes(segment_minutes: float) -> float:
     return block if block >= 1.5 else 1.0
 
 
-def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None, minutes: float | None = None)->list[dict]:
+def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None, minutes: float | None = None, dev_split: bool = False)->list[dict]:
     """Pecah sesi menjadi segmen TPO/VP/Footprint.
 
     Args:
@@ -94,7 +94,7 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                 chunk_agg1 = df_aggTrades.loc[mask_agg]
                 chunk_agg_copy = chunk_agg1.copy()
             
-            tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent, chunk_agg_copy)
+            tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent, chunk_agg_copy, dev_split)
             # Simpan VP versi CANDLE (bullish -> sisi Bull, bearish -> sisi Bear)
             # sebelum nilai aggTrades menimpa VP_Values_Bull/Bear di bawah.
             candle_bull = dict(tpo.get('VP_Values_Bull', {}))
@@ -210,7 +210,7 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
     
 
 
-def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, chunk_agg_copy:pd.DataFrame = None):
+def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, chunk_agg_copy:pd.DataFrame = None, dev_split: bool = False):
     
     from collections import defaultdict
     
@@ -263,6 +263,12 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     dev_vp_poc     = []
     dev_vp_vah     = []
     dev_vp_val     = []
+
+    # Developing VP terpisah Bull (candle hijau) / Bear (candle merah) - opsional
+    bull_max = bear_max = 0.0
+    bull_poc = bear_poc = 0
+    dev_bull = {"poc": [], "vah": [], "val": []}
+    dev_bear = {"poc": [], "vah": [], "val": []}
     
     if 'datetime' not in df_1m.columns:
         df_1m = df_1m.reset_index()
@@ -353,6 +359,12 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
             if(VP_Values[x] > current_max_vp):
                 current_max_vp = VP_Values[x]
                 current_vp_poc_price = x
+
+            if dev_split:
+                if is_bullish and bullish_VP_Values[x] > bull_max:
+                    bull_max, bull_poc = bullish_VP_Values[x], x
+                elif (not is_bullish) and bearish_VP_Values[x] > bear_max:
+                    bear_max, bear_poc = bearish_VP_Values[x], x
                         
         current_keys = global_profile.keys()
         current_tpo_mid = (max(current_keys) + min(current_keys)) / 2
@@ -365,6 +377,15 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         current_tpo_vah, current_tpo_val = Generate_Value_Area(dict(global_profile), row_size, va_percent, current_tpo_poc_price)
         current_vp_vah, current_vp_val   = Generate_Value_Area(dict(VP_Values), row_size, va_percent, current_vp_poc_price)
         
+        if dev_split:
+            for side, vals, poc_ in ((dev_bull, bullish_VP_Values, bull_poc), (dev_bear, bearish_VP_Values, bear_poc)):
+                if vals and poc_:
+                    vh, vl = Generate_Value_Area(dict(vals), row_size, va_percent, poc_)
+                    side["poc"].append(float(poc_)); side["vah"].append(float(vh)); side["val"].append(float(vl))
+                else:
+                    # belum ada candle sisi ini -> NaN (garis terputus, bukan nol)
+                    side["poc"].append(float("nan")); side["vah"].append(float("nan")); side["val"].append(float("nan"))
+
         dev_times.append(current_time)
         dev_tpo_poc.append(float(current_tpo_poc_price))
         dev_tpo_vah.append(float(current_tpo_vah))
@@ -384,6 +405,11 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         "vp_vah"    : dev_vp_vah,
         "vp_val"    : dev_vp_val,
     })
+    if dev_split:
+        for pre, side in (("vpbull", dev_bull), ("vpbear", dev_bear)):
+            df_developing[f"{pre}_poc"] = side["poc"]
+            df_developing[f"{pre}_vah"] = side["vah"]
+            df_developing[f"{pre}_val"] = side["val"]
     
     return {
         "row_size"          : row_size,

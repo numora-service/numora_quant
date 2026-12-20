@@ -32,3 +32,11 @@ def test_vp_candle_split_present_and_matches_total():
     r = Segmented_TPO(df, "BTCUSDT", "30min", 1000, 70, 24)[0]
     bull, bear = sum(r["VPC_Bull"]), sum(r["VPC_Bear"])
     assert abs(bull - 300.0) < 1e-6 and abs(bear - 300.0) < 1e-6
+
+
+def test_dev_split_columns_and_profile_stats():
+    import pandas as pd
+    from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import Segmented_TPO
+    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import _profile_stats
+    assert _profile_stats([1, 2, 3], [1.0, 5.0, 2.0])[0] == 2
+    assert _profile_stats([1, 2], [0.0, 0.0])[0] is None
