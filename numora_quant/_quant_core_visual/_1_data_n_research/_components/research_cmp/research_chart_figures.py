@@ -351,10 +351,20 @@ def Deep_Chart(
             # footprint penuh per candle (chart per jam / per menit)
             fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
         if sub_fp:
-            if segment_minutes >= 1440:
-                fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
+            # Footprint subplot memakai tick subplot (Sub_Ticks), bukan tick TPO
+            if ticks_sub == ticks_tpo:
+                fp_src = tpo_results
+            elif ticks_sub == ticks_vp and vp_seg_results is not tpo_results:
+                fp_src = vp_seg_results
             else:
-                fig = Footprint_Figure(fig, merged, 24, 2)
+                fp_src = _segmented(ticks_sub, segment_minutes, False)
+            if segment_minutes >= 1440:
+                fig = Footprint_Figure(fig, fp_src, segment_hours, 2)
+            else:
+                fp_merged = Merge_Segments(fp_src, va_pct)
+                if fp_merged and len(df_1D) > 0:
+                    fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
+                fig = Footprint_Figure(fig, fp_merged, 24, 2)
 
     return fig
 
