@@ -181,28 +181,44 @@ def Deep_Chart(
             Footprint_Figure,
         )
         
-        tpo_results = []
-        
+        from numora_quant._quant_core_calculation._1_data_n_research.features.price_level import get_row_size
+
+        def _clamp_ticks(t) -> int:
+            """Row size harus >= 1 satuan harga (hasil dibulatkan ke int di engine)."""
+            try:
+                t = int(t)
+            except (TypeError, ValueError):
+                t = 1
+            base = get_row_size(TPO_Settings.get("Symbol") or "BTCUSDT", 1)
+            min_t = int(-(-1.0 // base)) if base > 0 else 1
+            return max(t, min_t, 1)
+
         # Drill-down: Segment_Minutes (mis. 1440 = harian, 60 = per jam, 1 = per menit).
         # Default tetap 24 jam supaya perilaku lama tidak berubah.
         segment_minutes = float(TPO_Settings.get("Segment_Minutes") or (TPO_Settings.get("Hours_Segment", 24) * 60))
         segment_hours   = segment_minutes / 60.0
         block_minutes   = segment_block_minutes(segment_minutes)
-        
-        tpo_results.extend(
-                Segmented_TPO(
-                        df_Session      = DataFrame_Ori, 
-                        symbol          = TPO_Settings.get("Symbol"), 
-                        block_size      = TPO_Settings.get("Block_Size"), 
-                        ticks_per_row   = TPO_Settings.get("Ticks_Per_Row"), 
-                        va_percent      = TPO_Settings.get("VA_Percentage"),
-                        hours           = TPO_Settings.get("Hours_Segment"),
-                        df_aggTrades    = DataFrame_AggTrades, # 💡 LEMPAR KE TPO GENERATOR
-                        minutes         = segment_minutes,
-                        dev_split       = bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split",
-                    )
-                )
-        
+
+        ticks_tpo = _clamp_ticks(TPO_Settings.get("Ticks_Per_Row"))
+        ticks_vp  = _clamp_ticks(TPO_Settings.get("VP_Ticks_Per_Row") or ticks_tpo)
+
+        segment_dev_split = bool(TPO_Settings.get("Dev_VP", False)) and TPO_Settings.get("VP_Mode", "total") == "split"
+
+        def _segmented(ticks: int, minutes: float, dev_split: bool) -> list:
+            return Segmented_TPO(
+                df_Session      = DataFrame_Ori,
+                symbol          = TPO_Settings.get("Symbol"),
+                block_size      = TPO_Settings.get("Block_Size"),
+                ticks_per_row   = ticks,
+                va_percent      = TPO_Settings.get("VA_Percentage"),
+                hours           = TPO_Settings.get("Hours_Segment"),
+                df_aggTrades    = DataFrame_AggTrades,
+                minutes         = minutes,
+                dev_split       = dev_split,
+            )
+
+        tpo_results = _segmented(ticks_tpo, segment_minutes, segment_dev_split and ticks_vp == ticks_tpo)
+
         # ------------------------------------------------------------------
         # Pengaturan Deep Chart (semua opsional; default = tampilan lama)
         #   Show_TPO        : huruf TPO (kolom utama)
@@ -245,20 +261,19 @@ def Deep_Chart(
         window_minutes = float(min(max(span_min, segment_minutes), 1440.0))
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")
-        if need_session and window_minutes > segment_minutes + 0.5:
-            session_results = Segmented_TPO(
-                df_Session      = DataFrame_Ori,
-                symbol          = TPO_Settings.get("Symbol"),
-                block_size      = TPO_Settings.get("Block_Size"),
-                ticks_per_row   = TPO_Settings.get("Ticks_Per_Row"),
-                va_percent      = TPO_Settings.get("VA_Percentage"),
-                hours           = 24,
-                df_aggTrades    = DataFrame_AggTrades,
-                minutes         = window_minutes,
-                dev_split       = dev_vp and vp_mode == "split",
-            )
+        use_window = need_session and window_minutes > segment_minutes + 0.5
+        dev_split_vp = dev_vp and vp_mode == "split"
+        if use_window:
+            session_results = _segmented(ticks_tpo, window_minutes, dev_split_vp and ticks_vp == ticks_tpo)
         else:
             session_results = tpo_results
+
+        # Tick VP berbeda dari tick TPO -> hitung ulang khusus VP / developing VP.
+        if (show_vp or dev_vp) and ticks_vp != ticks_tpo:
+            vp_seg_results = _segmented(ticks_vp, segment_minutes, dev_split_vp)
+            vp_session_results = _segmented(ticks_vp, window_minutes, dev_split_vp) if use_window else vp_seg_results
+        else:
+            vp_seg_results, vp_session_results = tpo_results, session_results
 
         # 1) TPO (per segmen atau 1 session)
         if show_tpo:
@@ -272,13 +287,13 @@ def Deep_Chart(
         # 2) Volume Profile (per segmen atau 1 session)
         if show_vp:
             if vp_scope == "session":
-                fig = VP_Segment_Figure(fig, session_results, window_minutes, 1,
+                fig = VP_Segment_Figure(fig, vp_session_results, window_minutes, 1,
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
                                         center_lines=False,
                                         mode=vp_mode, source=vp_source, va_percent=va_pct)
             else:
-                fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1,
+                fig = VP_Segment_Figure(fig, vp_seg_results, segment_minutes, 1,
                                         lines_only=(vp_style == "lines"),
                                         mode=vp_mode, source=vp_source, va_percent=va_pct)
 
@@ -286,7 +301,7 @@ def Deep_Chart(
         if dev_tpo:
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1)
         if dev_vp:
-            fig = Developing_Figure(fig, session_results if vp_scope == "session" else tpo_results,
+            fig = Developing_Figure(fig, vp_session_results if vp_scope == "session" else vp_seg_results,
                                     False, True, 1, vp_split=(vp_mode == "split"))
 
         # 4) Footprint

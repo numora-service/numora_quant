@@ -81,6 +81,8 @@ class Chart_State(rx.State):
     Day_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Day_Show_CVD       : bool = False
     Day_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
+    Day_TPO_Ticks      : int  = 1000        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
+    Day_VP_Ticks       : int  = 1000        # tick per baris Volume Profile
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -96,6 +98,8 @@ class Chart_State(rx.State):
     Hr_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Hr_Show_CVD       : bool = False
     Hr_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
+    Hr_TPO_Ticks      : int  = 100        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
+    Hr_VP_Ticks       : int  = 100        # tick per baris Volume Profile
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -111,6 +115,8 @@ class Chart_State(rx.State):
     Mn_VP_Source      : str  = "candle"     # "candle" (arah candle) | "aggressor" (aggTrades)
     Mn_Show_CVD       : bool = False
     Mn_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
+    Mn_TPO_Ticks      : int  = 100        # tick per baris TPO (row size = tick dasar simbol x nilai ini)
+    Mn_VP_Ticks       : int  = 100        # tick per baris Volume Profile
 
     
     
@@ -395,7 +401,8 @@ class Chart_State(rx.State):
                                             Show            =   True,
                                             Symbol          =   "BTCUSDT",
                                             Block_Size      =   TPO_BLOCK_SIZE,
-                                            Ticks_Per_Row   =   TPO_TICKS_PER_ROW,
+                                            Ticks_Per_Row   =   self.Day_TPO_Ticks,
+                                            VP_Ticks_Per_Row =  self.Day_VP_Ticks,
                                             VA_Percentage   =   TPO_VALUE_AREA_PERCENT,
                                             Hours_Segment   =   24,
                                             Show_TPO        =   self.Day_Show_TPO,
@@ -467,7 +474,8 @@ class Chart_State(rx.State):
                 Show            = True,
                 Symbol          = self.SYMBOL,
                 Block_Size      = f"{max(segment_minutes / 48, 1.0)}min",
-                Ticks_Per_Row   = ticks_per_row,
+                Ticks_Per_Row   = opts.get("TPO_Ticks", ticks_per_row),
+                VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
                 VA_Percentage   = TPO_VALUE_AREA_PERCENT,
                 Hours_Segment   = 24,
                 Segment_Minutes = segment_minutes,
@@ -493,23 +501,25 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP, VP_Mode=self.Hr_VP_Mode, VP_Source=self.Hr_VP_Source, Show_CVD=self.Hr_Show_CVD, CVD_Scope=self.Hr_CVD_Scope))
+        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP, VP_Mode=self.Hr_VP_Mode, VP_Source=self.Hr_VP_Source, Show_CVD=self.Hr_Show_CVD, CVD_Scope=self.Hr_CVD_Scope, TPO_Ticks=self.Hr_TPO_Ticks, VP_Ticks=self.Hr_VP_Ticks))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if self.Drill_Hour < 0:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP, VP_Mode=self.Mn_VP_Mode, VP_Source=self.Mn_VP_Source, Show_CVD=self.Mn_Show_CVD, CVD_Scope=self.Mn_CVD_Scope))
+        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP, VP_Mode=self.Mn_VP_Mode, VP_Source=self.Mn_VP_Source, Show_CVD=self.Mn_Show_CVD, CVD_Scope=self.Mn_CVD_Scope, TPO_Ticks=self.Mn_TPO_Ticks, VP_Ticks=self.Mn_VP_Ticks))
 
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
+    _INT_OPTS = ("TPO_Ticks", "VP_Ticks")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
 
     def _settings_dict(self) -> dict:
         out = {}
         for p in ("Day", "Hr", "Mn"):
-            for o in self._BOOL_OPTS + tuple(self._TEXT_OPTS):
+            for o in self._BOOL_OPTS + tuple(self._TEXT_OPTS) + self._INT_OPTS:
                 out[f"{p}_{o}"] = getattr(self, f"{p}_{o}")
         return out
 
@@ -539,6 +549,8 @@ class Chart_State(rx.State):
             if opt in self._BOOL_OPTS and isinstance(value, bool):
                 setattr(self, name, value)
             elif opt in self._TEXT_OPTS and value in self._TEXT_OPTS[opt]:
+                setattr(self, name, value)
+            elif opt in self._INT_OPTS and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100000:
                 setattr(self, name, value)
 
     @rx.event
@@ -584,6 +596,18 @@ class Chart_State(rx.State):
                    "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
         if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
             setattr(self, name, value)
+            self._autosave()
+
+    @rx.event
+    def set_Opt_Int(self, name: str, value: str):
+        """Atur tick per baris TPO / VP sebuah chart (1 - 100000)."""
+        prefix, _, opt = name.partition("_")
+        try:
+            v = int(float(value))
+        except (TypeError, ValueError):
+            return
+        if prefix in ("Day", "Hr", "Mn") and opt in self._INT_OPTS and 1 <= v <= 100000:
+            setattr(self, name, v)
             self._autosave()
 
     @rx.event
@@ -682,6 +706,22 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             gap="4",
         )
 
+    def _tick_select(text: str, opt: str, hint: str) -> rx.Component:
+        return rx.flex(
+            rx.vstack(
+                rx.text(text, size="2", weight="medium"),
+                rx.text(hint, size="1", color_scheme="gray"),
+                spacing="0",
+            ),
+            rx.select(
+                [str(v) for v in Chart_State._TICK_PRESETS],
+                value=_get(opt).to_string(),
+                on_change=lambda v: Chart_State.set_Opt_Int(f"{prefix}_{opt}", v),
+                size="1",
+            ),
+            justify="between", align="center", width="100%",
+        )
+
     def _group(title: str, icon: str, *children) -> rx.Component:
         return rx.card(
             rx.vstack(
@@ -712,6 +752,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             "TPO", "layers",
             _switch("Tampilkan TPO", "Show_TPO", "Huruf TPO per blok waktu"),
             _segmented("Cakupan", "TPO_Scope", [("Per segment", "segment"), ("1 session", "session")]),
+            _tick_select("Tick per baris TPO", "TPO_Ticks", "Row size = tick dasar x nilai (BTC 0.1)"),
             _switch("TPO + Volume", "Combine", "Angka Bear|Bull dan warna imbalance"),
             _switch("Developing TPO", "Dev_TPO", "POC, VAH, VAL yang berkembang"),
         ),
@@ -722,6 +763,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _segmented("Gaya", "VP_Style", [("Histogram", "bars"), ("Garis", "lines")]),
             _segmented("Versi", "VP_Mode", [("Biasa", "total"), ("Bull & Bear", "split"), ("Delta", "delta")]),
             _segmented("Sumber volume", "VP_Source", [("Candle", "candle"), ("Aggressor", "aggressor")]),
+            _tick_select("Tick per baris VP", "VP_Ticks", "Boleh beda dari tick TPO"),
             _switch("Developing VP", "Dev_VP", "POC, VAH, VAL yang berkembang"),
         ),
         _group(
