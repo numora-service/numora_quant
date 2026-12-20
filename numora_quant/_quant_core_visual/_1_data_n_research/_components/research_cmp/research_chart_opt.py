@@ -62,6 +62,7 @@ class Chart_State(rx.State):
     #   Day_ = chart hari, Hr_ = chart per jam, Mn_ = chart per menit
     Day_Show_TPO       : bool = True
     Day_Combine        : bool = True
+    Day_TPO_Scope      : str  = "segment"   # "segment" | "session"
     Day_Show_VP        : bool = False
     Day_VP_Scope       : str  = "segment"   # "segment" | "session"
     Day_VP_Style       : str  = "bars"     # "bars" | "lines"
@@ -72,6 +73,7 @@ class Chart_State(rx.State):
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
+    Hr_TPO_Scope      : str  = "segment"   # "segment" | "session"
     Hr_Show_VP        : bool = True
     Hr_VP_Scope       : str  = "segment"   # "segment" | "session"
     Hr_VP_Style       : str  = "lines"     # "bars" | "lines"
@@ -82,6 +84,7 @@ class Chart_State(rx.State):
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
+    Mn_TPO_Scope      : str  = "segment"   # "segment" | "session"
     Mn_Show_VP        : bool = True
     Mn_VP_Scope       : str  = "segment"   # "segment" | "session"
     Mn_VP_Style       : str  = "lines"     # "bars" | "lines"
@@ -378,6 +381,7 @@ class Chart_State(rx.State):
                                             Hours_Segment   =   24,
                                             Show_TPO        =   self.Day_Show_TPO,
                                             Combine_TPO_VP  =   self.Day_Combine,
+                                            TPO_Scope       =   self.Day_TPO_Scope,
                                             Show_VP         =   self.Day_Show_VP,
                                             VP_Scope        =   self.Day_VP_Scope,
                                             VP_Style        =   self.Day_VP_Style,
@@ -447,6 +451,7 @@ class Chart_State(rx.State):
                 # Setting per chart (Hr_ / Mn_) + footprint per candle
                 Show_TPO            = opts["Show_TPO"],
                 Combine_TPO_VP      = opts["Combine"],
+                TPO_Scope           = opts["TPO_Scope"],
                 Show_VP             = opts["Show_VP"],
                 VP_Scope            = opts["VP_Scope"],
                 VP_Style            = opts["VP_Style"],
@@ -461,14 +466,14 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP))
+        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if self.Drill_Hour < 0:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP))
+        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP))
 
     @rx.event
     def toggle_Opt(self, name: str):
@@ -490,7 +495,7 @@ class Chart_State(rx.State):
     def set_Opt(self, name: str, value: str):
         """Atur opsi teks sebuah chart (VP_Scope / VP_Style)."""
         prefix, _, opt = name.partition("_")
-        allowed = {"VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines")}
+        allowed = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines")}
         if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
             setattr(self, name, value)
 
@@ -619,6 +624,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _group(
             "TPO", "layers",
             _switch("Tampilkan TPO", "Show_TPO", "Huruf TPO per blok waktu"),
+            _segmented("Cakupan", "TPO_Scope", [("Per segment", "segment"), ("1 session", "session")]),
             _switch("TPO + Volume", "Combine", "Angka Bear|Bull dan warna imbalance"),
             _switch("Developing TPO", "Dev_TPO", "POC, VAH, VAL yang berkembang"),
         ),

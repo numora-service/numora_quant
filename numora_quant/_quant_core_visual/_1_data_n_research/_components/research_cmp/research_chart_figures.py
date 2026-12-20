@@ -169,34 +169,58 @@ def Deep_Chart(
         # ------------------------------------------------------------------
         show_tpo       = bool(TPO_Settings.get("Show_TPO", True))
         combine_vp     = bool(TPO_Settings.get("Combine_TPO_VP", True))
+        tpo_scope      = TPO_Settings.get("TPO_Scope", "segment")
         show_vp        = bool(TPO_Settings.get("Show_VP", False))
         vp_scope       = TPO_Settings.get("VP_Scope", "segment")
         vp_style       = TPO_Settings.get("VP_Style", "bars")
         show_footprint = bool(TPO_Settings.get("Show_Footprint", True))
         fp_on_candle   = bool(TPO_Settings.get("Footprint_On_Candle", False))
+        dev_tpo        = bool(TPO_Settings.get("Dev_TPO", False))
+        dev_vp         = bool(TPO_Settings.get("Dev_VP", False))
         va_pct         = TPO_Settings.get("VA_Percentage", 70)
 
         from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
-            VP_Segment_Figure, Merge_Segments,
+            VP_Segment_Figure, Merge_Segments, Developing_Figure,
         )
 
         merged = Merge_Segments(tpo_results, va_pct)
         if merged and len(df_1D) > 0:
             merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
 
-        # 1) TPO
-        if show_tpo:
-            fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
-                             Block_Minutes=block_minutes, Combine_VP=combine_vp)
+        # Hasil "1 session": 1 profil untuk seluruh jendela data (maks 24 jam,
+        # batas Segmented_TPO). Kalau segmen sudah = jendela, pakai hasil yang sama.
+        span_min       = (pd.to_datetime(DataFrame_Ori["datetime"].iloc[-1]) -
+                          pd.to_datetime(DataFrame_Ori["datetime"].iloc[0])).total_seconds() / 60.0 + 1.0
+        window_minutes = float(min(max(span_min, segment_minutes), 1440.0))
+        need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
+                         or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")
+        if need_session and window_minutes > segment_minutes + 0.5:
+            session_results = Segmented_TPO(
+                df_Session      = DataFrame_Ori,
+                symbol          = TPO_Settings.get("Symbol"),
+                block_size      = TPO_Settings.get("Block_Size"),
+                ticks_per_row   = TPO_Settings.get("Ticks_Per_Row"),
+                va_percent      = TPO_Settings.get("VA_Percentage"),
+                hours           = 24,
+                df_aggTrades    = DataFrame_AggTrades,
+                minutes         = window_minutes,
+            )
+        else:
+            session_results = tpo_results
 
-        # 2) Volume Profile
+        # 1) TPO (per segmen atau 1 session)
+        if show_tpo:
+            if tpo_scope == "session":
+                fig = TPO_Figure(fig, session_results, window_minutes / 60.0, 1,
+                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp)
+            else:
+                fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
+                                 Block_Minutes=block_minutes, Combine_VP=combine_vp)
+
+        # 2) Volume Profile (per segmen atau 1 session)
         if show_vp:
-            if vp_scope == "session" and tpo_results:
-                vp_item  = Merge_Segments(tpo_results, va_pct)
-                t0       = pd.to_datetime(tpo_results[0]["Anchor_Time"])
-                t1       = pd.to_datetime(tpo_results[-1]["Anchor_Time"]) + pd.Timedelta(minutes=segment_minutes)
-                win_min  = max((t1 - t0).total_seconds() / 60.0, segment_minutes)
-                fig = VP_Segment_Figure(fig, vp_item, win_min, 1,
+            if vp_scope == "session":
+                fig = VP_Segment_Figure(fig, session_results, window_minutes, 1,
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
                                         center_lines=False)
@@ -205,11 +229,10 @@ def Deep_Chart(
                                         lines_only=(vp_style == "lines"))
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
-        dev_tpo = bool(TPO_Settings.get("Dev_TPO", False))
-        dev_vp  = bool(TPO_Settings.get("Dev_VP", False))
-        if dev_tpo or dev_vp:
-            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import Developing_Figure
-            fig = Developing_Figure(fig, tpo_results, dev_tpo, dev_vp, 1)
+        if dev_tpo:
+            fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1)
+        if dev_vp:
+            fig = Developing_Figure(fig, session_results if vp_scope == "session" else tpo_results, False, True, 1)
 
         # 4) Footprint
         if show_footprint:
