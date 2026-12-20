@@ -20,3 +20,15 @@ def test_merge_segments_sums_volume():
     assert m["VP_Values_Bull"] == [1.0, 7.0, 6.0]
     assert m["VP_Values_Bear"] == [3.0, 11.0, 8.0]
     assert m["VP_Poc"] == 110.0
+
+
+def test_vp_candle_split_present_and_matches_total():
+    from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import Segmented_TPO
+    idx = pd.date_range("2026-04-01 08:00", periods=60, freq="1min", tz="Asia/Makassar")
+    df = pd.DataFrame({
+        "datetime": idx, "open": 100.0, "high": 105.0, "low": 95.0,
+        "close": [101.0, 99.0] * 30, "volume": 10.0,
+    })
+    r = Segmented_TPO(df, "BTCUSDT", "30min", 1000, 70, 24)[0]
+    bull, bear = sum(r["VPC_Bull"]), sum(r["VPC_Bear"])
+    assert abs(bull - 300.0) < 1e-6 and abs(bear - 300.0) < 1e-6

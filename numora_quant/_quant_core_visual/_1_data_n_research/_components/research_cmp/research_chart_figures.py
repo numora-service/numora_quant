@@ -48,9 +48,16 @@ def Deep_Chart(
     # Pengaturan tampilan (semua default = perilaku lama)
     show_subplot = bool(TPO_Settings.get("Show_Subplot", True))
 
+    show_cvd = bool(TPO_Settings.get("Show_CVD", False))
+    n_cols   = 2 if show_subplot else 1
+
     fig = make_subplots(
-        rows=1, cols=(2 if show_subplot else 1),
+        rows=(2 if show_cvd else 1), cols=n_cols,
         column_widths       =   ([0.8, 0.2] if show_subplot else [1.0]),
+        row_heights         =   ([0.74, 0.26] if show_cvd else None),
+        specs               =   ([[{}, {}], [{}, None]] if (show_cvd and show_subplot)
+                                 else ([[{}], [{}]] if show_cvd else None)),
+        vertical_spacing    =   0.04,
         
         horizontal_spacing  =   0.04, # Jarak antar chart diperlebar
         shared_yaxes        =   True,       # Sangat penting agar skala harga kiri-kanan independen
@@ -105,6 +112,31 @@ def Deep_Chart(
 
     
      
+    # CVD (subplot di bawah chart harga)
+    if show_cvd:
+        df_cvd = DataFrame_Ori.copy()
+        df_cvd["_delta"] = df_cvd["taker_buy_base_asset_volume"] * 2.0 - df_cvd["volume"]
+        cvd_scope = TPO_Settings.get("CVD_Scope", "session")
+        seg_min   = float(TPO_Settings.get("Segment_Minutes") or (TPO_Settings.get("Hours_Segment", 24) * 60))
+        if cvd_scope == "segment":
+            t0  = pd.to_datetime(df_cvd["datetime"].iloc[0])
+            grp = ((pd.to_datetime(df_cvd["datetime"]) - t0).dt.total_seconds() // (seg_min * 60)).astype(int)
+            df_cvd["_cvd"] = df_cvd.groupby(grp)["_delta"].cumsum()
+        else:
+            df_cvd["_cvd"] = df_cvd["_delta"].cumsum()
+        fig.add_trace(go.Scatter(
+            x=df_cvd["datetime"], y=df_cvd["_cvd"], mode="lines", name="CVD",
+            line=dict(color="rgba(66,165,245,0.95)", width=1.3),
+            fill="tozeroy", fillcolor="rgba(66,165,245,0.12)",
+            hovertemplate="CVD: %{y:,.1f}<extra></extra>", showlegend=False,
+        ), row=2, col=1)
+        fig.update_xaxes(matches="x", row=2, col=1)
+        fig.update_yaxes(tickformat=",.0f", row=2, col=1)
+        ax = "3" if show_subplot else "2"   # nomor sumbu baris ke-2
+        fig.add_annotation(text="CVD", xref=f"x{ax} domain", yref=f"y{ax} domain", x=0.005, y=0.95,
+                           showarrow=False, font=dict(size=11, color="rgba(66,165,245,0.9)"),
+                           xanchor="left", yanchor="top")
+
     # AGGRESSION
     if(Show_Aggression):
         # Tahap 5: import dari calculation layer (single source of truth).
@@ -173,6 +205,8 @@ def Deep_Chart(
         show_vp        = bool(TPO_Settings.get("Show_VP", False))
         vp_scope       = TPO_Settings.get("VP_Scope", "segment")
         vp_style       = TPO_Settings.get("VP_Style", "bars")
+        vp_mode        = TPO_Settings.get("VP_Mode", "split")        # split | delta
+        vp_source      = TPO_Settings.get("VP_Source", "aggressor")  # aggressor | candle
         show_footprint = bool(TPO_Settings.get("Show_Footprint", True))
         fp_on_candle   = bool(TPO_Settings.get("Footprint_On_Candle", False))
         dev_tpo        = bool(TPO_Settings.get("Dev_TPO", False))
@@ -223,10 +257,12 @@ def Deep_Chart(
                 fig = VP_Segment_Figure(fig, session_results, window_minutes, 1,
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
-                                        center_lines=False)
+                                        center_lines=False,
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct)
             else:
                 fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1,
-                                        lines_only=(vp_style == "lines"))
+                                        lines_only=(vp_style == "lines"),
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct)
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:
@@ -316,7 +352,8 @@ def numora_template_layout_figure(target_fig: go.Figure, clickmode:str="event+se
 def Show_Opening_Price(target_fig: go.Figure, open_price:float):
     fig = target_fig
     
-    fig.add_hline(y=open_price, line_dash="dot", line_width=1, line_color='rgba(255, 255, 255, 0.3)')
+    # row=1: garis hanya di baris chart harga (bukan di subplot CVD)
+    fig.add_hline(y=open_price, line_dash="dot", line_width=1, line_color='rgba(255, 255, 255, 0.3)', row=1, col="all")
     
     return fig
 

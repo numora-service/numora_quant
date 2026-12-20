@@ -70,6 +70,10 @@ class Chart_State(rx.State):
     Day_Show_Subplot   : bool = True
     Day_Dev_TPO        : bool = False
     Day_Dev_VP         : bool = False
+    Day_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
+    Day_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Day_Show_CVD       : bool = False
+    Day_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -81,6 +85,10 @@ class Chart_State(rx.State):
     Hr_Show_Subplot   : bool = True
     Hr_Dev_TPO        : bool = False
     Hr_Dev_VP         : bool = False
+    Hr_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
+    Hr_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Hr_Show_CVD       : bool = False
+    Hr_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -92,6 +100,10 @@ class Chart_State(rx.State):
     Mn_Show_Subplot   : bool = True
     Mn_Dev_TPO        : bool = False
     Mn_Dev_VP         : bool = False
+    Mn_VP_Mode        : str  = "split"      # "split" (Bear|Bull) | "delta"
+    Mn_VP_Source      : str  = "aggressor"  # "aggressor" (aggTrades) | "candle"
+    Mn_Show_CVD       : bool = False
+    Mn_CVD_Scope      : str  = "session"    # "session" | "segment" (reset per segmen)
 
     
     
@@ -389,6 +401,10 @@ class Chart_State(rx.State):
                                             Show_Footprint  =   self.Day_Show_Footprint,
                                             Dev_TPO         =   self.Day_Dev_TPO,
                                             Dev_VP          =   self.Day_Dev_VP,
+                                            VP_Mode         =   self.Day_VP_Mode,
+                                            VP_Source       =   self.Day_VP_Source,
+                                            Show_CVD        =   self.Day_Show_CVD,
+                                            CVD_Scope       =   self.Day_CVD_Scope,
                                         )
             )
         
@@ -460,26 +476,30 @@ class Chart_State(rx.State):
                 Show_Subplot        = opts["Show_Subplot"],
                 Dev_TPO             = opts["Dev_TPO"],
                 Dev_VP              = opts["Dev_VP"],
+                VP_Mode             = opts["VP_Mode"],
+                VP_Source           = opts["VP_Source"],
+                Show_CVD            = opts["Show_CVD"],
+                CVD_Scope           = opts["CVD_Scope"],
             ),
         )
 
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP))
+        return self._drill_figure(None, "60min", 60.0, 100, dict(Show_TPO=self.Hr_Show_TPO, Combine=self.Hr_Combine, TPO_Scope=self.Hr_TPO_Scope, Show_VP=self.Hr_Show_VP, VP_Scope=self.Hr_VP_Scope, VP_Style=self.Hr_VP_Style, Show_Footprint=self.Hr_Show_Footprint, Show_Subplot=self.Hr_Show_Subplot, Dev_TPO=self.Hr_Dev_TPO, Dev_VP=self.Hr_Dev_VP, VP_Mode=self.Hr_VP_Mode, VP_Source=self.Hr_VP_Source, Show_CVD=self.Hr_Show_CVD, CVD_Scope=self.Hr_CVD_Scope))
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if self.Drill_Hour < 0:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP))
+        return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP, VP_Mode=self.Mn_VP_Mode, VP_Source=self.Mn_VP_Source, Show_CVD=self.Mn_Show_CVD, CVD_Scope=self.Mn_CVD_Scope))
 
     @rx.event
     def toggle_Opt(self, name: str):
         """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
 
@@ -487,7 +507,7 @@ class Chart_State(rx.State):
     def set_Opt_Bool(self, name: str, value: bool):
         """Set eksplisit opsi boolean (dipakai switch). name = '<Day|Hr|Mn>_<Opsi>'."""
         prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP",
+        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, bool(value))
 
@@ -495,7 +515,8 @@ class Chart_State(rx.State):
     def set_Opt(self, name: str, value: str):
         """Atur opsi teks sebuah chart (VP_Scope / VP_Style)."""
         prefix, _, opt = name.partition("_")
-        allowed = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines")}
+        allowed = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
+                   "VP_Mode": ("split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
         if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
             setattr(self, name, value)
 
@@ -633,12 +654,16 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("Tampilkan Volume Profile", "Show_VP", "Sayap Bear (merah) dan Bull (hijau)"),
             _segmented("Cakupan", "VP_Scope", [("Per segment", "segment"), ("1 session", "session")]),
             _segmented("Gaya", "VP_Style", [("Histogram", "bars"), ("Garis", "lines")]),
+            _segmented("Versi", "VP_Mode", [("Pecahan Bear|Bull", "split"), ("Delta", "delta")]),
+            _segmented("Sumber volume", "VP_Source", [("Aggressor", "aggressor"), ("Candle", "candle")]),
             _switch("Developing VP", "Dev_VP", "POC, VAH, VAL yang berkembang"),
         ),
         _group(
             "Panel", "panel-right",
             _switch("Footprint", "Show_Footprint", "Angka Bear dan Bull per level harga"),
             _switch("Subplot kanan", "Show_Subplot", "Candle 1D dan footprint gabungan"),
+            _switch("CVD (subplot bawah)", "Show_CVD", "Cumulative Volume Delta dari taker buy/sell"),
+            _segmented("Reset CVD", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
         ),
         spacing="3",
         width="320px",
@@ -662,6 +687,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _badge("Dev TPO",    "Dev_TPO"),
         _badge("Dev VP",     "Dev_VP"),
         _badge("Footprint",  "Show_Footprint"),
+        _badge("CVD",        "Show_CVD"),
         _badge("Subplot",    "Show_Subplot"),
         spacing="2",
         padding="10px",

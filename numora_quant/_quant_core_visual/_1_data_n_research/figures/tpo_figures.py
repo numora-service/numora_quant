@@ -490,7 +490,7 @@ def Merge_Segments(tpo_results: list, va_percent: float = 70.0) -> list:
     }]
 
 
-def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None) -> go.Figure:
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None, mode: str = "split", source: str = "aggressor", va_percent: float = 70.0) -> go.Figure:
     """Volume Profile per segmen (per jam / per menit) di atas chart candle.
 
     Tiap segmen digambar mulai dari Anchor_Time ke kanan: sayap merah = volume
@@ -508,23 +508,51 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
             continue
         Anchor_Time = pd.to_datetime(item["Anchor_Time"])
         tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
-        bull = list(item.get("VP_Values_Bull", [])) or [0.0] * len(prices)
-        bear = list(item.get("VP_Values_Bear", [])) or [0.0] * len(prices)
+        if source == "candle" and item.get("VPC_Bull") is not None:
+            bull = list(item.get("VPC_Bull")) or [0.0] * len(prices)
+            bear = list(item.get("VPC_Bear")) or [0.0] * len(prices)
+        else:
+            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * len(prices)
+            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * len(prices)
         total = [b + s_ for b, s_ in zip(bull, bear)]
         peak = max(total) if total else 0
         if peak <= 0:
             continue
-        k = max_w / peak
-        bear_w = [s_ * k for s_ in bear]
-        bull_w = [b * k for b in bull]
         y = [p - tick / 2 for p in prices]
-        vp_poc = item.get("VP_Poc", 0.0)
+
+        if source == "candle":
+            totals_map = {p_: t for p_, t in zip(prices, total)}
+            vp_poc = max(totals_map, key=totals_map.get)
+            vp_vah, vp_val = _value_area(list(prices), totals_map, vp_poc, va_percent)
+        else:
+            vp_poc = item.get("VP_Poc", 0.0)
+            vp_vah, vp_val = item.get("VP_Vah"), item.get("VP_Val")
+        src_label = "Candle" if source == "candle" else "Aggressor"
         hover = [
-            f"{Anchor_Time:%H:%M} | Harga {p:,.0f}<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Delta {b - s_:,.2f}"
+            f"{Anchor_Time:%H:%M} | Harga {p:,.0f} ({src_label})<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Delta {b - s_:,.2f}"
             for p, b, s_ in zip(prices, bull, bear)
         ]
         poc_flags = [p == vp_poc for p in prices]
-        if not lines_only:
+        if not lines_only and mode == "delta":
+            deltas  = [b - s_ for b, s_ in zip(bull, bear)]
+            dmax    = max(abs(d) for d in deltas) or 1.0
+            half_w  = max_w / 2.0
+            center  = Anchor_Time + pd.Timedelta(milliseconds=half_w)
+            fig.add_trace(go.Bar(
+                name="VP Delta", orientation="h", y=y,
+                x=[d / dmax * half_w for d in deltas], base=[center] * len(prices),
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=[
+                    'rgba(242,255,56,0.6)' if f else ('rgba(38,166,154,0.6)' if d >= 0 else 'rgba(229,57,53,0.6)')
+                    for f, d in zip(poc_flags, deltas)]),
+            ), row=1, col=col_index)
+            fig.add_shape(type="line", xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}",
+                          x0=center, x1=center, y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
+                          line=dict(color="rgba(255,255,255,0.35)", width=1))
+        elif not lines_only:
+            k = max_w / peak
+            bear_w = [s_ * k for s_ in bear]
+            bull_w = [b * k for b in bull]
             fig.add_trace(go.Bar(
                 name="VP Bear", orientation="h", y=y, x=bear_w, base=[Anchor_Time] * len(prices),
                 width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
@@ -547,8 +575,8 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
             line_start = Anchor_Time
             end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
         for lvl, color, dash in (
-            (item.get("VP_Vah"), "rgba(224,137,237,0.7)", "dot"),
-            (item.get("VP_Val"), "rgba(150,237,137,0.7)", "dot"),
+            (vp_vah, "rgba(224,137,237,0.7)", "dot"),
+            (vp_val, "rgba(150,237,137,0.7)", "dot"),
             (vp_poc,             "rgba(242,255,56,0.9)",  "solid"),
         ):
             if lvl:

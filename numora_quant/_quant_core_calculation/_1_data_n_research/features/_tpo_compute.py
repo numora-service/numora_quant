@@ -95,6 +95,10 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                 chunk_agg_copy = chunk_agg1.copy()
             
             tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent, chunk_agg_copy)
+            # Simpan VP versi CANDLE (bullish -> sisi Bull, bearish -> sisi Bear)
+            # sebelum nilai aggTrades menimpa VP_Values_Bull/Bear di bawah.
+            candle_bull = dict(tpo.get('VP_Values_Bull', {}))
+            candle_bear = dict(tpo.get('VP_Values_Bear', {}))
             
             # ====================================================================
             # 💡 INJEKSI AGGTRADES (MENGIKUTI CETAKAN KEYS DARI ULTRA_TPO!)
@@ -187,6 +191,10 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                 "VP_Values"         : vp_values,
                 "VP_Values_Bull"    : vp_bull,
                 "VP_Values_Bear"    : vp_bear,
+                
+                # VP versi candle (bullish ke Bull, bearish ke Bear)
+                "VPC_Bull"          : [candle_bull.get(p, 0.0) for p in price_index],
+                "VPC_Bear"          : [candle_bear.get(p, 0.0) for p in price_index],
                 
                 "VP_Poc"            : float(tpo['vp_poc']),
                 "VP_Vah"            : float(tpo['vp_vah']),
