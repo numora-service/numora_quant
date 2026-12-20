@@ -44,31 +44,32 @@ def Deep_Chart(
     
     
     
+    # Pengaturan tampilan (semua default = perilaku lama)
+    show_subplot = bool(TPO_Settings.get("Show_Subplot", True))
+
     fig = make_subplots(
-        # rows=1, cols=1, 
-        # column_widths=[1],
-        
-        rows=1, cols=2, 
-        column_widths       =   [0.8, 0.2],
+        rows=1, cols=(2 if show_subplot else 1),
+        column_widths       =   ([0.8, 0.2] if show_subplot else [1.0]),
         
         horizontal_spacing  =   0.04, # Jarak antar chart diperlebar
         shared_yaxes        =   True,       # Sangat penting agar skala harga kiri-kanan independen
         shared_xaxes        =   True,
     )
     
-    fig.add_trace(go.Candlestick(
-            x       = df_1D['datetime'], 
-            name    = "1D",
-            open    = df_1D['open'],   high    = df_1D['high'],   
-            low     = df_1D['low'],    close   = df_1D['close'],
-            text    = custom_hover_1D ,
-            hoverinfo = "x+y+text",
-            # xperiod = 86400000
-        ), 
-                  
-        row=1, 
-        col=2
-    )
+    if show_subplot:
+        fig.add_trace(go.Candlestick(
+                x       = df_1D['datetime'], 
+                name    = "1D",
+                open    = df_1D['open'],   high    = df_1D['high'],   
+                low     = df_1D['low'],    close   = df_1D['close'],
+                text    = custom_hover_1D ,
+                hoverinfo = "x+y+text",
+                # xperiod = 86400000
+            ), 
+                      
+            row=1, 
+            col=2
+        )
     
     fig.add_trace(go.Candlestick(
         x       = DataFrame_Resample['datetime'], 
@@ -152,34 +153,67 @@ def Deep_Chart(
                     )
                 )
         
-        if segment_minutes >= 1440:
-            # Mode harian (perilaku lama): TPO + Footprint penuh.
-            fig = TPO_Figure(fig, tpo_results, segment_hours, 1, Block_Minutes=block_minutes)
-            fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
-        elif TPO_Settings.get("Mode") == "footprint_segments":
-            # Chart per jam / per menit: footprint penuh per candle (dipusatkan
-            # di candle) + garis POC/VAH/VAL; panel kanan = footprint gabungan.
-            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
-                VP_Segment_Figure, Merge_Segments,
-            )
-            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
-            fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1, lines_only=True)
-            merged = Merge_Segments(tpo_results)
-            if merged and len(df_1D) > 0:
-                merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-            fig = Footprint_Figure(fig, merged, 24, 2)
-        else:
-            # Mode drill-down (per jam / per menit): Volume Profile per segmen
-            # di chart utama; panel kanan = footprint gabungan seluruh jendela.
-            from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
-                VP_Segment_Figure, Merge_Segments,
-            )
-            fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1)
-            merged = Merge_Segments(tpo_results)
-            if merged and len(df_1D) > 0:
-                merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-            fig = Footprint_Figure(fig, merged, 24, 2)
-    
+        # ------------------------------------------------------------------
+        # Pengaturan Deep Chart (semua opsional; default = tampilan lama)
+        #   Show_TPO        : huruf TPO (kolom utama)
+        #   Combine_TPO_VP  : TPO digabung volume Bear|Bull + warna imbalance
+        #                     (seperti chart harian). Mati = TPO polos.
+        #   Show_VP         : Volume Profile (sayap merah Bear / hijau Bull)
+        #   VP_Scope        : "segment" = 1 profil per segmen, "session" = 1 profil
+        #                     gabungan seluruh jendela
+        #   VP_Style        : "bars" (histogram) atau "lines" (hanya POC/VAH/VAL)
+        #   Show_Footprint  : footprint (panel kanan, dan per candle bila
+        #                     Footprint_On_Candle)
+        #   Show_Subplot    : panel kanan (candle 1D + footprint) - ditangani di atas
+        # ------------------------------------------------------------------
+        show_tpo       = bool(TPO_Settings.get("Show_TPO", True))
+        combine_vp     = bool(TPO_Settings.get("Combine_TPO_VP", True))
+        show_vp        = bool(TPO_Settings.get("Show_VP", False))
+        vp_scope       = TPO_Settings.get("VP_Scope", "segment")
+        vp_style       = TPO_Settings.get("VP_Style", "bars")
+        show_footprint = bool(TPO_Settings.get("Show_Footprint", True))
+        fp_on_candle   = bool(TPO_Settings.get("Footprint_On_Candle", False))
+        va_pct         = TPO_Settings.get("VA_Percentage", 70)
+
+        from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import (
+            VP_Segment_Figure, Merge_Segments,
+        )
+
+        merged = Merge_Segments(tpo_results, va_pct)
+        if merged and len(df_1D) > 0:
+            merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
+
+        # 1) TPO
+        if show_tpo:
+            fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
+                             Block_Minutes=block_minutes, Combine_VP=combine_vp)
+
+        # 2) Volume Profile
+        if show_vp:
+            if vp_scope == "session" and tpo_results:
+                vp_item  = Merge_Segments(tpo_results, va_pct)
+                t0       = pd.to_datetime(tpo_results[0]["Anchor_Time"])
+                t1       = pd.to_datetime(tpo_results[-1]["Anchor_Time"]) + pd.Timedelta(minutes=segment_minutes)
+                win_min  = max((t1 - t0).total_seconds() / 60.0, segment_minutes)
+                fig = VP_Segment_Figure(fig, vp_item, win_min, 1,
+                                        lines_only=(vp_style == "lines"),
+                                        width_frac=(0.25 if vp_style != "lines" else 0.92),
+                                        center_lines=False)
+            else:
+                fig = VP_Segment_Figure(fig, tpo_results, segment_minutes, 1,
+                                        lines_only=(vp_style == "lines"))
+
+        # 3) Footprint
+        if show_footprint:
+            if fp_on_candle and len(tpo_results) > 1:
+                # footprint penuh per candle (chart per jam / per menit)
+                fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
+            if show_subplot:
+                if segment_minutes >= 1440:
+                    fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
+                else:
+                    fig = Footprint_Figure(fig, merged, 24, 2)
+
     return fig
 
 

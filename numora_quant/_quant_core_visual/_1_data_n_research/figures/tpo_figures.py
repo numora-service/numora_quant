@@ -32,7 +32,7 @@ def format_vol(v):
     return str(int(v))
 
 
-def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None)->go.Figure:
+def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
@@ -132,6 +132,10 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
                                 is_bear_imb = True
                     # ====================================================================
 
+                    if not Combine_VP:
+                        # TPO polos: tanpa pewarnaan imbalance & tanpa teks volume
+                        is_bull_imb = is_bear_imb = False
+
                     if is_bull_imb and not is_bear_imb:
                         final_color = 'rgba(38, 166, 154, 0.85)' # Hijau Solid
                     elif is_bear_imb and not is_bull_imb:
@@ -144,7 +148,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
                     c_colors.append(final_color)
                     x_widths.append(MAX_TPO_WIDTH_MS)
                     
-                    if (cum_bear + cum_bull) >= MIN_VOL_THRESHOLD:
+                    if Combine_VP and (cum_bear + cum_bull) >= MIN_VOL_THRESHOLD:
                         text_arrays.append(f"{format_vol(cum_bear)} | {format_vol(cum_bull)}")
                     else:
                         text_arrays.append("") 
@@ -388,7 +392,33 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 
-def Merge_Segments(tpo_results: list) -> list:
+def _value_area(prices: list, totals: dict, poc: float, pct: float = 70.0):
+    """Value Area sederhana: melebar dari POC (pasangan 2 level) sampai pct% volume."""
+    grand = sum(totals.values())
+    if grand <= 0 or poc not in totals:
+        return poc, poc
+    i = prices.index(poc)
+    lo = hi = i
+    acc = totals[poc]
+    while acc < grand * pct / 100.0 and (lo > 0 or hi < len(prices) - 1):
+        up = sum(totals[prices[j]] for j in (hi + 1, hi + 2) if j < len(prices))
+        dn = sum(totals[prices[j]] for j in (lo - 1, lo - 2) if j >= 0)
+        if up >= dn and hi < len(prices) - 1:
+            step = [j for j in (hi + 1, hi + 2) if j < len(prices)]
+            hi = step[-1]
+            acc += up
+        elif lo > 0:
+            step = [j for j in (lo - 1, lo - 2) if j >= 0]
+            lo = step[-1]
+            acc += dn
+        else:
+            step = [j for j in (hi + 1, hi + 2) if j < len(prices)]
+            hi = step[-1]
+            acc += up
+    return prices[hi], prices[lo]
+
+
+def Merge_Segments(tpo_results: list, va_percent: float = 70.0) -> list:
     """Gabungkan banyak segmen (per jam / per menit) menjadi 1 profil.
 
     Dipakai panel Footprint kanan pada mode drill-down: volume Bear/Bull
@@ -413,6 +443,7 @@ def Merge_Segments(tpo_results: list) -> list:
             bear[int(p)] = bear.get(int(p), 0.0) + float(s_)
     total = {p: bull[p] + bear[p] for p in prices}
     poc = max(total, key=total.get) if total else 0
+    vah, val = _value_area(prices, total, poc, va_percent)
     return [{
         "Anchor_Time"   : tpo_results[0]["Anchor_Time"],
         "Price_Index"   : prices,
@@ -420,10 +451,12 @@ def Merge_Segments(tpo_results: list) -> list:
         "VP_Values_Bear": [bear[p] for p in prices],
         "VP_Values"     : [total[p] for p in prices],
         "VP_Poc"        : float(poc),
+        "VP_Vah"        : float(vah),
+        "VP_Val"        : float(val),
     }]
 
 
-def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False) -> go.Figure:
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1, lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None) -> go.Figure:
     """Volume Profile per segmen (per jam / per menit) di atas chart candle.
 
     Tiap segmen digambar mulai dari Anchor_Time ke kanan: sayap merah = volume
@@ -433,7 +466,7 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
     """
     fig = target_fig
     seg_ms = float(Segment_Minutes) * 60000.0
-    max_w  = seg_ms * 0.92
+    max_w  = seg_ms * float(width_frac)
 
     for item in tpo_results:
         prices = item.get("Price_Index", [])
@@ -470,7 +503,9 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
                 marker=dict(color=['rgba(242,255,56,0.55)' if f else 'rgba(38,166,154,0.45)' for f in poc_flags]),
             ), row=1, col=col_index)
 
-        if lines_only:
+        if center_lines is None:
+            center_lines = lines_only
+        if center_lines:
             # Garis dipusatkan di candle (footprint juga dipusatkan di Anchor_Time).
             line_start = Anchor_Time - pd.Timedelta(milliseconds=seg_ms * 0.4)
             end        = Anchor_Time + pd.Timedelta(milliseconds=seg_ms * 0.4)
