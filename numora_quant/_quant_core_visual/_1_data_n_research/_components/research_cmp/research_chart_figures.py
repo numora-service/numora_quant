@@ -54,7 +54,7 @@ def Deep_Chart(
     sub_tpo   = show_subplot and bool(TPO_Settings.get("Sub_TPO", False))
     sub_vp    = show_subplot and bool(TPO_Settings.get("Sub_VP", False))
     sub_delta = show_subplot and bool(TPO_Settings.get("Sub_Delta", False))
-    sub_fp    = show_subplot and bool(TPO_Settings.get("Show_Footprint", True))
+    sub_fp    = show_subplot and bool(TPO_Settings.get("Sub_Footprint", True))
     n_slots   = max(1, int(sub_tpo) + int(sub_vp) + int(sub_delta) + int(sub_fp))
     right_w   = min(0.2 + 0.07 * (n_slots - 1), 0.45)
 
@@ -346,16 +346,15 @@ def Deep_Chart(
                                              show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
                                              source=vp_source, va_percent=va_pct)
 
-        # 4) Footprint
-        if show_footprint:
-            if fp_on_candle and len(tpo_results) > 1:
-                # footprint penuh per candle (chart per jam / per menit)
-                fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
-            if show_subplot:
-                if segment_minutes >= 1440:
-                    fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
-                else:
-                    fig = Footprint_Figure(fig, merged, 24, 2)
+        # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
+        if show_footprint and fp_on_candle and len(tpo_results) > 1:
+            # footprint penuh per candle (chart per jam / per menit)
+            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
+        if sub_fp:
+            if segment_minutes >= 1440:
+                fig = Footprint_Figure(fig, tpo_results, segment_hours, 2)
+            else:
+                fig = Footprint_Figure(fig, merged, 24, 2)
 
     return fig
 
