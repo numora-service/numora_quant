@@ -1,3 +1,4 @@
+import json
 import reflex as rx
 import pandas as pd
 import plotly.graph_objects as go
@@ -60,6 +61,12 @@ class Chart_State(rx.State):
 
     # Pengaturan Deep Chart - SETIAP chart punya setting sendiri:
     #   Day_ = chart hari, Hr_ = chart per jam, Mn_ = chart per menit
+    # Simpan setting ke cookie browser. Saved_Settings = JSON semua opsi Day/Hr/Mn,
+    # Auto_Save = "True"/"False" (bila aktif, setiap perubahan langsung disimpan).
+    Saved_Settings     : str = rx.Cookie("", name="numora_chart_settings", max_age=31536000, same_site="lax", path="/")
+    Auto_Save          : str = rx.Cookie("False", name="numora_chart_autosave", max_age=31536000, same_site="lax", path="/")
+    Settings_Notice    : str = ""
+
     Day_Show_TPO       : bool = True
     Day_Combine        : bool = True
     Day_TPO_Scope      : str  = "segment"   # "segment" | "session"
@@ -495,6 +502,62 @@ class Chart_State(rx.State):
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
         return self._drill_figure(self.Drill_Hour, "1min", 1.0, 100, dict(Show_TPO=self.Mn_Show_TPO, Combine=self.Mn_Combine, TPO_Scope=self.Mn_TPO_Scope, Show_VP=self.Mn_Show_VP, VP_Scope=self.Mn_VP_Scope, VP_Style=self.Mn_VP_Style, Show_Footprint=self.Mn_Show_Footprint, Show_Subplot=self.Mn_Show_Subplot, Dev_TPO=self.Mn_Dev_TPO, Dev_VP=self.Mn_Dev_VP, VP_Mode=self.Mn_VP_Mode, VP_Source=self.Mn_VP_Source, Show_CVD=self.Mn_Show_CVD, CVD_Scope=self.Mn_CVD_Scope))
 
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
+                  "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
+
+    def _settings_dict(self) -> dict:
+        out = {}
+        for p in ("Day", "Hr", "Mn"):
+            for o in self._BOOL_OPTS + tuple(self._TEXT_OPTS):
+                out[f"{p}_{o}"] = getattr(self, f"{p}_{o}")
+        return out
+
+    def _autosave(self):
+        if self.Auto_Save == "True":
+            self.Saved_Settings = json.dumps(self._settings_dict())
+
+    @rx.event
+    def save_Settings(self):
+        """Simpan semua setting chart (hari, jam, menit) ke cookie."""
+        self.Saved_Settings  = json.dumps(self._settings_dict())
+        self.Settings_Notice = "Setting tersimpan di browser"
+
+    @rx.event
+    def load_Settings(self):
+        """Muat setting dari cookie (dipanggil saat chart dimuat). Nilai tidak valid diabaikan."""
+        if not self.Saved_Settings:
+            return
+        try:
+            data = json.loads(self.Saved_Settings)
+        except Exception:
+            return
+        for name, value in data.items():
+            prefix, _, opt = str(name).partition("_")
+            if prefix not in ("Day", "Hr", "Mn"):
+                continue
+            if opt in self._BOOL_OPTS and isinstance(value, bool):
+                setattr(self, name, value)
+            elif opt in self._TEXT_OPTS and value in self._TEXT_OPTS[opt]:
+                setattr(self, name, value)
+
+    @rx.event
+    def reset_Settings(self):
+        """Hapus cookie dan kembalikan semua setting ke bawaan."""
+        d = Chart_State.get_fields()
+        for name in self._settings_dict():
+            fld = d.get(name)
+            if fld is not None:
+                setattr(self, name, fld.default)
+        self.Saved_Settings  = ""
+        self.Settings_Notice = "Setting dikembalikan ke bawaan"
+
+    @rx.event
+    def set_Auto_Save(self, value: bool):
+        self.Auto_Save = "True" if value else "False"
+        if value:
+            self.Saved_Settings = json.dumps(self._settings_dict())
+
     @rx.event
     def toggle_Opt(self, name: str):
         """Hidup/matikan opsi boolean sebuah chart. name = '<Day|Hr|Mn>_<Opsi>'."""
@@ -502,6 +565,7 @@ class Chart_State(rx.State):
         if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, not getattr(self, name))
+            self._autosave()
 
     @rx.event
     def set_Opt_Bool(self, name: str, value: bool):
@@ -510,6 +574,7 @@ class Chart_State(rx.State):
         if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Show_CVD",
                                                       "Show_Footprint", "Show_Subplot"):
             setattr(self, name, bool(value))
+            self._autosave()
 
     @rx.event
     def set_Opt(self, name: str, value: str):
@@ -519,6 +584,7 @@ class Chart_State(rx.State):
                    "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
         if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
             setattr(self, name, value)
+            self._autosave()
 
     @rx.event
     def set_Drill_Hour(self, hour: int = 0):
@@ -665,6 +731,24 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("CVD (subplot bawah)", "Show_CVD", "Candle CVD dari delta volume 1 menit"),
             _segmented("Reset CVD", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
         ),
+        _group(
+            "Simpan Setting", "save",
+            rx.flex(
+                rx.vstack(
+                    rx.text("Simpan otomatis", size="2", weight="medium"),
+                    rx.text("Setiap perubahan langsung disimpan ke cookie", size="1", color_scheme="gray"),
+                    spacing="0",
+                ),
+                rx.switch(checked=Chart_State.Auto_Save == "True", on_change=Chart_State.set_Auto_Save, size="1"),
+                justify="between", align="center", width="100%",
+            ),
+            rx.hstack(
+                rx.button(rx.icon("save", size=14), "Simpan sekarang", size="1", variant="soft", on_click=Chart_State.save_Settings),
+                rx.button(rx.icon("rotate-ccw", size=14), "Reset", size="1", variant="outline", color_scheme="gray", on_click=Chart_State.reset_Settings),
+                spacing="2",
+            ),
+            rx.cond(Chart_State.Settings_Notice != "", rx.text(Chart_State.Settings_Notice, size="1", color_scheme="green"), rx.fragment()),
+        ),
         spacing="3",
         width="320px",
     )
@@ -761,6 +845,7 @@ def Session_Chart() ->rx.Component:
                     height="600px", # Dipertinggi sedikit karena banyak data
                     width="100%",
                 ),
+                on_mount=Chart_State.load_Settings,
                 border="1px solid #2b2b43",
                 padding="0",
                 border_radius="8px",
