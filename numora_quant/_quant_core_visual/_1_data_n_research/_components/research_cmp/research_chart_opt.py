@@ -1,4 +1,5 @@
 import json
+import re
 import reflex as rx
 import pandas as pd
 import plotly.graph_objects as go
@@ -34,6 +35,20 @@ TPO_TICKS_PER_ROW       = 1000
 TPO_VALUE_AREA_PERCENT  = 70
 TPO_BLOCK_SIZE          = "30min"
 
+
+
+_DASH_CHOICES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+
+
+def build_line_style(opts: dict):
+    """Ubah opsi gaya garis (Line_Custom, POC_Color, ...) menjadi dict untuk figure. None = bawaan."""
+    if not opts.get("Line_Custom"):
+        return None
+    return {
+        k: dict(color=opts[f"{k}_Color"], opacity=opts[f"{k}_Opacity"],
+                width=opts[f"{k}_Width"], dash=opts[f"{k}_Dash"])
+        for k in ("POC", "VAH", "VAL")
+    }
 
 
 class Chart_State(rx.State):
@@ -93,6 +108,20 @@ class Chart_State(rx.State):
     Day_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
     Day_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Day_Sub_Ticks      : int  = 1000        # tick per baris khusus subplot
+    Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Day_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
+    Day_POC_Color     : str   = "#FFFF38"
+    Day_POC_Opacity   : float = 0.8
+    Day_POC_Width     : float = 1.5
+    Day_POC_Dash      : str   = "solid"
+    Day_VAH_Color     : str   = "#E089ED"
+    Day_VAH_Opacity   : float = 0.8
+    Day_VAH_Width     : float = 1.5
+    Day_VAH_Dash      : str   = "dot"
+    Day_VAL_Color     : str   = "#96ED89"
+    Day_VAL_Opacity   : float = 0.8
+    Day_VAL_Width     : float = 1.5
+    Day_VAL_Dash      : str   = "dot"
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -119,6 +148,20 @@ class Chart_State(rx.State):
     Hr_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
     Hr_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Hr_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
+    Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Hr_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
+    Hr_POC_Color     : str   = "#FFFF38"
+    Hr_POC_Opacity   : float = 0.8
+    Hr_POC_Width     : float = 1.5
+    Hr_POC_Dash      : str   = "solid"
+    Hr_VAH_Color     : str   = "#E089ED"
+    Hr_VAH_Opacity   : float = 0.8
+    Hr_VAH_Width     : float = 1.5
+    Hr_VAH_Dash      : str   = "dot"
+    Hr_VAL_Color     : str   = "#96ED89"
+    Hr_VAL_Opacity   : float = 0.8
+    Hr_VAL_Width     : float = 1.5
+    Hr_VAL_Dash      : str   = "dot"
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -145,6 +188,20 @@ class Chart_State(rx.State):
     Mn_Sub_VP         : bool = False   # subplot: Session Volume Profile + POC/VAH/VAL
     Mn_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Mn_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
+    Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Mn_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
+    Mn_POC_Color     : str   = "#FFFF38"
+    Mn_POC_Opacity   : float = 0.8
+    Mn_POC_Width     : float = 1.5
+    Mn_POC_Dash      : str   = "solid"
+    Mn_VAH_Color     : str   = "#E089ED"
+    Mn_VAH_Opacity   : float = 0.8
+    Mn_VAH_Width     : float = 1.5
+    Mn_VAH_Dash      : str   = "dot"
+    Mn_VAL_Color     : str   = "#96ED89"
+    Mn_VAL_Opacity   : float = 0.8
+    Mn_VAL_Width     : float = 1.5
+    Mn_VAL_Dash      : str   = "dot"
 
     
     
@@ -432,6 +489,21 @@ class Chart_State(rx.State):
                                             Ticks_Per_Row   =   self.Day_TPO_Ticks,
                                             VP_Ticks_Per_Row =  self.Day_VP_Ticks,
                                             Sub_Ticks       =   self.Day_Sub_Ticks,
+                                            Line_Style      =   build_line_style(dict(
+                                                Line_Custom=self.Day_Line_Custom,
+                                                POC_Color=self.Day_POC_Color,
+                                                POC_Opacity=self.Day_POC_Opacity,
+                                                POC_Width=self.Day_POC_Width,
+                                                POC_Dash=self.Day_POC_Dash,
+                                                VAH_Color=self.Day_VAH_Color,
+                                                VAH_Opacity=self.Day_VAH_Opacity,
+                                                VAH_Width=self.Day_VAH_Width,
+                                                VAH_Dash=self.Day_VAH_Dash,
+                                                VAL_Color=self.Day_VAL_Color,
+                                                VAL_Opacity=self.Day_VAL_Opacity,
+                                                VAL_Width=self.Day_VAL_Width,
+                                                VAL_Dash=self.Day_VAL_Dash,
+                                            )),
                                             Sub_TPO         =   self.Day_Sub_TPO,
                                             Sub_Footprint   =   self.Day_Sub_Footprint,
                                             Sub_VP          =   self.Day_Sub_VP,
@@ -536,6 +608,20 @@ class Chart_State(rx.State):
             Sub_VP=self.Hr_Sub_VP,
             Sub_Delta=self.Hr_Sub_Delta,
             Sub_Ticks=self.Hr_Sub_Ticks,
+            Multi_Mode=self.Hr_Multi_Mode,
+            Line_Custom=self.Hr_Line_Custom,
+            POC_Color=self.Hr_POC_Color,
+            POC_Opacity=self.Hr_POC_Opacity,
+            POC_Width=self.Hr_POC_Width,
+            POC_Dash=self.Hr_POC_Dash,
+            VAH_Color=self.Hr_VAH_Color,
+            VAH_Opacity=self.Hr_VAH_Opacity,
+            VAH_Width=self.Hr_VAH_Width,
+            VAH_Dash=self.Hr_VAH_Dash,
+            VAL_Color=self.Hr_VAL_Color,
+            VAL_Opacity=self.Hr_VAL_Opacity,
+            VAL_Width=self.Hr_VAL_Width,
+            VAL_Dash=self.Hr_VAL_Dash,
         )
 
     def _opts_Mn(self) -> dict:
@@ -566,6 +652,20 @@ class Chart_State(rx.State):
             Sub_VP=self.Mn_Sub_VP,
             Sub_Delta=self.Mn_Sub_Delta,
             Sub_Ticks=self.Mn_Sub_Ticks,
+            Multi_Mode=self.Mn_Multi_Mode,
+            Line_Custom=self.Mn_Line_Custom,
+            POC_Color=self.Mn_POC_Color,
+            POC_Opacity=self.Mn_POC_Opacity,
+            POC_Width=self.Mn_POC_Width,
+            POC_Dash=self.Mn_POC_Dash,
+            VAH_Color=self.Mn_VAH_Color,
+            VAH_Opacity=self.Mn_VAH_Opacity,
+            VAH_Width=self.Mn_VAH_Width,
+            VAH_Dash=self.Mn_VAH_Dash,
+            VAL_Color=self.Mn_VAL_Color,
+            VAL_Opacity=self.Mn_VAL_Opacity,
+            VAL_Width=self.Mn_VAL_Width,
+            VAL_Dash=self.Mn_VAL_Dash,
         )
 
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
@@ -586,6 +686,8 @@ class Chart_State(rx.State):
                 Ticks_Per_Row   = opts.get("TPO_Ticks", ticks_per_row),
                 VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
                 Sub_Ticks        = opts.get("Sub_Ticks", ticks_per_row),
+                Line_Style       = build_line_style(opts),
+                Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and timeframe == "1min") else None),
                 Sub_Footprint    = opts.get("Sub_Footprint", True),
                 Sub_TPO          = opts.get("Sub_TPO", False),
                 Sub_VP           = opts.get("Sub_VP", False),
@@ -628,22 +730,50 @@ class Chart_State(rx.State):
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
         return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts_Mn())
 
-    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "Sub_Ticks")
+    _FLOAT_OPTS = {"POC_Opacity": (0.05, 1.0), "VAH_Opacity": (0.05, 1.0), "VAL_Opacity": (0.05, 1.0),
+                   "POC_Width": (0.5, 6.0), "VAH_Width": (0.5, 6.0), "VAL_Width": (0.5, 6.0)}
+    _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
-                  "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
+                  "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
+                  "Multi_Mode": ("aggregate", "separate"),
+                  "POC_Dash": _DASH_CHOICES, "VAH_Dash": _DASH_CHOICES, "VAL_Dash": _DASH_CHOICES}
 
     def _settings_dict(self) -> dict:
         out = {}
         for p in ("Day", "Hr", "Mn"):
-            for o in self._BOOL_OPTS + tuple(self._TEXT_OPTS) + self._INT_OPTS:
+            for o in self._BOOL_OPTS + tuple(self._TEXT_OPTS) + self._INT_OPTS + tuple(self._FLOAT_OPTS) + self._COLOR_OPTS:
                 out[f"{p}_{o}"] = getattr(self, f"{p}_{o}")
         return out
 
     def _autosave(self):
         if self.Auto_Save == "True":
             self.Saved_Settings = json.dumps(self._settings_dict())
+
+    def _apply_opt(self, name: str, value) -> bool:
+        """Validasi lalu terapkan satu opsi chart. name = '<Day|Hr|Mn>_<Opsi>'. True bila diterima."""
+        prefix, _, opt = str(name).partition("_")
+        if prefix not in ("Day", "Hr", "Mn"):
+            return False
+        if opt in self._BOOL_OPTS:
+            ok = isinstance(value, bool)
+        elif opt in self._TEXT_OPTS:
+            ok = value in self._TEXT_OPTS[opt]
+        elif opt in self._INT_OPTS:
+            ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100000
+        elif opt in self._FLOAT_OPTS:
+            lo, hi = self._FLOAT_OPTS[opt]
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= float(value) <= hi
+            value = float(value) if ok else value
+        elif opt in self._COLOR_OPTS:
+            ok = isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) is not None
+        else:
+            ok = False
+        if ok:
+            setattr(self, name, value)
+        return ok
 
     @rx.event
     def save_Settings(self):
@@ -661,15 +791,7 @@ class Chart_State(rx.State):
         except Exception:
             return
         for name, value in data.items():
-            prefix, _, opt = str(name).partition("_")
-            if prefix not in ("Day", "Hr", "Mn"):
-                continue
-            if opt in self._BOOL_OPTS and isinstance(value, bool):
-                setattr(self, name, value)
-            elif opt in self._TEXT_OPTS and value in self._TEXT_OPTS[opt]:
-                setattr(self, name, value)
-            elif opt in self._INT_OPTS and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 100000:
-                setattr(self, name, value)
+            self._apply_opt(name, value)
 
     @rx.event
     def reset_Settings(self):
@@ -700,20 +822,29 @@ class Chart_State(rx.State):
     @rx.event
     def set_Opt_Bool(self, name: str, value: bool):
         """Set eksplisit opsi boolean (dipakai switch). name = '<Day|Hr|Mn>_<Opsi>'."""
-        prefix, _, opt = name.partition("_")
-        if prefix in ("Day", "Hr", "Mn") and opt in ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD",
-                                                      "Show_Footprint", "Show_Subplot"):
-            setattr(self, name, bool(value))
+        if self._apply_opt(name, bool(value)):
             self._autosave()
 
     @rx.event
     def set_Opt(self, name: str, value: str):
-        """Atur opsi teks sebuah chart (VP_Scope / VP_Style)."""
-        prefix, _, opt = name.partition("_")
-        allowed = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
-                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment")}
-        if prefix in ("Day", "Hr", "Mn") and opt in allowed and value in allowed[opt]:
-            setattr(self, name, value)
+        """Atur opsi teks sebuah chart (VP_Scope, VP_Style, Multi_Mode, bentuk garis, ...)."""
+        if self._apply_opt(name, value):
+            self._autosave()
+
+    @rx.event
+    def set_Opt_Float(self, name: str, value: str):
+        """Atur opsi angka desimal (opacity, ketebalan garis)."""
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return
+        if self._apply_opt(name, v):
+            self._autosave()
+
+    @rx.event
+    def set_Opt_Color(self, name: str, value: str):
+        """Atur warna garis (format #RRGGBB)."""
+        if self._apply_opt(name, value):
             self._autosave()
 
     @rx.event
@@ -724,8 +855,7 @@ class Chart_State(rx.State):
             v = int(float(value))
         except (TypeError, ValueError):
             return
-        if prefix in ("Day", "Hr", "Mn") and opt in self._INT_OPTS and 1 <= v <= 100000:
-            setattr(self, name, v)
+        if self._apply_opt(name, v):
             self._autosave()
 
     @rx.event
@@ -892,6 +1022,48 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             rx.badge(text, color_scheme="gray", variant="outline", size="1"),
         )
 
+    def _line_row(kind: str) -> rx.Component:
+        return rx.flex(
+            rx.text(kind, size="2", weight="medium", width="34px"),
+            rx.el.input(
+                type="color",
+                value=_get(f"{kind}_Color"),
+                on_change=lambda v: Chart_State.set_Opt_Color(f"{prefix}_{kind}_Color", v),
+                style={"width": "28px", "height": "24px", "padding": "0", "border": "none", "background": "none", "cursor": "pointer"},
+            ),
+            rx.select(["0.2", "0.4", "0.6", "0.8", "1"], value=_get(f"{kind}_Opacity").to_string(),
+                      on_change=lambda v: Chart_State.set_Opt_Float(f"{prefix}_{kind}_Opacity", v), size="1"),
+            rx.select(["1", "1.5", "2", "3", "4"], value=_get(f"{kind}_Width").to_string(),
+                      on_change=lambda v: Chart_State.set_Opt_Float(f"{prefix}_{kind}_Width", v), size="1"),
+            rx.select(list(_DASH_CHOICES), value=_get(f"{kind}_Dash"),
+                      on_change=lambda v: Chart_State.set_Opt(f"{prefix}_{kind}_Dash", v), size="1"),
+            align="center", gap="2", width="100%",
+        )
+
+    line_group = _group(
+        "Gaya Garis", "paintbrush",
+        _switch("Gaya garis kustom", "Line_Custom", "Matikan untuk tampilan bawaan"),
+        rx.cond(
+            _get("Line_Custom"),
+            rx.vstack(
+                rx.text("Garis | warna | opacity | tebal | bentuk", size="1", color_scheme="gray"),
+                _line_row("POC"), _line_row("VAH"), _line_row("VAL"),
+                rx.text("Garis Bull/Bear tetap memakai warna sisinya", size="1", color_scheme="gray"),
+                spacing="2", width="100%",
+            ),
+            rx.fragment(),
+        ),
+    )
+
+    multi_group = (
+        _group(
+            "Banyak Jam", "layers",
+            _segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")]),
+            rx.text("Berlaku bila memilih lebih dari 1 jam", size="1", color_scheme="gray"),
+        )
+        if prefix == "Mn" else rx.fragment()
+    )
+
     panel = rx.vstack(
         _group(
             "TPO", "layers",
@@ -915,6 +1087,8 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("Developing Bullish VP", "Dev_VP_Bull", "POC, VAH, VAL dari candle hijau saja"),
             _switch("Developing Bearish VP", "Dev_VP_Bear", "POC, VAH, VAL dari candle merah saja"),
         ),
+        line_group,
+        multi_group,
         _group(
             "Panel", "panel-right",
             _switch("Footprint di candle", "Show_Footprint", "Footprint per candle (chart jam dan menit)"),

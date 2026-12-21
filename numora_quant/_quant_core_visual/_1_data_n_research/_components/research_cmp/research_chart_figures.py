@@ -272,6 +272,13 @@ def Deep_Chart(
         span_min       = (pd.to_datetime(DataFrame_Ori["datetime"].iloc[-1]) -
                           pd.to_datetime(DataFrame_Ori["datetime"].iloc[0])).total_seconds() / 60.0 + 1.0
         window_minutes = float(min(max(span_min, segment_minutes), 1440.0))
+        full_window_minutes = window_minutes
+        # Banyak jam terpilih: "pisah" = 1 profil per jam terpilih (Session_Minutes=60),
+        # "gabung" = 1 profil untuk seluruh jendela (bawaan).
+        _ov = TPO_Settings.get("Session_Minutes")
+        if _ov and float(_ov) < window_minutes:
+            window_minutes = max(float(_ov), segment_minutes)
+        styles = TPO_Settings.get("Line_Style")  # None = gaya garis bawaan
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
                          or ((show_median or dev_median) and tpo_scope == "session") \
@@ -296,10 +303,10 @@ def Deep_Chart(
         if show_tpo:
             if tpo_scope == "session":
                 fig = TPO_Figure(fig, session_results, window_minutes / 60.0, 1,
-                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp)
+                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp, styles=styles)
             else:
                 fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
-                                 Block_Minutes=block_minutes, Combine_VP=combine_vp)
+                                 Block_Minutes=block_minutes, Combine_VP=combine_vp, styles=styles)
 
         # 2) Volume Profile (per segmen atau 1 session)
         if show_vp:
@@ -308,19 +315,19 @@ def Deep_Chart(
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
                                         center_lines=False,
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=styles)
             else:
                 fig = VP_Segment_Figure(fig, vp_seg_results, segment_minutes, 1,
                                         lines_only=(vp_style == "lines"),
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=styles)
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:
-            fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1)
+            fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results, True, False, 1, styles=styles)
         if dev_vp or dev_bull_on or dev_bear_on:
             fig = Developing_Figure(fig, vp_session_results if vp_scope == "session" else vp_seg_results,
                                     False, (dev_vp and vp_mode != "split"), 1, vp_split=False,
-                                    show_bull=dev_bull_on, show_bear=dev_bear_on)
+                                    show_bull=dev_bull_on, show_bear=dev_bear_on, styles=styles)
         # Median TPO (statis per segmen / session) dan developing median
         if show_median:
             if tpo_scope == "session":
@@ -329,11 +336,14 @@ def Deep_Chart(
                 fig = Median_Figure(fig, tpo_results, segment_minutes, 1)
         if dev_median:
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results,
-                                    False, False, 1, show_median=True)
+                                    False, False, 1, show_median=True, styles=styles)
 
         # 3b) Ringkasan session di subplot kanan: TPO / VP / Delta (tick sendiri)
         if sub_tpo or sub_vp or sub_delta:
-            if ticks_sub == ticks_tpo:
+            if window_minutes != full_window_minutes:
+                # profil per jam aktif -> ringkasan subplot tetap gabungan seluruh jendela
+                sub_src = _segmented(ticks_sub, full_window_minutes, False)
+            elif ticks_sub == ticks_tpo:
                 sub_src = session_results if use_window else tpo_results
             elif ticks_sub == ticks_vp and (show_vp or dev_vp or segment_dev_split):
                 sub_src = vp_session_results if use_window else vp_seg_results
@@ -344,7 +354,7 @@ def Deep_Chart(
                 sub_item   = sub_src[0] if len(sub_src) == 1 else (Merge_Segments(sub_src, va_pct)[0])
                 fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2, first_slot=(1 if sub_fp else 0),
                                              show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
-                                             source=vp_source, va_percent=va_pct)
+                                             source=vp_source, va_percent=va_pct, styles=styles)
 
         # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
         if show_footprint and fp_on_candle and len(tpo_results) > 1:

@@ -26,13 +26,43 @@ from numora_quant._quant_core_calculation._1_data_n_research.features.price_leve
 )
 
 
+DASH_STYLES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+
+
+def _hex_rgba(color: str, opacity: float) -> str:
+    c = (color or "#ffffff").lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    try:
+        r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    except (ValueError, IndexError):
+        r, g, b = 255, 255, 255
+    return f"rgba({r},{g},{b},{max(0.0, min(1.0, float(opacity))):.2f})"
+
+
+def line_style(styles, kind, color, width, dash, keep_color: bool = False) -> dict:
+    """Gaya garis POC/VAH/VAL. styles = {"POC": {color, opacity, width, dash}, ...} atau None.
+
+    styles None -> gaya bawaan. keep_color=True (garis per sisi Bull/Bear) mempertahankan
+    warna sisi (termasuk opacity-nya), hanya ketebalan/bentuk yang mengikuti pengaturan.
+    """
+    st = (styles or {}).get(kind) if kind else None
+    if not st:
+        return dict(color=color, width=width, dash=dash)
+    dash_ = st.get("dash", dash)
+    if dash_ not in DASH_STYLES:
+        dash_ = dash
+    out_color = color if keep_color else _hex_rgba(st.get("color", "#ffffff"), st.get("opacity", 1.0))
+    return dict(color=out_color, width=float(st.get("width", width)), dash=dash_)
+
+
 def format_vol(v):
     if v == 0: return "0"
     if v >= 1000: return f"{v/1000:.2f} K"
     return str(int(v))
 
 
-def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True)->go.Figure:
+def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True, styles=None)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
@@ -180,9 +210,9 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
             
             max_width_line_shape = Anchor_Time + pd.Timedelta(milliseconds=(loop_int * 60 * 60000 ))
             
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=dict(color="rgba(255, 255, 255, 0.7)", width=1))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=dict(color="rgba(224, 137, 237, 0.7)", width=1, dash="dot"))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=dict(color="rgba(150, 237, 137, 0.7)", width=1, dash="dot"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=line_style(styles, "POC", "rgba(255, 255, 255, 0.7)", 1, "solid"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=line_style(styles, "VAH", "rgba(224, 137, 237, 0.7)", 1, "dot"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=line_style(styles, "VAL", "rgba(150, 237, 137, 0.7)", 1, "dot"))
             
             df_dev = tpo_item.get("TPO_Developing")
             if df_dev is not None and not df_dev.empty:
@@ -393,7 +423,7 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1, vp_split: bool = False,
-                      show_bull: bool = False, show_bear: bool = False, show_median: bool = False) -> go.Figure:
+                      show_bull: bool = False, show_bear: bool = False, show_median: bool = False, styles=None) -> go.Figure:
     """Garis developing POC / VAH / VAL per segmen (step, berubah tiap menit).
 
     TPO : POC putih, VAH ungu, VAL hijau (solid tipis).
@@ -429,9 +459,13 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
             for col, name, color, dash in styles[kind]:
                 if col not in df.columns:
                     continue
+                kind_ = {"poc": "POC", "vah": "VAH", "val": "VAL"}.get(col.rsplit("_", 1)[-1])
+                sided = kind in ("bull", "bear")
+                ls = line_style(styles, kind_, color, 1.4, dash, keep_color=sided)
+                ls["shape"] = "hv"
                 fig.add_trace(go.Scatter(
                     x=df["datetime"], y=df[col], mode="lines", name=name,
-                    line=dict(color=color, width=1.4, dash=dash, shape="hv"),
+                    line=ls,
                     hovertemplate=f"{name}: %{{y:,.1f}}<extra></extra>",
                     showlegend=False,
                 ), row=1, col=col_index)
@@ -549,7 +583,7 @@ def _profile_stats(prices: list, vols: list, va_percent: float = 70.0):
 
 def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1,
                       lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None,
-                      mode: str = "split", source: str = "candle", va_percent: float = 70.0) -> go.Figure:
+                      mode: str = "split", source: str = "candle", va_percent: float = 70.0, styles=None) -> go.Figure:
     """Volume Profile per segmen / per session.
 
     mode:
@@ -600,11 +634,11 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
             x_from = Anchor_Time
             x_to   = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
 
-        def hline(level, x0, x1, color, dash="solid", width=1):
+        def hline(level, x0, x1, color, dash="solid", width=1, kind=None, keep=False):
             if level is None:
                 return
             fig.add_shape(type="line", xref=ax(), yref=ay(), x0=x0, x1=x1, y0=level, y1=level,
-                          line=dict(color=color, width=width, dash=dash))
+                          line=line_style(styles, kind, color, width, dash, keep))
 
         def va_zone(vah, val, x0, x1, color):
             if vah is None or val is None:
@@ -639,9 +673,9 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
                         marker=dict(color=[
                             "rgba(242,255,56,0.60)" if p == poc else bar_c for p in prices]),
                     ), row=1, col=col_index)
-                hline(poc - tick / 2, z0, z1, poc_c, "solid", 1.4)
-                hline(vah,            z0, z1, va_c, "dot")
-                hline(val - tick,     z0, z1, va_c, "dot")
+                hline(poc - tick / 2, z0, z1, poc_c, "solid", 1.4, "POC", True)
+                hline(vah,            z0, z1, va_c, "dot", 1, "VAH", True)
+                hline(val - tick,     z0, z1, va_c, "dot", 1, "VAL", True)
             continue
 
         # ---------------------------------------------------------------- delta
@@ -679,9 +713,9 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
                     else ("rgba(46,139,87,0.45)" if (val is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
                     for p in prices]),
             ), row=1, col=col_index)
-        hline(vah,                              x_from, x_to, "rgba(224,137,237,0.7)", "dot")
-        hline(None if val is None else val - tick, x_from, x_to, "rgba(150,237,137,0.7)", "dot")
-        hline(None if poc is None else poc - tick / 2, x_from, x_to, "rgba(242,255,56,0.9)", "solid")
+        hline(vah,                              x_from, x_to, "rgba(224,137,237,0.7)", "dot", 1, "VAH")
+        hline(None if val is None else val - tick, x_from, x_to, "rgba(150,237,137,0.7)", "dot", 1, "VAL")
+        hline(None if poc is None else poc - tick / 2, x_from, x_to, "rgba(242,255,56,0.9)", "solid", 1, "POC")
 
     fig.update_layout(barmode="overlay")
     return fig
@@ -689,7 +723,7 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
 
 def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index: int = 2, first_slot: int = 0,
                            show_tpo: bool = False, show_vp: bool = False, show_delta: bool = False,
-                           source: str = "candle", va_percent: float = 70.0) -> go.Figure:
+                           source: str = "candle", va_percent: float = 70.0, styles=None) -> go.Figure:
     """Ringkasan session di subplot kanan (kesimpulan chart).
 
     Tiga panel mandiri, masing-masing mengisi satu slot lebar 2 ms (sama dengan
@@ -714,11 +748,11 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
     def slot_start():
         return anchor + pd.Timedelta(milliseconds=-1.0 + k * slot_ms + pad_ms)
 
-    def hline(level, x0, x1, color, dash="solid", width=1):
+    def hline(level, x0, x1, color, dash="solid", width=1, kind=None):
         if level is None:
             return
         fig.add_shape(type="line", xref=xr, yref=yr, x0=x0, x1=x1, y0=level, y1=level,
-                      line=dict(color=color, width=width, dash=dash))
+                      line=line_style(styles, kind, color, width, dash))
 
     def title(x0, text):
         fig.add_annotation(x=x0, y=0.995, xref=xr, yref=f"{yr} domain", text=text, showarrow=False,
@@ -741,9 +775,9 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
                 width=tick * 0.95, marker=dict(color=colors), showlegend=False,
                 hovertext=[f"TPO {p:,.0f}: {c}" for p, c in zip(prices, counts)], hoverinfo="text",
             ), row=1, col=col_index)
-            hline(None if poc is None else poc - tick / 2, x0, x1, "rgba(255,255,255,0.9)")
-            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot")
-            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot")
+            hline(None if poc is None else poc - tick / 2, x0, x1, "rgba(255,255,255,0.9)", "solid", 1, "POC")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
+            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
             title(x0, "TPO")
         k += 1
 
@@ -770,9 +804,9 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
                 hovertext=[f"VP {p:,.0f}<br>Total {t:,.2f}<br>Bull {b:,.2f} | Bear {s_:,.2f}"
                            for p, t, b, s_ in zip(prices, total, bull, bear)], hoverinfo="text",
             ), row=1, col=col_index)
-            hline(poc - tick / 2, x0, x1, "rgba(242,255,56,0.95)")
-            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot")
-            hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot")
+            hline(poc - tick / 2, x0, x1, "rgba(242,255,56,0.95)", "solid", 1, "POC")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
+            hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
             title(x0, "VP")
         k += 1
     if show_delta:
