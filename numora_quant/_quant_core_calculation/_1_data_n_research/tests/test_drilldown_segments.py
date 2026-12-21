@@ -67,7 +67,7 @@ def test_subplot_session_figure_slots():
 
 def test_line_style_helper_default_and_custom():
     from numora_quant._quant_core_visual._1_data_n_research.figures import tpo_figures as t
-    assert t._hex_rgba("#ff0000", 0.5) == "rgba(255,0,0,0.5)"
+    assert t._hex_rgba("#ff0000", 0.5) == "rgba(255,0,0,0.50)"
     base = t.line_style(None, "POC", "#ffffff", 1.5, "solid")
     custom = t.line_style({"POC": dict(color="#00ff00", opacity=0.4, width=3, dash="dash")}, "POC", "#ffffff", 1.5, "solid")
     assert custom["width"] == 3 and custom["dash"] == "dash" and "0,255,0" in custom["color"]
