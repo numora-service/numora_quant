@@ -723,7 +723,7 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
 
 def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index: int = 2, first_slot: int = 0,
                            show_tpo: bool = False, show_vp: bool = False, show_delta: bool = False,
-                           source: str = "candle", va_percent: float = 70.0, styles=None) -> go.Figure:
+                           source: str = "candle", va_percent: float = 70.0, styles=None, label: str = "") -> go.Figure:
     """Ringkasan session di subplot kanan (kesimpulan chart).
 
     Tiga panel mandiri, masing-masing mengisi satu slot lebar 2 ms (sama dengan
@@ -778,7 +778,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
             hline(None if poc is None else poc - tick / 2, x0, x1, "rgba(255,255,255,0.9)", "solid", 1, "POC")
             hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
             hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
-            title(x0, "TPO")
+            title(x0, f"{label} TPO".strip())
         k += 1
 
     if show_vp or show_delta:
@@ -807,7 +807,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
             hline(poc - tick / 2, x0, x1, "rgba(242,255,56,0.95)", "solid", 1, "POC")
             hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
             hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
-            title(x0, "VP")
+            title(x0, f"{label} VP".strip())
         k += 1
     if show_delta:
         deltas = [b - s_ for b, s_ in zip(bull, bear)]
@@ -825,7 +825,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
             fig.add_shape(type="line", xref=xr, yref=yr, x0=center, x1=center,
                           y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
                           line=dict(color="rgba(255,255,255,0.35)", width=1))
-            title(x0, f"Delta {sum(deltas):,.0f}")
+            title(x0, f"{label} Delta {sum(deltas):,.0f}".strip())
         k += 1
     fig.update_layout(barmode="overlay")
     return fig

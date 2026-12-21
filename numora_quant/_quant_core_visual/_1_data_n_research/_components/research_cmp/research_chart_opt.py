@@ -109,6 +109,7 @@ class Chart_State(rx.State):
     Day_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Day_Sub_Ticks      : int  = 1000        # tick per baris khusus subplot
     Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Day_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Day_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Day_POC_Color     : str   = "#FFFF38"
     Day_POC_Opacity   : float = 0.8
@@ -149,6 +150,7 @@ class Chart_State(rx.State):
     Hr_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Hr_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Hr_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Hr_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Hr_POC_Color     : str   = "#FFFF38"
     Hr_POC_Opacity   : float = 0.8
@@ -189,6 +191,7 @@ class Chart_State(rx.State):
     Mn_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Mn_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Mn_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Mn_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Mn_POC_Color     : str   = "#FFFF38"
     Mn_POC_Opacity   : float = 0.8
@@ -609,6 +612,7 @@ class Chart_State(rx.State):
             Sub_Delta=self.Hr_Sub_Delta,
             Sub_Ticks=self.Hr_Sub_Ticks,
             Multi_Mode=self.Hr_Multi_Mode,
+            Sub_Multi_Mode=self.Hr_Sub_Multi_Mode,
             Line_Custom=self.Hr_Line_Custom,
             POC_Color=self.Hr_POC_Color,
             POC_Opacity=self.Hr_POC_Opacity,
@@ -653,6 +657,7 @@ class Chart_State(rx.State):
             Sub_Delta=self.Mn_Sub_Delta,
             Sub_Ticks=self.Mn_Sub_Ticks,
             Multi_Mode=self.Mn_Multi_Mode,
+            Sub_Multi_Mode=self.Mn_Sub_Multi_Mode,
             Line_Custom=self.Mn_Line_Custom,
             POC_Color=self.Mn_POC_Color,
             POC_Opacity=self.Mn_POC_Opacity,
@@ -673,6 +678,7 @@ class Chart_State(rx.State):
         if klines is None:
             return numora_loading_chart("Pilih sesi harian terlebih dahulu...")
         
+        hours_list = list(hour) if isinstance(hour, (list, tuple)) else ([hour] if hour is not None else [])
         df_resampled, df_ori = numora_resampler(klines, timeframe, "8h", True)
         return Deep_Chart(
             DataFrame_Resample  = df_resampled,
@@ -687,6 +693,8 @@ class Chart_State(rx.State):
                 VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
                 Sub_Ticks        = opts.get("Sub_Ticks", ticks_per_row),
                 Line_Style       = build_line_style(opts),
+                Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and timeframe == "1min"),
+                Sub_Groups       = (len(hours_list) if timeframe == "1min" else 1),
                 Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and timeframe == "1min") else None),
                 Sub_Footprint    = opts.get("Sub_Footprint", True),
                 Sub_TPO          = opts.get("Sub_TPO", False),
@@ -738,7 +746,7 @@ class Chart_State(rx.State):
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
-                  "Multi_Mode": ("aggregate", "separate"),
+                  "Multi_Mode": ("aggregate", "separate"), "Sub_Multi_Mode": ("aggregate", "separate"),
                   "POC_Dash": _DASH_CHOICES, "VAH_Dash": _DASH_CHOICES, "VAL_Dash": _DASH_CHOICES}
 
     def _settings_dict(self) -> dict:
@@ -1059,6 +1067,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _group(
             "Banyak Jam", "layers",
             _segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")]),
+            _segmented("Subplot session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")]),
             rx.text("Berlaku bila memilih lebih dari 1 jam", size="1", color_scheme="gray"),
         )
         if prefix == "Mn" else rx.fragment()

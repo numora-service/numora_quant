@@ -55,7 +55,9 @@ def Deep_Chart(
     sub_vp    = show_subplot and bool(TPO_Settings.get("Sub_VP", False))
     sub_delta = show_subplot and bool(TPO_Settings.get("Sub_Delta", False))
     sub_fp    = show_subplot and bool(TPO_Settings.get("Sub_Footprint", True))
-    n_slots   = max(1, int(sub_tpo) + int(sub_vp) + int(sub_delta) + int(sub_fp))
+    # Subplot per jam: tiap jam terpilih mendapat grup panel sendiri (footprint tetap satu)
+    sub_groups = max(1, int(TPO_Settings.get("Sub_Groups", 1) or 1)) if TPO_Settings.get("Sub_Separate") else 1
+    n_slots   = max(1, (int(sub_tpo) + int(sub_vp) + int(sub_delta)) * sub_groups + int(sub_fp))
     right_w   = min(0.2 + 0.07 * (n_slots - 1), 0.45)
 
     fig = make_subplots(
@@ -340,7 +342,10 @@ def Deep_Chart(
 
         # 3b) Ringkasan session di subplot kanan: TPO / VP / Delta (tick sendiri)
         if sub_tpo or sub_vp or sub_delta:
-            if window_minutes != full_window_minutes:
+            sub_separate = bool(TPO_Settings.get("Sub_Separate")) and full_window_minutes > 60.0
+            if sub_separate:
+                sub_src = _segmented(ticks_sub, 60.0, False)
+            elif window_minutes != full_window_minutes:
                 # profil per jam aktif -> ringkasan subplot tetap gabungan seluruh jendela
                 sub_src = _segmented(ticks_sub, full_window_minutes, False)
             elif ticks_sub == ticks_tpo:
@@ -351,10 +356,20 @@ def Deep_Chart(
                 sub_src = _segmented(ticks_sub, window_minutes if use_window else segment_minutes, False)
             if sub_src:
                 sub_anchor = df_1D["datetime"].iloc[0] if len(df_1D) > 0 else sub_src[0]["Anchor_Time"]
-                sub_item   = sub_src[0] if len(sub_src) == 1 else (Merge_Segments(sub_src, va_pct)[0])
-                fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2, first_slot=(1 if sub_fp else 0),
-                                             show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
-                                             source=vp_source, va_percent=va_pct, styles=styles)
+                per_group  = int(sub_tpo) + int(sub_vp) + int(sub_delta)
+                if sub_separate:
+                    # satu grup panel per jam terpilih yang punya data, disusun ke kanan
+                    for gi, hour_item in enumerate([r for r in sub_src if r.get("Price_Index")]):
+                        fig = Subplot_Session_Figure(fig, hour_item, sub_anchor, 2,
+                                                     first_slot=(1 if sub_fp else 0) + gi * per_group,
+                                                     show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
+                                                     source=vp_source, va_percent=va_pct, styles=styles,
+                                                     label=pd.to_datetime(hour_item["Anchor_Time"]).strftime("%H:%M"))
+                else:
+                    sub_item   = sub_src[0] if len(sub_src) == 1 else (Merge_Segments(sub_src, va_pct)[0])
+                    fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2, first_slot=(1 if sub_fp else 0),
+                                                 show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
+                                                 source=vp_source, va_percent=va_pct, styles=styles)
 
         # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
         if show_footprint and fp_on_candle and len(tpo_results) > 1:
