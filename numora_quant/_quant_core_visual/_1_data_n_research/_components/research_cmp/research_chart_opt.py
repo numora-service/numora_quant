@@ -37,6 +37,9 @@ TPO_BLOCK_SIZE          = "30min"
 
 
 
+_TF_CHOICES = ("1min", "2min", "3min", "5min", "10min", "15min", "30min", "60min", "120min", "240min")
+_TF_HR = [("5m", "5min"), ("15m", "15min"), ("30m", "30min"), ("1H", "60min"), ("2H", "120min"), ("4H", "240min")]
+_TF_MN = [("1m", "1min"), ("2m", "2min"), ("3m", "3min"), ("5m", "5min"), ("10m", "10min"), ("15m", "15min")]
 _DASH_CHOICES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
 
 
@@ -109,6 +112,7 @@ class Chart_State(rx.State):
     Day_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Day_Sub_Ticks      : int  = 1000        # tick per baris khusus subplot
     Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Day_TF            : str  = "1min"  # timeframe candle chart drill (Hr/Mn); indikator mengikuti
     Day_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Day_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Day_POC_Color     : str   = "#FFFF38"
@@ -150,6 +154,7 @@ class Chart_State(rx.State):
     Hr_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Hr_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Hr_TF            : str  = "60min"  # timeframe candle chart drill (Hr/Mn); indikator mengikuti
     Hr_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Hr_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Hr_POC_Color     : str   = "#FFFF38"
@@ -191,6 +196,7 @@ class Chart_State(rx.State):
     Mn_Sub_Delta      : bool = False   # subplot: Session Volume Delta
     Mn_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
+    Mn_TF            : str  = "1min"  # timeframe candle chart drill (Hr/Mn); indikator mengikuti
     Mn_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Mn_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Mn_POC_Color     : str   = "#FFFF38"
@@ -678,6 +684,11 @@ class Chart_State(rx.State):
         if klines is None:
             return numora_loading_chart("Pilih sesi harian terlebih dahulu...")
         
+        # Timeframe fleksibel: tiap candle = satu segmen indikator (TPO/VP/footprint/developing)
+        try:
+            segment_minutes = float(str(timeframe).replace("min", ""))
+        except ValueError:
+            timeframe, segment_minutes = ("60min", 60.0) if hour is None else ("1min", 1.0)
         hours_list = list(hour) if isinstance(hour, (list, tuple)) else ([hour] if hour is not None else [])
         df_resampled, df_ori = numora_resampler(klines, timeframe, "8h", True)
         return Deep_Chart(
@@ -693,9 +704,9 @@ class Chart_State(rx.State):
                 VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
                 Sub_Ticks        = opts.get("Sub_Ticks", ticks_per_row),
                 Line_Style       = build_line_style(opts),
-                Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and timeframe == "1min"),
-                Sub_Groups       = (len(hours_list) if timeframe == "1min" else 1),
-                Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and timeframe == "1min") else None),
+                Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and hour is not None),
+                Sub_Groups       = (len(hours_list) if hour is not None else 1),
+                Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and hour is not None) else None),
                 Sub_Footprint    = opts.get("Sub_Footprint", True),
                 Sub_TPO          = opts.get("Sub_TPO", False),
                 Sub_VP           = opts.get("Sub_VP", False),
@@ -729,14 +740,14 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
-        return self._drill_figure(None, "60min", 60.0, 100, self._opts_Hr())
+        return self._drill_figure(None, self.Hr_TF, 60.0, 100, self._opts_Hr())
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if not self.Drill_Hours:
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
-        return self._drill_figure(self.Drill_Hours, "1min", 1.0, 100, self._opts_Mn())
+        return self._drill_figure(self.Drill_Hours, self.Mn_TF, 1.0, 100, self._opts_Mn())
 
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
@@ -746,7 +757,8 @@ class Chart_State(rx.State):
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
-                  "Multi_Mode": ("aggregate", "separate"), "Sub_Multi_Mode": ("aggregate", "separate"),
+                  "Multi_Mode": ("aggregate", "separate"),
+                  "TF": _TF_CHOICES, "Sub_Multi_Mode": ("aggregate", "separate"),
                   "POC_Dash": _DASH_CHOICES, "VAH_Dash": _DASH_CHOICES, "VAL_Dash": _DASH_CHOICES}
 
     def _settings_dict(self) -> dict:
@@ -1063,6 +1075,24 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         ),
     )
 
+    tf_group = (
+        _group(
+            "Timeframe", "clock",
+            rx.flex(
+                rx.text("Candle", size="2", weight="medium"),
+                rx.select(
+                    [t for t, _ in (_TF_HR if prefix == "Hr" else _TF_MN)],
+                    value=rx.match(_get("TF"), *[(v, t) for t, v in (_TF_HR if prefix == "Hr" else _TF_MN)], "-"),
+                    on_change=lambda t: Chart_State.set_Opt(f"{prefix}_TF", rx.match(t, *[(tt, v) for tt, v in (_TF_HR if prefix == "Hr" else _TF_MN)], "")),
+                    size="1",
+                ),
+                justify="between", align="center", width="100%",
+            ),
+            rx.text("Setiap candle = satu segmen TPO, VP, footprint, dan developing", size="1", color_scheme="gray"),
+        )
+        if prefix in ("Hr", "Mn") else rx.fragment()
+    )
+
     multi_group = (
         _group(
             "Banyak Jam", "layers",
@@ -1096,6 +1126,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("Developing Bullish VP", "Dev_VP_Bull", "POC, VAH, VAL dari candle hijau saja"),
             _switch("Developing Bearish VP", "Dev_VP_Bear", "POC, VAH, VAL dari candle merah saja"),
         ),
+        tf_group,
         line_group,
         multi_group,
         _group(
@@ -1209,7 +1240,7 @@ def Drill_Charts() -> rx.Component:
     )
     return rx.fragment(
         rx.box(
-            rx.text("Per jam (candle 1H + footprint + VP per jam). Klik jam untuk turun ke per menit.",
+            rx.text("Per jam (timeframe bisa diubah; footprint + VP per candle). Klik jam untuk turun ke per menit.",
                     size="2", padding="10px"),
             Chart_Options("Hr", "chart per jam"),
             rx.plotly(
@@ -1221,7 +1252,7 @@ def Drill_Charts() -> rx.Component:
             **box_style,
         ),
         rx.box(
-            rx.text("Per menit (candle 1m + footprint + VP per menit) untuk jam terpilih. Klik beberapa jam untuk digabung.",
+            rx.text("Per menit (timeframe bisa diubah; footprint + VP per candle) untuk jam terpilih. Klik beberapa jam untuk digabung.",
                     size="2", padding="10px"),
             Hour_Selector(),
             Chart_Options("Mn", "chart per menit"),
