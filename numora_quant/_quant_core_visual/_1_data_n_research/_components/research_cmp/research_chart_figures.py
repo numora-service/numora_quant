@@ -280,6 +280,8 @@ def Deep_Chart(
         _ov = TPO_Settings.get("Session_Minutes")
         if _ov and float(_ov) < window_minutes:
             window_minutes = max(float(_ov), segment_minutes)
+        imb_ratio = float(TPO_Settings.get("Imbalance_Pct") or 300) / 100.0
+        sub_imb   = imb_ratio if TPO_Settings.get("Sub_Imbalance", True) else None
         styles = TPO_Settings.get("Line_Style")  # None = gaya garis bawaan
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
@@ -305,10 +307,10 @@ def Deep_Chart(
         if show_tpo:
             if tpo_scope == "session":
                 fig = TPO_Figure(fig, session_results, window_minutes / 60.0, 1,
-                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp, styles=styles)
+                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio)
             else:
                 fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
-                                 Block_Minutes=block_minutes, Combine_VP=combine_vp, styles=styles)
+                                 Block_Minutes=block_minutes, Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio)
 
         # 2) Volume Profile (per segmen atau 1 session)
         if show_vp:
@@ -384,12 +386,12 @@ def Deep_Chart(
             else:
                 fp_src = _segmented(ticks_sub, segment_minutes, False)
             if segment_minutes >= 1440:
-                fig = Footprint_Figure(fig, fp_src, segment_hours, 2)
+                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb)
             else:
                 fp_merged = Merge_Segments(fp_src, va_pct)
                 if fp_merged and len(df_1D) > 0:
                     fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-                fig = Footprint_Figure(fig, fp_merged, 24, 2)
+                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb)
 
     return fig
 

@@ -74,3 +74,14 @@ def test_line_style_helper_default_and_custom():
     keep = t.line_style({"POC": dict(color="#00ff00", opacity=0.4, width=3, dash="dash")}, "POC", "rgba(1,2,3,1)", 1.5, "solid", keep_color=True)
     assert "1,2,3" in keep["color"] and keep["width"] == 3
     assert base["width"] == 1.5
+
+
+def test_diagonal_imbalance_threshold():
+    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import diagonal_imbalance
+    bear, bull = [10.0, 5.07, 1.0], [1.0, 6.0, 1.81]
+    bear_f, bull_f = diagonal_imbalance(bear, bull, 2.5)
+    assert bear_f == [False, True, False]      # 5.07 >= 2.5 x 1.81
+    assert bull_f == [False, False, False]
+    assert diagonal_imbalance(bear, bull, 3.0)[0] == [False, False, False]
+    assert diagonal_imbalance([1.0, 0.0], [0.0, 4.0], 3.0)[1] == [False, True]
+    assert diagonal_imbalance([0.0, 0.0], [0.0, 4.0], 3.0)[1] == [False, False]

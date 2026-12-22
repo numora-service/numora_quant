@@ -56,13 +56,25 @@ def line_style(styles, kind, color, width, dash, keep_color: bool = False) -> di
     return dict(color=out_color, width=float(st.get("width", width)), dash=dash_)
 
 
+def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list]:
+    """Imbalance diagonal footprint. Level harga urut naik.
+
+    Bearish di P: Bear[P] >= ratio x Bull[P+1]. Bullish di P: Bull[P] >= ratio x Bear[P-1].
+    Kedua sisi pembanding harus bervolume (> 0).
+    """
+    n = min(len(bear), len(bull))
+    bear_flags = [i < n - 1 and bear[i] > 0 and bull[i + 1] > 0 and bear[i] >= ratio * bull[i + 1] for i in range(n)]
+    bull_flags = [i > 0 and bull[i] > 0 and bear[i - 1] > 0 and bull[i] >= ratio * bear[i - 1] for i in range(n)]
+    return bear_flags, bull_flags
+
+
 def format_vol(v):
     if v == 0: return "0"
     if v >= 1000: return f"{v/1000:.2f} K"
     return str(int(v))
 
 
-def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True, styles=None)->go.Figure:
+def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True, styles=None, imbalance_ratio: float = 3.0)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
@@ -70,8 +82,8 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
     # pendek) Block_Minutes dikirim eksplisit supaya sama dengan blok di compute.
     MAX_TPO_WIDTH_MS    = (Block_Minutes if Block_Minutes else ((Hours_Segment * 60) / 48)) * 60000
     
-    # 💡 IMBALANCE RATIO (Rekomendasi Institusi: 3.0 / 300%)
-    IMBALANCE_RATIO     = 3.0 
+    # 💡 IMBALANCE RATIO (bawaan 3.0 / 300%, bisa diatur dari setting chart)
+    IMBALANCE_RATIO     = float(imbalance_ratio)
     MIN_VOL_THRESHOLD   = 1.0 
     
     def format_vol(v):
@@ -138,8 +150,11 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
                     cum_bear += bear_arr[i] if i < len(bear_arr) else 0.0
                     cum_bull += bull_arr[i] if i < len(bull_arr) else 0.0
                     
-                    diag_bear_below, _ = get_cum_vols_up_to(idx - 1, x_pos) 
-                    _, diag_bull_above = get_cum_vols_up_to(idx + 1, x_pos) 
+                    # Developing: pembanding diagonal dipotong pada WAKTU huruf TPO ini
+                    # terbentuk (pos_arr), bukan posisi gambarnya (x_pos).
+                    t_letter = pd.to_datetime(pos_arr[i]) if i < len(pos_arr) else x_pos
+                    diag_bear_below, _ = get_cum_vols_up_to(idx - 1, t_letter)
+                    _, diag_bull_above = get_cum_vols_up_to(idx + 1, t_letter)
                     
                     final_color = default_color
                     is_bull_imb = False
@@ -839,7 +854,8 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
     return fig
 
 
-def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2) -> go.Figure:
+def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2,
+                     imbalance_ratio: float | None = None) -> go.Figure:
     
     fig = target_fig
     
@@ -966,6 +982,18 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 hoverinfo="text",
                 showlegend=False
             ), row=1, col=col_index)
+
+            # Lingkaran biru pada sel yang imbalance (diagonal); None = tidak ditandai
+            if imbalance_ratio:
+                width_td = pd.Timedelta(milliseconds=FIXED_BLOCK_WIDTH_MS)
+                bear_flags, bull_flags = diagonal_imbalance(bear_vols, bull_vols, imbalance_ratio)
+                for flags, x0, x1 in ((bear_flags, Anchor_Time - width_td, Anchor_Time),
+                                      (bull_flags, Anchor_Time, Anchor_Time + width_td)):
+                    for flag, y_mid in zip(flags, y_shifted):
+                        if flag:
+                            fig.add_shape(type="circle", xref=f"x{col_index}", yref=f"y{col_index}",
+                                          x0=x0, x1=x1, y0=y_mid - tick_size * 0.5, y1=y_mid + tick_size * 0.5,
+                                          line=dict(color="#2962FF", width=2))
 
             # =======================================================
             # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)

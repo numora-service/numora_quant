@@ -110,6 +110,8 @@ class Chart_State(rx.State):
     Day_Sub_Ticks      : int  = 1000        # tick per baris khusus subplot
     Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Day_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
+    Day_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Day_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
     Day_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Day_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Day_POC_Color     : str   = "#FFFF38"
@@ -152,6 +154,8 @@ class Chart_State(rx.State):
     Hr_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Hr_TF_Min        : int  = 60  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
+    Hr_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Hr_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
     Hr_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Hr_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Hr_POC_Color     : str   = "#FFFF38"
@@ -194,6 +198,8 @@ class Chart_State(rx.State):
     Mn_Sub_Ticks      : int  = 100        # tick per baris khusus subplot
     Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Mn_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
+    Mn_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Mn_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
     Mn_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Mn_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Mn_POC_Color     : str   = "#FFFF38"
@@ -495,6 +501,8 @@ class Chart_State(rx.State):
                                             Ticks_Per_Row   =   self.Day_TPO_Ticks,
                                             VP_Ticks_Per_Row =  self.Day_VP_Ticks,
                                             Sub_Ticks       =   self.Day_Sub_Ticks,
+                                            Imbalance_Pct   =   self.Day_Imb_Pct,
+                                            Sub_Imbalance   =   self.Day_Sub_Imbalance,
                                             Line_Style      =   build_line_style(dict(
                                                 Line_Custom=self.Day_Line_Custom,
                                                 POC_Color=self.Day_POC_Color,
@@ -615,6 +623,8 @@ class Chart_State(rx.State):
             Sub_Delta=self.Hr_Sub_Delta,
             Sub_Ticks=self.Hr_Sub_Ticks,
             Multi_Mode=self.Hr_Multi_Mode,
+            Imb_Pct=self.Hr_Imb_Pct,
+            Sub_Imbalance=self.Hr_Sub_Imbalance,
             Sub_Multi_Mode=self.Hr_Sub_Multi_Mode,
             Line_Custom=self.Hr_Line_Custom,
             POC_Color=self.Hr_POC_Color,
@@ -660,6 +670,8 @@ class Chart_State(rx.State):
             Sub_Delta=self.Mn_Sub_Delta,
             Sub_Ticks=self.Mn_Sub_Ticks,
             Multi_Mode=self.Mn_Multi_Mode,
+            Imb_Pct=self.Mn_Imb_Pct,
+            Sub_Imbalance=self.Mn_Sub_Imbalance,
             Sub_Multi_Mode=self.Mn_Sub_Multi_Mode,
             Line_Custom=self.Mn_Line_Custom,
             POC_Color=self.Mn_POC_Color,
@@ -701,6 +713,8 @@ class Chart_State(rx.State):
                 VP_Ticks_Per_Row = opts.get("VP_Ticks", ticks_per_row),
                 Sub_Ticks        = opts.get("Sub_Ticks", ticks_per_row),
                 Line_Style       = build_line_style(opts),
+                Imbalance_Pct    = opts.get("Imb_Pct", 300),
+                Sub_Imbalance    = opts.get("Sub_Imbalance", True),
                 Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and hour is not None),
                 Sub_Groups       = (len(hours_list) if hour is not None else 1),
                 Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and hour is not None) else None),
@@ -746,9 +760,9 @@ class Chart_State(rx.State):
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
         return self._drill_figure(self.Drill_Hours, f"{self.Mn_TF_Min}min", 1.0, 100, self._opts_Mn())
 
-    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot")
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
-    _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "Sub_Ticks", "TF_Min")
+    _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "Sub_Ticks", "TF_Min", "Imb_Pct")
     _FLOAT_OPTS = {"POC_Opacity": (0.05, 1.0), "VAH_Opacity": (0.05, 1.0), "VAL_Opacity": (0.05, 1.0),
                    "POC_Width": (0.5, 6.0), "VAH_Width": (0.5, 6.0), "VAL_Width": (0.5, 6.0)}
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color")
@@ -778,7 +792,8 @@ class Chart_State(rx.State):
         elif opt in self._TEXT_OPTS:
             ok = value in self._TEXT_OPTS[opt]
         elif opt in self._INT_OPTS:
-            ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= (1440 if opt == "TF_Min" else 100000)
+            lo, hi = {"TF_Min": (1, 1440), "Imb_Pct": (100, 2000)}.get(opt, (1, 100000))
+            ok = isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
         elif opt in self._FLOAT_OPTS:
             lo, hi = self._FLOAT_OPTS[opt]
             ok = isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= float(value) <= hi
@@ -1093,6 +1108,25 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         if prefix in ("Hr", "Mn") else rx.fragment()
     )
 
+    imbalance_group = _group(
+        "Imbalance", "scale",
+        rx.flex(
+            rx.vstack(
+                rx.text("Threshold (%)", size="2", weight="medium"),
+                rx.text("Bawaan 300. Rentang 100-2000", size="1", color_scheme="gray"),
+                spacing="0",
+            ),
+            rx.input(
+                default_value=_get("Imb_Pct").to_string(),
+                key=_get("Imb_Pct").to_string(),
+                type="number", min="100", max="2000", step="10", size="1", width="80px",
+                on_blur=lambda v: Chart_State.set_Opt_Int(f"{prefix}_Imb_Pct", v),
+            ),
+            justify="between", align="center", width="100%",
+        ),
+        rx.text("Dipakai warna developing TPO + Volume dan lingkaran footprint panel. Diterapkan saat kolom ditinggalkan", size="1", color_scheme="gray"),
+    )
+
     multi_group = (
         _group(
             "Banyak Jam", "layers",
@@ -1127,6 +1161,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             _switch("Developing Bearish VP", "Dev_VP_Bear", "POC, VAH, VAL dari candle merah saja"),
         ),
         tf_group,
+        imbalance_group,
         line_group,
         multi_group,
         _group(
@@ -1139,6 +1174,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             "Subplot Session", "panel-right",
             _switch("Subplot kanan", "Show_Subplot", "Panel kanan dengan candle 1D"),
             _switch("Session Footprint", "Sub_Footprint", "Angka Bear dan Bull per level harga"),
+            _switch("Tandai imbalance", "Sub_Imbalance", "Lingkaran biru pada sel imbalance diagonal"),
             _switch("Session Volume Profile", "Sub_VP", "Profil volume + POC, VAH, VAL"),
             _switch("Session TPO", "Sub_TPO", "Profil TPO + POC, VAH, VAL"),
             _switch("Session Volume Delta", "Sub_Delta", "Delta Bull - Bear per level"),
