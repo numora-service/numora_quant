@@ -111,7 +111,7 @@ class Chart_State(rx.State):
     Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Day_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Day_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
-    Day_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Day_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Day_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Day_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Day_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
@@ -157,7 +157,7 @@ class Chart_State(rx.State):
     Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Hr_TF_Min        : int  = 60  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Hr_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
-    Hr_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Hr_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Hr_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Hr_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Hr_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
@@ -203,7 +203,7 @@ class Chart_State(rx.State):
     Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Mn_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Mn_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
-    Mn_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Mn_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Mn_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Mn_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Mn_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
@@ -1140,8 +1140,8 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             justify="between", align="center", width="100%",
         ),
         _switch("Area imbalance di chart", "Show_Imb_Zone", "Kotak merah/hijau sampai hilang atau akhir sesi"),
-        _switch("Lingkaran di footprint panel", "Sub_Imbalance", "Tandai sel imbalance dengan lingkaran biru"),
-        rx.text("Dipakai warna developing TPO + Volume dan lingkaran footprint panel. Diterapkan saat kolom ditinggalkan", size="1", color_scheme="gray"),
+        _switch("Bintang di footprint panel", "Sub_Imbalance", "Tanda bintang di belakang angka yang imbalance"),
+        rx.text("Dipakai warna developing TPO + Volume dan bintang footprint panel. Diterapkan saat kolom ditinggalkan", size="1", color_scheme="gray"),
     )
 
     multi_group = (

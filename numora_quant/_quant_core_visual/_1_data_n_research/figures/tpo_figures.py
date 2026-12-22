@@ -1001,6 +1001,12 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             
             
             
+            # Angka sel yang imbalance (diagonal) diberi bintang; imbalance_ratio None = tanpa tanda
+            bear_flags, bull_flags = (diagonal_imbalance(bear_vols, bull_vols, imbalance_ratio) if imbalance_ratio
+                                      else ([False] * len(prices), [False] * len(prices)))
+            bear_text = [f"{format_vol(v)} ★" if f else format_vol(v) for v, f in zip(bear_vols, bear_flags)]
+            bull_text = [f"{format_vol(v)} ★" if f else format_vol(v) for v, f in zip(bull_vols, bull_flags)]
+
             # Mode dinamis (gaya TradingView): lebar kotak mengikuti volume, POC putih 100%.
             # Angka ditaruh di bar transparan selebar sel agar tetap terbaca walau kotaknya tipis.
             if style == "dynamic":
@@ -1025,7 +1031,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                               else Anchor_Time + gap_td] * len(prices),
                         orientation='h', width=tick_size * 0.95,
                         marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False, hoverinfo="skip",
-                        text=[format_vol(v) for v in vols], textposition='inside', insidetextanchor=anchor_text,
+                        text=bear_text if sign < 0 else bull_text, textposition='inside', insidetextanchor=anchor_text,
                         textangle=0, textfont=dict(size=11, color=["#000000" if p == poc_px else "#ffffff" for p in prices]),
                     ), row=1, col=col_index)
 
@@ -1045,7 +1051,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     marker_line_width=1,
                     marker_line_color='rgba(0, 0, 0, 0.5)', # Border hitam transparan khas Footprint
                 
-                    text=[format_vol(s) for s in bear_vols], 
+                    text=bear_text, 
                     textposition='inside',
                     insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
                     textfont=dict(color=text_colors, size=11),
@@ -1070,7 +1076,7 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     marker_line_width=1,
                     marker_line_color='rgba(0, 0, 0, 0.5)', 
                 
-                    text=[format_vol(b) for b in bull_vols], 
+                    text=bull_text, 
                     textposition='inside',
                     insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
                     textfont=dict(color= text_colors, size=11),
@@ -1079,18 +1085,6 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     hoverinfo="text",
                     showlegend=False
                 ), row=1, col=col_index)
-
-            # Lingkaran biru pada sel yang imbalance (diagonal); None = tidak ditandai
-            if imbalance_ratio:
-                width_td = pd.Timedelta(milliseconds=FIXED_BLOCK_WIDTH_MS)
-                bear_flags, bull_flags = diagonal_imbalance(bear_vols, bull_vols, imbalance_ratio)
-                for flags, x0, x1 in ((bear_flags, Anchor_Time - width_td, Anchor_Time - gap_td),
-                                      (bull_flags, Anchor_Time + gap_td, Anchor_Time + width_td)):
-                    for flag, y_mid in zip(flags, y_shifted):
-                        if flag:
-                            fig.add_shape(type="circle", xref=f"x{col_index}", yref=f"y{col_index}",
-                                          x0=x0, x1=x1, y0=y_mid - tick_size * 0.5, y1=y_mid + tick_size * 0.5,
-                                          line=dict(color="#2962FF", width=2))
 
             if Anchor_Time in ohlc:
                 o, h, lo, c = ohlc[Anchor_Time]
