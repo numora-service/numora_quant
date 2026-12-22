@@ -728,8 +728,8 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
 
     Tiga panel mandiri, masing-masing mengisi satu slot lebar 2 ms (sama dengan
     lebar footprint) dan disusun ke kanan mulai dari slot `first_slot`:
-      TPO    : histogram TPO + garis POC / VAH / VAL
       VP     : histogram volume total + garis POC / VAH / VAL
+      TPO    : histogram TPO + angka per level + garis POC / VAH / VAL
       Delta  : delta (Bull - Bear) per level, hijau ke kanan, merah ke kiri
     """
     fig = target_fig
@@ -760,27 +760,6 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
 
     usable = slot_ms - 2 * pad_ms
 
-    if show_tpo:
-        counts = list(item.get("TPO_Values", []))
-        if counts and max(counts) > 0:
-            x0 = slot_start()
-            x1 = x0 + pd.Timedelta(milliseconds=usable)
-            poc, vah, val = item.get("TPO_Poc"), item.get("TPO_Vah"), item.get("TPO_Val")
-            kscale = usable / max(counts)
-            colors = ["rgba(255,255,255,0.55)" if p == poc else
-                      ("rgba(46,139,87,0.45)" if (val is not None and vah is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
-                      for p in prices]
-            fig.add_trace(go.Bar(
-                name="Session TPO", orientation="h", y=y, x=[c * kscale for c in counts], base=[x0] * n,
-                width=tick * 0.95, marker=dict(color=colors), showlegend=False,
-                hovertext=[f"TPO {p:,.0f}: {c}" for p, c in zip(prices, counts)], hoverinfo="text",
-            ), row=1, col=col_index)
-            hline(None if poc is None else poc - tick / 2, x0, x1, "rgba(255,255,255,0.9)", "solid", 1, "POC")
-            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
-            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
-            title(x0, f"{label} TPO".strip())
-        k += 1
-
     if show_vp or show_delta:
         if source == "candle" and item.get("VPC_Bull") is not None:
             bull = list(item.get("VPC_Bull")) or [0.0] * n
@@ -809,6 +788,35 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
             hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
             title(x0, f"{label} VP".strip())
         k += 1
+    if show_tpo:
+        counts = list(item.get("TPO_Values", []))
+        if counts and max(counts) > 0:
+            x0 = slot_start()
+            x1 = x0 + pd.Timedelta(milliseconds=usable)
+            poc, vah, val = item.get("TPO_Poc"), item.get("TPO_Vah"), item.get("TPO_Val")
+            kscale = usable / max(counts)
+            colors = ["rgba(255,255,255,0.55)" if p == poc else
+                      ("rgba(46,139,87,0.45)" if (val is not None and vah is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                      for p in prices]
+            fig.add_trace(go.Bar(
+                name="Session TPO", orientation="h", y=y, x=[c * kscale for c in counts], base=[x0] * n,
+                width=tick * 0.95, marker=dict(color=colors), showlegend=False,
+                hovertext=[f"TPO {p:,.0f}: {c}" for p, c in zip(prices, counts)], hoverinfo="text",
+            ), row=1, col=col_index)
+            # Angka TPO per level: bar transparan selebar slot agar ukuran teks mengikuti tinggi baris
+            fig.add_trace(go.Bar(
+                name="Session TPO angka", orientation="h", y=y, x=[usable] * n, base=[x0] * n,
+                width=tick * 0.95, marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False,
+                text=[str(int(c)) if c else "" for c in counts], textposition="inside", insidetextanchor="start",
+                textangle=0, textfont=dict(size=11, color=["#000000" if p == poc else "#ffffff" for p in prices]),
+                hoverinfo="skip",
+            ), row=1, col=col_index)
+            hline(None if poc is None else poc - tick / 2, x0 + pd.Timedelta(milliseconds=usable * 0.2), x1, "rgba(255,255,255,0.9)", "solid", 1, "POC")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
+            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
+            title(x0, f"{label} TPO".strip())
+        k += 1
+
     if show_delta:
         deltas = [b - s_ for b, s_ in zip(bull, bear)]
         dmax = max((abs(d) for d in deltas), default=0.0)
