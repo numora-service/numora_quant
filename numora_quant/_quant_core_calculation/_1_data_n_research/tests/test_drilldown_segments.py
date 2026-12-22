@@ -85,3 +85,16 @@ def test_diagonal_imbalance_threshold():
     assert diagonal_imbalance(bear, bull, 3.0)[0] == [False, False, False]
     assert diagonal_imbalance([1.0, 0.0], [0.0, 4.0], 3.0)[1] == [False, True]
     assert diagonal_imbalance([0.0, 0.0], [0.0, 4.0], 3.0)[1] == [False, False]
+
+
+def test_imbalance_zones_start_and_end():
+    import pandas as pd
+    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import imbalance_zones
+    t = [pd.Timestamp("2026-04-01 08:00") + pd.Timedelta(minutes=30 * i) for i in range(3)]
+    end = pd.Timestamp("2026-04-02 08:00")
+    item = {"Price_Index": [100, 110], "TPO_Positions": [[t[0]], [t[0], t[2]]],
+            "TPO_Positions_Bear_Vol": [[9.0], [0.0, 0.0]], "TPO_Positions_Bull_Vol": [[0.0], [1.0, 20.0]]}
+    # bear[100]=9 >= 3 x bull[110]=1 sejak bracket 1, hilang saat bull[110] jadi 21
+    zones = imbalance_zones(item, 3.0, end)
+    assert ("bear", 100, t[0], t[2]) in zones
+    assert [z for z in zones if z[0] == "bull"] == []

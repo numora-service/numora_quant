@@ -68,6 +68,62 @@ def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list
     return bear_flags, bull_flags
 
 
+def imbalance_zones(item: dict, ratio: float, end_time) -> list[tuple]:
+    """Zona imbalance developing satu sesi: (sisi, harga, waktu_mulai, waktu_akhir).
+
+    Tiap bracket TPO, volume Bear/Bull diakumulasi lalu dicek diagonal. Zona dimulai
+    pada bracket imbalance terbentuk, berakhir pada bracket saat kondisinya hilang,
+    atau di akhir sesi bila tidak pernah hilang.
+    """
+    prices = item.get("Price_Index", [])
+    n = len(prices)
+    events: dict = {}
+    rows = zip(item.get("TPO_Positions", []), item.get("TPO_Positions_Bear_Vol", []),
+               item.get("TPO_Positions_Bull_Vol", []))
+    for i, (times, bears, bulls) in enumerate(rows):
+        for t, br, bl in zip(times, bears, bulls):
+            events.setdefault(pd.to_datetime(t), []).append((i, br, bl))
+    bear, bull = [0.0] * n, [0.0] * n
+    open_at: dict = {}
+    zones = []
+    for t in sorted(events):
+        for i, br, bl in events[t]:
+            bear[i] += br
+            bull[i] += bl
+        for side, flags in zip(("bear", "bull"), diagonal_imbalance(bear, bull, ratio)):
+            for i, flag in enumerate(flags):
+                key = (side, i)
+                if flag and key not in open_at:
+                    open_at[key] = t
+                elif not flag and key in open_at:
+                    zones.append((side, prices[i], open_at.pop(key), t))
+    end = pd.to_datetime(end_time)
+    zones += [(side, prices[i], t0, end) for (side, i), t0 in open_at.items()]
+    return zones
+
+
+def Imbalance_Zone_Figure(target_fig: go.Figure, results: list, ratio: float, session_minutes: float) -> go.Figure:
+    """Kotak zona imbalance di chart harga: merah = bearish, hijau = bullish."""
+    fill = {"bear": "rgba(239,83,80,0.22)", "bull": "rgba(38,166,154,0.22)"}
+    edge = {"bear": "rgba(239,83,80,0.85)", "bull": "rgba(38,166,154,0.85)"}
+    shapes = []
+    for item in results or []:
+        prices = item.get("Price_Index", [])
+        if len(prices) < 2:
+            continue
+        tick = abs(prices[1] - prices[0])
+        end = pd.to_datetime(item["Anchor_Time"]) + pd.Timedelta(minutes=session_minutes)
+        for side, price, t0, t1 in imbalance_zones(item, ratio, end):
+            if t1 <= t0:
+                continue
+            shapes.append(dict(type="rect", name="imbalance", xref="x", yref="y", x0=t0, x1=t1,
+                               y0=price - tick, y1=price, fillcolor=fill[side], layer="below",
+                               line=dict(color=edge[side], width=1)))
+    if shapes:
+        target_fig.update_layout(shapes=list(target_fig.layout.shapes) + shapes)
+    return target_fig
+
+
 def format_vol(v):
     if v == 0: return "0"
     if v >= 1000: return f"{v/1000:.2f} K"
@@ -855,7 +911,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
 
 
 def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2,
-                     imbalance_ratio: float | None = None) -> go.Figure:
+                     imbalance_ratio: float | None = None, style: str = "static") -> go.Figure:
     
     fig = target_fig
     
@@ -933,55 +989,81 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             
             
             
-            # =======================================================
-            # TRACE 1: SAYAP BEAR (MERAH) - STATIS KIRI
-            # =======================================================
-            fig.add_trace(go.Bar(
-                name='Bear Volume Block',
-                y=y_shifted,
-                x=fixed_widths,      
-                base=sell_bases,    
-                orientation='h',
-                width=tick_size * 0.95, # 0.95 agar jarak vertikal antar kotak sangat tipis
-                
-                marker_color=bear_colors, # Menggunakan list warna Heatmap
-                marker_line_width=1,
-                marker_line_color='rgba(0, 0, 0, 0.5)', # Border hitam transparan khas Footprint
-                
-                text=[format_vol(s) for s in bear_vols], 
-                textposition='inside',
-                insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color=text_colors, size=11),
-                
-                hovertext=hover_texts,
-                hoverinfo="text",
-                showlegend=False
-            ), row=1, col=col_index)
+            # Mode dinamis (gaya TradingView): lebar kotak mengikuti volume, POC putih 100%.
+            # Angka ditaruh di bar transparan selebar sel agar tetap terbaca walau kotaknya tipis.
+            if style == "dynamic":
+                totals = [b + s for b, s in zip(bull_vols, bear_vols)]
+                poc_px = vp_poc if vp_poc in prices else prices[totals.index(max(totals))]
+                for name, vols, color, sign, anchor_text in (
+                        ("Bear", bear_vols, "229, 57, 53", -1, "end"),
+                        ("Bull", bull_vols, "38, 166, 154", 1, "start")):
+                    share  = [1.0 if p == poc_px else v / max_vol for p, v in zip(prices, vols)]
+                    widths = [FIXED_BLOCK_WIDTH_MS * r for r in share]
+                    bases  = [Anchor_Time - pd.Timedelta(milliseconds=w) for w in widths] if sign < 0 else [Anchor_Time] * len(prices)
+                    fig.add_trace(go.Bar(
+                        name=f"{name} Volume Block", y=y_shifted, x=widths, base=bases, orientation='h',
+                        width=tick_size * 0.95, showlegend=False, hovertext=hover_texts, hoverinfo="text",
+                        marker=dict(color=['rgba(255, 255, 255, 0.92)' if p == poc_px else f'rgba({color}, {0.25 + 0.65 * r:.2f})'
+                                           for p, r in zip(prices, share)], line=dict(width=0)),
+                    ), row=1, col=col_index)
+                    fig.add_trace(go.Bar(
+                        name=f"{name} Volume angka", y=y_shifted, x=fixed_widths,
+                        base=sell_bases if sign < 0 else buy_bases, orientation='h', width=tick_size * 0.95,
+                        marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False, hoverinfo="skip",
+                        text=[format_vol(v) for v in vols], textposition='inside', insidetextanchor=anchor_text,
+                        textangle=0, textfont=dict(size=11, color=["#000000" if p == poc_px else "#ffffff" for p in prices]),
+                    ), row=1, col=col_index)
 
-            # =======================================================
-            # TRACE 2: SAYAP BULL (HIJAU) - STATIS KANAN
-            # =======================================================
-            fig.add_trace(go.Bar(
-                name='Bull Volume Block',
-                y=y_shifted,
-                x=fixed_widths,       
-                base=buy_bases,     
-                orientation='h',
-                width=tick_size * 0.95, 
+            if style != "dynamic":
+                # =======================================================
+                # TRACE 1: SAYAP BEAR (MERAH) - STATIS KIRI
+                # =======================================================
+                fig.add_trace(go.Bar(
+                    name='Bear Volume Block',
+                    y=y_shifted,
+                    x=fixed_widths,      
+                    base=sell_bases,    
+                    orientation='h',
+                    width=tick_size * 0.95, # 0.95 agar jarak vertikal antar kotak sangat tipis
                 
-                marker_color=bull_colors, # Menggunakan list warna Heatmap
-                marker_line_width=1,
-                marker_line_color='rgba(0, 0, 0, 0.5)', 
+                    marker_color=bear_colors, # Menggunakan list warna Heatmap
+                    marker_line_width=1,
+                    marker_line_color='rgba(0, 0, 0, 0.5)', # Border hitam transparan khas Footprint
                 
-                text=[format_vol(b) for b in bull_vols], 
-                textposition='inside',
-                insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color= text_colors, size=11),
+                    text=[format_vol(s) for s in bear_vols], 
+                    textposition='inside',
+                    insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
+                    textfont=dict(color=text_colors, size=11),
                 
-                hovertext=hover_texts,
-                hoverinfo="text",
-                showlegend=False
-            ), row=1, col=col_index)
+                    hovertext=hover_texts,
+                    hoverinfo="text",
+                    showlegend=False
+                ), row=1, col=col_index)
+
+                # =======================================================
+                # TRACE 2: SAYAP BULL (HIJAU) - STATIS KANAN
+                # =======================================================
+                fig.add_trace(go.Bar(
+                    name='Bull Volume Block',
+                    y=y_shifted,
+                    x=fixed_widths,       
+                    base=buy_bases,     
+                    orientation='h',
+                    width=tick_size * 0.95, 
+                
+                    marker_color=bull_colors, # Menggunakan list warna Heatmap
+                    marker_line_width=1,
+                    marker_line_color='rgba(0, 0, 0, 0.5)', 
+                
+                    text=[format_vol(b) for b in bull_vols], 
+                    textposition='inside',
+                    insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
+                    textfont=dict(color= text_colors, size=11),
+                
+                    hovertext=hover_texts,
+                    hoverinfo="text",
+                    showlegend=False
+                ), row=1, col=col_index)
 
             # Lingkaran biru pada sel yang imbalance (diagonal); None = tidak ditandai
             if imbalance_ratio:

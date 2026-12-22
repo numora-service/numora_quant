@@ -188,6 +188,7 @@ def Deep_Chart(
             TPO_Figure,
             VP_Figure,
             Footprint_Figure,
+            Imbalance_Zone_Figure,
         )
         
         from numora_quant._quant_core_calculation._1_data_n_research.features.price_level import get_row_size
@@ -282,6 +283,7 @@ def Deep_Chart(
             window_minutes = max(float(_ov), segment_minutes)
         imb_ratio = float(TPO_Settings.get("Imbalance_Pct") or 300) / 100.0
         sub_imb   = imb_ratio if TPO_Settings.get("Sub_Imbalance", True) else None
+        fp_style  = TPO_Settings.get("FP_Style", "dynamic")
         styles = TPO_Settings.get("Line_Style")  # None = gaya garis bawaan
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
@@ -373,10 +375,18 @@ def Deep_Chart(
                                                  show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
                                                  source=vp_source, va_percent=va_pct, styles=styles)
 
+        # 3c) Zona imbalance developing di chart harga (dihitung per sesi/jendela, bukan per candle)
+        if TPO_Settings.get("Show_Imb_Zone", True):
+            if use_window:
+                zone_src = _segmented(ticks_tpo, window_minutes, False)
+                fig = Imbalance_Zone_Figure(fig, zone_src, imb_ratio, window_minutes)
+            else:
+                fig = Imbalance_Zone_Figure(fig, tpo_results, imb_ratio, segment_minutes)
+
         # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
         if show_footprint and fp_on_candle and len(tpo_results) > 1:
             # footprint penuh per candle (chart per jam / per menit)
-            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1)
+            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1, style=fp_style)
         if sub_fp:
             # Footprint subplot memakai tick subplot (Sub_Ticks), bukan tick TPO
             if ticks_sub == ticks_tpo:
@@ -386,12 +396,12 @@ def Deep_Chart(
             else:
                 fp_src = _segmented(ticks_sub, segment_minutes, False)
             if segment_minutes >= 1440:
-                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb)
+                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb, style=fp_style)
             else:
                 fp_merged = Merge_Segments(fp_src, va_pct)
                 if fp_merged and len(df_1D) > 0:
                     fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb)
+                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb, style=fp_style)
 
     return fig
 

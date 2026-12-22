@@ -112,6 +112,8 @@ class Chart_State(rx.State):
     Day_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Day_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
     Day_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Day_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
+    Day_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Day_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Day_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Day_POC_Color     : str   = "#FFFF38"
@@ -156,6 +158,8 @@ class Chart_State(rx.State):
     Hr_TF_Min        : int  = 60  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Hr_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
     Hr_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Hr_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
+    Hr_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Hr_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Hr_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Hr_POC_Color     : str   = "#FFFF38"
@@ -200,6 +204,8 @@ class Chart_State(rx.State):
     Mn_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Mn_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
     Mn_Sub_Imbalance : bool = True  # lingkari sel imbalance di footprint panel
+    Mn_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
+    Mn_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
     Mn_Sub_Multi_Mode : str  = "aggregate"  # subplot session saat banyak jam: "aggregate" | "separate"
     Mn_Line_Custom    : bool = False       # gaya garis POC/VAH/VAL kustom
     Mn_POC_Color     : str   = "#FFFF38"
@@ -503,6 +509,8 @@ class Chart_State(rx.State):
                                             Sub_Ticks       =   self.Day_Sub_Ticks,
                                             Imbalance_Pct   =   self.Day_Imb_Pct,
                                             Sub_Imbalance   =   self.Day_Sub_Imbalance,
+                                            Show_Imb_Zone   =   self.Day_Show_Imb_Zone,
+                                            FP_Style        =   self.Day_FP_Style,
                                             Line_Style      =   build_line_style(dict(
                                                 Line_Custom=self.Day_Line_Custom,
                                                 POC_Color=self.Day_POC_Color,
@@ -625,6 +633,8 @@ class Chart_State(rx.State):
             Multi_Mode=self.Hr_Multi_Mode,
             Imb_Pct=self.Hr_Imb_Pct,
             Sub_Imbalance=self.Hr_Sub_Imbalance,
+            Show_Imb_Zone=self.Hr_Show_Imb_Zone,
+            FP_Style=self.Hr_FP_Style,
             Sub_Multi_Mode=self.Hr_Sub_Multi_Mode,
             Line_Custom=self.Hr_Line_Custom,
             POC_Color=self.Hr_POC_Color,
@@ -672,6 +682,8 @@ class Chart_State(rx.State):
             Multi_Mode=self.Mn_Multi_Mode,
             Imb_Pct=self.Mn_Imb_Pct,
             Sub_Imbalance=self.Mn_Sub_Imbalance,
+            Show_Imb_Zone=self.Mn_Show_Imb_Zone,
+            FP_Style=self.Mn_FP_Style,
             Sub_Multi_Mode=self.Mn_Sub_Multi_Mode,
             Line_Custom=self.Mn_Line_Custom,
             POC_Color=self.Mn_POC_Color,
@@ -715,6 +727,8 @@ class Chart_State(rx.State):
                 Line_Style       = build_line_style(opts),
                 Imbalance_Pct    = opts.get("Imb_Pct", 300),
                 Sub_Imbalance    = opts.get("Sub_Imbalance", True),
+                Show_Imb_Zone    = opts.get("Show_Imb_Zone", True),
+                FP_Style         = opts.get("FP_Style", "dynamic"),
                 Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and hour is not None),
                 Sub_Groups       = (len(hours_list) if hour is not None else 1),
                 Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and hour is not None) else None),
@@ -760,7 +774,7 @@ class Chart_State(rx.State):
             return numora_loading_chart("Klik salah satu jam di chart per jam...")
         return self._drill_figure(self.Drill_Hours, f"{self.Mn_TF_Min}min", 1.0, 100, self._opts_Mn())
 
-    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance")
+    _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median", "Line_Custom", "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance", "Show_Imb_Zone")
     _TICK_PRESETS = (10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "Sub_Ticks", "TF_Min", "Imb_Pct")
     _FLOAT_OPTS = {"POC_Opacity": (0.05, 1.0), "VAH_Opacity": (0.05, 1.0), "VAL_Opacity": (0.05, 1.0),
@@ -768,7 +782,7 @@ class Chart_State(rx.State):
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
-                  "Multi_Mode": ("aggregate", "separate"), "Sub_Multi_Mode": ("aggregate", "separate"),
+                  "Multi_Mode": ("aggregate", "separate"), "FP_Style": ("dynamic", "static"), "Sub_Multi_Mode": ("aggregate", "separate"),
                   "POC_Dash": _DASH_CHOICES, "VAH_Dash": _DASH_CHOICES, "VAL_Dash": _DASH_CHOICES}
 
     def _settings_dict(self) -> dict:
@@ -1124,6 +1138,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             ),
             justify="between", align="center", width="100%",
         ),
+        _switch("Zona imbalance di chart", "Show_Imb_Zone", "Kotak dari muncul sampai hilang atau akhir sesi"),
         rx.text("Dipakai warna developing TPO + Volume dan lingkaran footprint panel. Diterapkan saat kolom ditinggalkan", size="1", color_scheme="gray"),
     )
 
@@ -1167,6 +1182,7 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
         _group(
             "Panel", "panel-right",
             _switch("Footprint di candle", "Show_Footprint", "Footprint per candle (chart jam dan menit)"),
+            _segmented("Visual footprint", "FP_Style", [("Dinamis", "dynamic"), ("Statis", "static")]),
             _switch("CVD (subplot bawah)", "Show_CVD", "Candle CVD dari delta volume 1 menit"),
             _segmented("Reset CVD", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
         ),
