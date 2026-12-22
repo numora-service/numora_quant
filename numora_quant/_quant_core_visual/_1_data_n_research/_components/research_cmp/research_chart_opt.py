@@ -945,7 +945,8 @@ class Chart_State(rx.State):
                 start = start.tz_localize(None) if hasattr(start, "tz_localize") else start.replace(tzinfo=None)
             if getattr(x, "tzinfo", None) is not None:
                 x = x.tz_localize(None)
-            hour = int((x - start).total_seconds() // 3600)
+            # toleransi: ujung kotak Bear footprint berada sedikit sebelum waktu candle
+            hour = int(((x - start).total_seconds() + self.Hr_TF_Min * 60 * 0.4) // 3600) if self.Hr_TF_Min <= 60 else int((x - start).total_seconds() // 3600)
             if 0 <= hour <= 23:
                 self.Drill_Hour = hour
                 self.Drill_Hours = [hour]
@@ -1138,7 +1139,8 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             ),
             justify="between", align="center", width="100%",
         ),
-        _switch("Zona imbalance di chart", "Show_Imb_Zone", "Kotak dari muncul sampai hilang atau akhir sesi"),
+        _switch("Area imbalance di chart", "Show_Imb_Zone", "Kotak merah/hijau sampai hilang atau akhir sesi"),
+        _switch("Lingkaran di footprint panel", "Sub_Imbalance", "Tandai sel imbalance dengan lingkaran biru"),
         rx.text("Dipakai warna developing TPO + Volume dan lingkaran footprint panel. Diterapkan saat kolom ditinggalkan", size="1", color_scheme="gray"),
     )
 
@@ -1190,7 +1192,6 @@ def Chart_Options(prefix: str, label: str = "") -> rx.Component:
             "Subplot Session", "panel-right",
             _switch("Subplot kanan", "Show_Subplot", "Panel kanan dengan candle 1D"),
             _switch("Session Footprint", "Sub_Footprint", "Angka Bear dan Bull per level harga"),
-            _switch("Tandai imbalance", "Sub_Imbalance", "Lingkaran biru pada sel imbalance diagonal"),
             _switch("Session Volume Profile", "Sub_VP", "Profil volume + POC, VAH, VAL"),
             _switch("Session TPO", "Sub_TPO", "Profil TPO + POC, VAH, VAL"),
             _switch("Session Volume Delta", "Sub_Delta", "Delta Bull - Bear per level"),

@@ -386,7 +386,7 @@ def Deep_Chart(
         # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
         if show_footprint and fp_on_candle and len(tpo_results) > 1:
             # footprint penuh per candle (chart per jam / per menit)
-            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1, style=fp_style)
+            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1, style=fp_style, candles=DataFrame_Resample)
         if sub_fp:
             # Footprint subplot memakai tick subplot (Sub_Ticks), bukan tick TPO
             if ticks_sub == ticks_tpo:
@@ -396,12 +396,12 @@ def Deep_Chart(
             else:
                 fp_src = _segmented(ticks_sub, segment_minutes, False)
             if segment_minutes >= 1440:
-                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb, style=fp_style)
+                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb, style=fp_style, candles=df_1D)
             else:
                 fp_merged = Merge_Segments(fp_src, va_pct)
                 if fp_merged and len(df_1D) > 0:
                     fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb, style=fp_style)
+                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb, style=fp_style, candles=df_1D)
 
     return fig
 

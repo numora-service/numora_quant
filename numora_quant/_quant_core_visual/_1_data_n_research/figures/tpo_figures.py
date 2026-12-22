@@ -911,7 +911,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
 
 
 def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2,
-                     imbalance_ratio: float | None = None, style: str = "static") -> go.Figure:
+                     imbalance_ratio: float | None = None, style: str = "static", candles=None) -> go.Figure:
     
     fig = target_fig
     
@@ -924,6 +924,18 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
         if v == 0: return "0"
         if v >= 1000: return f"{v/1000:.2f} K"
         return str(int(v))
+
+    # Mode dinamis: sisi Bear dan Bull dipisah, candle digambar di celah tengah
+    # (seperti TradingView). Total lebar tiap sisi tetap, jadi tidak menabrak segmen lain.
+    gap_ms = FIXED_BLOCK_WIDTH_MS * 0.16 if style == "dynamic" else 0.0
+    side_ms = FIXED_BLOCK_WIDTH_MS - gap_ms
+    gap_td = pd.Timedelta(milliseconds=gap_ms)
+    ohlc = {}
+    if style == "dynamic" and candles is not None and len(candles) > 0:
+        for t, o, h, lo, c in zip(pd.to_datetime(candles["datetime"]), candles["open"], candles["high"],
+                                  candles["low"], candles["close"]):
+            ohlc[t] = (o, h, lo, c)
+    candle_shapes = []
 
     if tpo_results:
         for i, item in enumerate(tpo_results):
@@ -998,8 +1010,9 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                         ("Bear", bear_vols, "229, 57, 53", -1, "end"),
                         ("Bull", bull_vols, "38, 166, 154", 1, "start")):
                     share  = [1.0 if p == poc_px else v / max_vol for p, v in zip(prices, vols)]
-                    widths = [FIXED_BLOCK_WIDTH_MS * r for r in share]
-                    bases  = [Anchor_Time - pd.Timedelta(milliseconds=w) for w in widths] if sign < 0 else [Anchor_Time] * len(prices)
+                    widths = [side_ms * r for r in share]
+                    bases  = ([Anchor_Time - gap_td - pd.Timedelta(milliseconds=w) for w in widths] if sign < 0
+                              else [Anchor_Time + gap_td] * len(prices))
                     fig.add_trace(go.Bar(
                         name=f"{name} Volume Block", y=y_shifted, x=widths, base=bases, orientation='h',
                         width=tick_size * 0.95, showlegend=False, hovertext=hover_texts, hoverinfo="text",
@@ -1007,8 +1020,10 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                                            for p, r in zip(prices, share)], line=dict(width=0)),
                     ), row=1, col=col_index)
                     fig.add_trace(go.Bar(
-                        name=f"{name} Volume angka", y=y_shifted, x=fixed_widths,
-                        base=sell_bases if sign < 0 else buy_bases, orientation='h', width=tick_size * 0.95,
+                        name=f"{name} Volume angka", y=y_shifted, x=[side_ms] * len(prices),
+                        base=[Anchor_Time - gap_td - pd.Timedelta(milliseconds=side_ms) if sign < 0
+                              else Anchor_Time + gap_td] * len(prices),
+                        orientation='h', width=tick_size * 0.95,
                         marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False, hoverinfo="skip",
                         text=[format_vol(v) for v in vols], textposition='inside', insidetextanchor=anchor_text,
                         textangle=0, textfont=dict(size=11, color=["#000000" if p == poc_px else "#ffffff" for p in prices]),
@@ -1069,13 +1084,24 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             if imbalance_ratio:
                 width_td = pd.Timedelta(milliseconds=FIXED_BLOCK_WIDTH_MS)
                 bear_flags, bull_flags = diagonal_imbalance(bear_vols, bull_vols, imbalance_ratio)
-                for flags, x0, x1 in ((bear_flags, Anchor_Time - width_td, Anchor_Time),
-                                      (bull_flags, Anchor_Time, Anchor_Time + width_td)):
+                for flags, x0, x1 in ((bear_flags, Anchor_Time - width_td, Anchor_Time - gap_td),
+                                      (bull_flags, Anchor_Time + gap_td, Anchor_Time + width_td)):
                     for flag, y_mid in zip(flags, y_shifted):
                         if flag:
                             fig.add_shape(type="circle", xref=f"x{col_index}", yref=f"y{col_index}",
                                           x0=x0, x1=x1, y0=y_mid - tick_size * 0.5, y1=y_mid + tick_size * 0.5,
                                           line=dict(color="#2962FF", width=2))
+
+            if Anchor_Time in ohlc:
+                o, h, lo, c = ohlc[Anchor_Time]
+                color = "#26a69a" if c >= o else "#ef5350"
+                half = gap_td * 0.65
+                ref = dict(xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}")
+                candle_shapes.append(dict(type="line", name="fp_candle", x0=Anchor_Time, x1=Anchor_Time, y0=lo, y1=h,
+                                          line=dict(color=color, width=1), **ref))
+                candle_shapes.append(dict(type="rect", name="fp_candle", x0=Anchor_Time - half, x1=Anchor_Time + half,
+                                          y0=min(o, c), y1=max(o, c), fillcolor=color,
+                                          line=dict(color=color, width=1), **ref))
 
             # =======================================================
             # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)
@@ -1087,6 +1113,10 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             #     line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
             # )
 
+    if candle_shapes:
+        fig.update_layout(shapes=list(fig.layout.shapes) + candle_shapes)
+        # candlestick asli disembunyikan (hover/klik tetap jalan) agar tidak menutupi footprint
+        fig.update_traces(opacity=0, selector=dict(type="candlestick", name="Resample" if col_index == 1 else "1D"))
     fig.update_layout(barmode='overlay')
     return fig
 
