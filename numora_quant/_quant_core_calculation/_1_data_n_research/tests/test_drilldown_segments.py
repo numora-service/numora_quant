@@ -61,7 +61,7 @@ def test_subplot_session_figure_slots():
     fig = Subplot_Session_Figure(fig, item, pd.Timestamp("2026-04-01"), 1, first_slot=0,
                                  show_tpo=True, show_vp=True, show_delta=True, source="aggressor")
     names = [t.name for t in fig.data]
-    assert names == ["Session TPO", "Session VP", "Session Delta"]
+    assert names == ["Session VP", "Session TPO", "Session TPO angka", "Session Delta"]
     assert Subplot_Session_Figure(go.Figure(), item, pd.Timestamp("2026-04-01"), 1).data == ()
 
 
