@@ -157,3 +157,44 @@ def load_day_1m(data_dir, start_time, symbol: str = "BTCUSDT") -> pd.DataFrame:
     start = start.tz_localize(UI_TZ) if start.tzinfo is None else start
     start = start.tz_convert("UTC")
     return _get(data_dir, symbol, "1m", start, start + pd.Timedelta(days=1) - pd.Timedelta(seconds=1))
+
+
+FUTURES_START = pd.Timestamp("2019-09-09", tz="UTC")  # hari penuh pertama BTCUSDT futures
+
+
+@lru_cache(maxsize=4)
+def _history(data_dir: str, symbol: str, today, stamp) -> pd.DataFrame:
+    cols = ["datetime", "open", "high", "low", "close", "volume"]
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+    end = today - pd.Timedelta(seconds=1)                 # candle yang masih berjalan tidak dihitung
+
+    daily = _read_local(data_dir, symbol, "1d", FUTURES_START, end)
+    daily = daily[cols] if not daily.empty else pd.DataFrame(columns=cols)
+    have = {t.strftime("%Y-%m-%d") for t in daily["datetime"]}
+
+    # hari yang tidak ada di 1d diisi dari 1m lokal (hanya file yang diperlukan yang dibaca)
+    folder = ParquetStore(data_dir=Path(data_dir)).folder(symbol, "futures", "1m")
+    frames = [pd.read_parquet(fp, columns=cols) for fp in sorted(folder.glob("*.parquet")) if fp.stem not in have]
+    if frames:
+        minute = pd.concat(frames)
+        minute["datetime"] = pd.to_datetime(minute["datetime"], utc=True)
+        minute = minute.drop_duplicates("datetime").sort_values("datetime")
+        grouped = minute.resample("1D", on="datetime")
+        built = grouped.agg(agg)[grouped.size() >= 1400].dropna().reset_index()   # hari yang (hampir) utuh
+        built = built[(built["datetime"] >= FUTURES_START) & (built["datetime"] <= end)]
+        daily = _merge(built, daily)
+
+    have = {t.strftime("%Y-%m-%d") for t in daily["datetime"]} if not daily.empty else set()
+    missing = [d for d in pd.date_range(FUTURES_START, end, freq="D") if d.strftime("%Y-%m-%d") not in have]
+    if missing:
+        new = _download(data_dir, symbol, "1d", missing[0], end)
+        if not new.empty:
+            daily = _merge(daily, new[new["datetime"] <= end][cols])
+    return daily
+
+
+def load_daily_history(data_dir, symbol: str = "BTCUSDT") -> pd.DataFrame:
+    """Seluruh candle harian yang sudah tutup (datetime UTC = 08:00 WITA)."""
+    today = _now().normalize()
+    stamp = tuple(file_stamp(data_dir, symbol, tf, FUTURES_START, today) for tf in ("1d", "1m"))
+    return _history(str(data_dir), symbol, today, stamp).copy()

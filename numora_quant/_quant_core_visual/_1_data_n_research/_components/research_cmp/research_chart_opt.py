@@ -149,6 +149,9 @@ class Chart_State(rx.State):
     Session_Timeframe  : str                    = "1min"
     Session_PointIndex : list[int]              = [0]
     Session_PointIndex_hover : list[int]        = [-1]
+    # tanggal asli yang dipilih (urut klik). Chart detail hanya bergantung pada ini,
+    # sehingga ganti bulan di navigator tidak menggambar ulang chart detail.
+    Selected_Days            : list[str]        = []
     
     Monthly_Dataframe  : pd.DataFrame  = pd.DataFrame()
     Monthly_Timeframe  : str           = "1440min"
@@ -476,6 +479,9 @@ class Chart_State(rx.State):
                 return
 
             self.Monthly_Dataframe  = df
+            if not self.Selected_Days:          # pertama kali: hari pertama bulan itu
+                self.Selected_Days = self._month_days()[:1]
+            self._sync_highlight()
             # dihitung ulang: data yang baru diunduh mengubah daftar file
             self.Monthly_Key        = month_data_key(target_date, self.Monthly_Timeframe)
             
@@ -490,6 +496,19 @@ class Chart_State(rx.State):
       
         
     
+    def _month_days(self) -> list[str]:
+        if self.Monthly_Dataframe.empty:
+            return []
+        return [t.isoformat() for t in self.Monthly_Dataframe['datetime']]
+
+    def _sync_highlight(self):
+        """Tandai di navigator tanggal terpilih yang ada di bulan yang tampil."""
+        days = self._month_days()
+        self.Session_PointIndex = [days.index(d) for d in self.Selected_Days if d in days]
+
+    def _selected_starts(self) -> list:
+        return [pd.Timestamp(d).tz_convert("Asia/Makassar") for d in self.Selected_Days]
+
     @rx.event
     def test(self):
         print(f"\n[DEBUG] TESTTT", flush=True)
@@ -507,8 +526,11 @@ class Chart_State(rx.State):
             if i["pointIndex"] not in Catch:
                 Catch.append(i["pointIndex"]) 
         
+        days  = self._month_days()
+        Catch = [i for i in Catch if 0 <= i < len(days)]
         if len(Catch) > 0:
-           self.Session_PointIndex = Catch
+           self.Selected_Days = [days[i] for i in Catch]
+           self._sync_highlight()
        
   
         
@@ -516,14 +538,17 @@ class Chart_State(rx.State):
     
     @rx.event
     def set_session_selection_date(self, index:int):
- 
-        
-        if index in self.Session_PointIndex:
-            self.Session_PointIndex.remove(index)
+        days = self._month_days()
+        if not 0 <= index < len(days):
+            return
+        # pilihan dari bulan lain diganti, pilihan di bulan yang sama di-toggle
+        chosen = [d for d in self.Selected_Days if d in days]
+        if days[index] in chosen:
+            chosen.remove(days[index])
         else:
-            self.Session_PointIndex.append(index)
-        
-        # self.Session_PointIndex = Catch
+            chosen.append(days[index])
+        self.Selected_Days = chosen
+        self._sync_highlight()
         
     @rx.event
     def hover_session_selection_date(self, index:int):
@@ -623,10 +648,8 @@ class Chart_State(rx.State):
     def Session_Figures(self) -> go.Figure:
         
         # Pastikan state siap dan valid !!!
-        if not self.Session_PointIndex or self.Monthly_Dataframe.empty:
+        if not self.Selected_Days:
             return numora_loading_chart("Load Session Chart...")
-
-        df_monthly  = self.Monthly_Dataframe
         
         list_df_sessions = [] 
         # 💡 WADAH BARU UNTUK AGGTRADES
@@ -653,9 +676,8 @@ class Chart_State(rx.State):
         # )
         # print(result["written_files"])
 
-        for idx in self.Session_PointIndex:
+        for start_time in self._selected_starts():
             try:
-                start_time  = df_monthly.iloc[idx]['datetime']
                 end_time    = start_time + pd.Timedelta(hours=24)
                 
                 # 1. Data 1m 24 jam hari ini saja (Untuk Candlestick Chart Klines)
@@ -692,7 +714,7 @@ class Chart_State(rx.State):
                 # =======================================================
 
             except Exception as e:
-                print(f"❌ Skip index {idx}: {e}")
+                print(f"❌ Skip {start_time}: {e}")
                 continue
         
         if not list_df_sessions:
@@ -767,11 +789,10 @@ class Chart_State(rx.State):
     # ------------------------------------------------------------------
     def _load_drill_window(self, hour=None):
         """hour: None (seluruh hari) | int (1 jam) | list[int] (beberapa jam, boleh tidak berurutan)."""
-        if not self.Session_PointIndex or self.Monthly_Dataframe.empty:
+        if not self.Selected_Days:
             return None, None
         try:
-            idx        = self.Session_PointIndex[0]
-            start_time = self.Monthly_Dataframe.iloc[idx]['datetime']
+            start_time = self._selected_starts()[0]
         except Exception:
             return None, None
         end_time = start_time + pd.Timedelta(hours=24)
@@ -795,7 +816,7 @@ class Chart_State(rx.State):
             return None, None
 
         agg_df = pd.DataFrame()
-        day_str  = self.Monthly_Dataframe.iloc[idx]['datetime'].strftime("%Y-%m-%d")
+        day_str  = day_start.strftime("%Y-%m-%d")
         agg_path = DATA_DIR_BASE / "BTCUSDT" / "futures" / "aggtrades" / f"{day_str}.parquet"
         if agg_path.exists():
             df_agg = read_aggtrades(agg_path)
@@ -1345,9 +1366,9 @@ class Chart_State(rx.State):
     def set_Drill_Hour_from_click(self, points: list[dict[str, Any]] = []):
         """Klik candle/footprint pada chart per jam -> pilih jam tersebut."""
         try:
-            if not points or self.Monthly_Dataframe.empty:
+            if not points or not self.Selected_Days:
                 return
-            start = self.Monthly_Dataframe.iloc[self.Session_PointIndex[0]]['datetime']
+            start = self._selected_starts()[0]
             x     = pd.to_datetime(points[0]["x"])
             if getattr(start, "tzinfo", None) is not None:
                 start = start.tz_localize(None) if hasattr(start, "tz_localize") else start.replace(tzinfo=None)
