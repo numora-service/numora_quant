@@ -28,6 +28,7 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 
 
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
+from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import rgba
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import (
     settings_bar,
     settings_dock,
@@ -57,6 +58,17 @@ def build_line_style(opts: dict):
     }
 
 
+def build_candle_style(opts: dict):
+    """Opsi Candle_* menjadi warna rgba body/border/wick. None = tampilan bawaan."""
+    if not opts.get("Candle_Custom"):
+        return None
+    return {
+        side: {part.lower(): rgba(opts[f"Candle_{key}_{part}"], opts[f"Candle_{part}_Opacity"])
+               for part in ("Body", "Border", "Wick")}
+        for side, key in (("up", "Up"), ("down", "Down"))
+    }
+
+
 def indicator_settings(opts: dict) -> dict:
     """Setting per indikator (tick, delta, warna, garis) untuk Deep_Chart."""
     def colors(flag, **keys):
@@ -81,6 +93,7 @@ def indicator_settings(opts: dict) -> dict:
         CVD_Colors          = colors("CVD_Color_Custom", up="CVD_Up_Color", down="CVD_Down_Color"),
         FP_Text_Size        = opts["FP_Text_Size"],
         Imb_Scope           = opts["Imb_Scope"],
+        Candle_Style        = build_candle_style(opts),
     )
 
 
@@ -230,6 +243,16 @@ class Chart_State(rx.State):
     Day_CVD_Color_Custom : bool  = False
     Day_CVD_Up_Color   : str   = "#26A69A"
     Day_CVD_Down_Color : str   = "#EF5350"
+    Day_Candle_Custom    : bool  = False
+    Day_Candle_Up_Body : str = "#26A69A"
+    Day_Candle_Up_Border : str = "#26A69A"
+    Day_Candle_Up_Wick : str = "#26A69A"
+    Day_Candle_Down_Body : str = "#EF5350"
+    Day_Candle_Down_Border : str = "#EF5350"
+    Day_Candle_Down_Wick : str = "#EF5350"
+    Day_Candle_Body_Opacity : float = 1.0
+    Day_Candle_Border_Opacity : float = 1.0
+    Day_Candle_Wick_Opacity : float = 1.0
 
     Hr_Show_TPO       : bool = False
     Hr_Combine        : bool = True
@@ -311,6 +334,16 @@ class Chart_State(rx.State):
     Hr_CVD_Color_Custom : bool  = False
     Hr_CVD_Up_Color    : str   = "#26A69A"
     Hr_CVD_Down_Color  : str   = "#EF5350"
+    Hr_Candle_Custom    : bool  = False
+    Hr_Candle_Up_Body : str = "#26A69A"
+    Hr_Candle_Up_Border : str = "#26A69A"
+    Hr_Candle_Up_Wick : str = "#26A69A"
+    Hr_Candle_Down_Body : str = "#EF5350"
+    Hr_Candle_Down_Border : str = "#EF5350"
+    Hr_Candle_Down_Wick : str = "#EF5350"
+    Hr_Candle_Body_Opacity : float = 1.0
+    Hr_Candle_Border_Opacity : float = 1.0
+    Hr_Candle_Wick_Opacity : float = 1.0
 
     Mn_Show_TPO       : bool = False
     Mn_Combine        : bool = True
@@ -392,6 +425,16 @@ class Chart_State(rx.State):
     Mn_CVD_Color_Custom : bool  = False
     Mn_CVD_Up_Color    : str   = "#26A69A"
     Mn_CVD_Down_Color  : str   = "#EF5350"
+    Mn_Candle_Custom    : bool  = False
+    Mn_Candle_Up_Body : str = "#26A69A"
+    Mn_Candle_Up_Border : str = "#26A69A"
+    Mn_Candle_Up_Wick : str = "#26A69A"
+    Mn_Candle_Down_Body : str = "#EF5350"
+    Mn_Candle_Down_Border : str = "#EF5350"
+    Mn_Candle_Down_Wick : str = "#EF5350"
+    Mn_Candle_Body_Opacity : float = 1.0
+    Mn_Candle_Border_Opacity : float = 1.0
+    Mn_Candle_Wick_Opacity : float = 1.0
 
     
     
@@ -839,6 +882,16 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Day_CVD_Color_Custom,
             CVD_Up_Color=self.Day_CVD_Up_Color,
             CVD_Down_Color=self.Day_CVD_Down_Color,
+            Candle_Custom=self.Day_Candle_Custom,
+            Candle_Up_Body=self.Day_Candle_Up_Body,
+            Candle_Up_Border=self.Day_Candle_Up_Border,
+            Candle_Up_Wick=self.Day_Candle_Up_Wick,
+            Candle_Down_Body=self.Day_Candle_Down_Body,
+            Candle_Down_Border=self.Day_Candle_Down_Border,
+            Candle_Down_Wick=self.Day_Candle_Down_Wick,
+            Candle_Body_Opacity=self.Day_Candle_Body_Opacity,
+            Candle_Border_Opacity=self.Day_Candle_Border_Opacity,
+            Candle_Wick_Opacity=self.Day_Candle_Wick_Opacity,
         )
 
     def _opts_Hr(self) -> dict:
@@ -923,6 +976,16 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Hr_CVD_Color_Custom,
             CVD_Up_Color=self.Hr_CVD_Up_Color,
             CVD_Down_Color=self.Hr_CVD_Down_Color,
+            Candle_Custom=self.Hr_Candle_Custom,
+            Candle_Up_Body=self.Hr_Candle_Up_Body,
+            Candle_Up_Border=self.Hr_Candle_Up_Border,
+            Candle_Up_Wick=self.Hr_Candle_Up_Wick,
+            Candle_Down_Body=self.Hr_Candle_Down_Body,
+            Candle_Down_Border=self.Hr_Candle_Down_Border,
+            Candle_Down_Wick=self.Hr_Candle_Down_Wick,
+            Candle_Body_Opacity=self.Hr_Candle_Body_Opacity,
+            Candle_Border_Opacity=self.Hr_Candle_Border_Opacity,
+            Candle_Wick_Opacity=self.Hr_Candle_Wick_Opacity,
         )
 
     def _opts_Mn(self) -> dict:
@@ -1007,6 +1070,16 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Mn_CVD_Color_Custom,
             CVD_Up_Color=self.Mn_CVD_Up_Color,
             CVD_Down_Color=self.Mn_CVD_Down_Color,
+            Candle_Custom=self.Mn_Candle_Custom,
+            Candle_Up_Body=self.Mn_Candle_Up_Body,
+            Candle_Up_Border=self.Mn_Candle_Up_Border,
+            Candle_Up_Wick=self.Mn_Candle_Up_Wick,
+            Candle_Down_Body=self.Mn_Candle_Down_Body,
+            Candle_Down_Border=self.Mn_Candle_Down_Border,
+            Candle_Down_Wick=self.Mn_Candle_Down_Wick,
+            Candle_Body_Opacity=self.Mn_Candle_Body_Opacity,
+            Candle_Border_Opacity=self.Mn_Candle_Border_Opacity,
+            Candle_Wick_Opacity=self.Mn_Candle_Wick_Opacity,
         )
 
     def _drill_figure(self, hour: int | None, timeframe: str, segment_minutes: float, ticks_per_row: int, opts: dict):
@@ -1082,15 +1155,17 @@ class Chart_State(rx.State):
 
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Show_Delta", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median",
                   "Line_Custom", "VP_Line_Custom", "VP_Color_Custom", "FP_Color_Custom", "Delta_Color_Custom", "CVD_Color_Custom",
-                  "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance", "Show_Imb_Zone")
+                  "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance", "Show_Imb_Zone", "Candle_Custom")
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "FP_Ticks", "Delta_Ticks", "TPO_Sub_Ticks", "VP_Sub_Ticks", "FP_Sub_Ticks", "Delta_Sub_Ticks",
                  "TF_Min", "Imb_Pct", "FP_Text_Size")
     _INT_RANGE = {"TF_Min": (1, 1440), "Imb_Pct": (100, 2000), "FP_Text_Size": (7, 18)}
     _FLOAT_OPTS = {f"{p}{k}_{a}": r for p in ("", "VP_") for k in ("POC", "VAH", "VAL")
                    for a, r in (("Opacity", (0.05, 1.0)), ("Width", (0.5, 6.0)))}
+    _FLOAT_OPTS.update({f"Candle_{k}_Opacity": (0.0, 1.0) for k in ("Body", "Border", "Wick")})
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color", "VP_POC_Color", "VP_VAH_Color", "VP_VAL_Color",
                    "VP_Bull_Color", "VP_Bear_Color", "FP_Bull_Color", "FP_Bear_Color", "FP_POC_Color",
-                   "Delta_Bull_Color", "Delta_Bear_Color", "CVD_Up_Color", "CVD_Down_Color")
+                   "Delta_Bull_Color", "Delta_Bear_Color", "CVD_Up_Color", "CVD_Down_Color",
+                   *(f"Candle_{k}_{p}" for k in ("Up", "Down") for p in ("Body", "Border", "Wick")))
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
                   "Delta_Source": ("aggressor", "candle"), "Imb_Scope": ("segment", "session"),

@@ -15,6 +15,7 @@ Catatan:
 """
 
 import pandas as pd
+from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import footprint_candle_shapes
 import string
 import numpy as np
 import plotly.graph_objects as go
@@ -924,7 +925,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
 
 def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2,
                      imbalance_ratio: float | None = None, style: str = "static", candles=None,
-                     colors: dict | None = None, text_size: int = 11) -> go.Figure:
+                     colors: dict | None = None, text_size: int = 11, candle_style: dict = None) -> go.Figure:
     
     fig = target_fig
     
@@ -1112,6 +1113,9 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                 color = (colors.get("bull") or "#26a69a") if c >= o else (colors.get("bear") or "#ef5350")
                 half = gap_td * 0.65
                 ref = dict(xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}")
+                if candle_style:
+                    candle_shapes += footprint_candle_shapes(Anchor_Time, half, o, h, lo, c, candle_style, ref)
+                    continue
                 candle_shapes.append(dict(type="line", name="fp_candle", x0=Anchor_Time, x1=Anchor_Time, y0=lo, y1=h,
                                           line=dict(color=color, width=1), **ref))
                 candle_shapes.append(dict(type="rect", name="fp_candle", x0=Anchor_Time - half, x1=Anchor_Time + half,

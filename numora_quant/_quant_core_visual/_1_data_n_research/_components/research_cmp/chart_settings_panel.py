@@ -136,6 +136,20 @@ def _panel(State, prefix: str) -> rx.Component:
             background="rgba(19, 23, 34, 0.82)", border="1px solid rgba(255,255,255,0.12)", border_radius="10px",
         )
 
+    def candle_rows() -> list:
+        head = rx.flex(rx.spacer(), rx.text("Naik", size="1", width="34px", white_space="nowrap"), rx.text("Turun", size="1", width="34px", white_space="nowrap"),
+                       rx.text("Opacity", size="1", width="52px"), gap="2", width="100%", align="center")
+        return [head] + [
+            rx.flex(
+                rx.text(part, size="2", weight="medium"), rx.spacer(),
+                color_input(f"Candle_Up_{part}"), color_input(f"Candle_Down_{part}"),
+                rx.box(native_select(f"Candle_{part}_Opacity", ["0", "0.2", "0.4", "0.6", "0.8", "1"],
+                                     State.set_Opt_Float), width="52px"),
+                align="center", gap="2", width="100%",
+            )
+            for part in ("Body", "Border", "Wick")
+        ]
+
     drill = prefix in ("Hr", "Mn")
 
     footprint = card(
@@ -228,6 +242,9 @@ def _panel(State, prefix: str) -> rx.Component:
            segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")]),
            segmented("Panel session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")])]
           if prefix == "Mn" else []),
+        section("Candle"),
+        switch("Warna kustom", "Candle_Custom", "Body, border, wick"),
+        rx.cond(get("Candle_Custom"), rx.vstack(*candle_rows(), spacing="2", width="100%"), rx.fragment()),
         section("Panel"),
         switch("Panel kanan", "Show_Subplot", "Candle 1D + session"),
         section("Simpan"),

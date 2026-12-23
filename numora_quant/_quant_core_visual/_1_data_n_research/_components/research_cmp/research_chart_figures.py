@@ -9,9 +9,7 @@ import pandas as pd
 from numora_quant._quant_core_calculation._1_data_n_research.resampler import (
     numora_resampler,  # noqa: F401  (re-exported untuk backward-compat)
 )
-
-
-
+from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import apply_candle_style
 
 
 def Deep_Chart( 
@@ -423,7 +421,8 @@ def Deep_Chart(
         if show_footprint and fp_on_candle and len(tpo_results) > 1:
             # footprint penuh per candle (chart per jam / per menit)
             fig = Footprint_Figure(fig, _per_segment(ticks_fp), segment_hours * 2, 1, style=fp_style,
-                                   candles=DataFrame_Resample, colors=fp_colors, text_size=fp_text)
+                                   candles=DataFrame_Resample, colors=fp_colors, text_size=fp_text,
+                                   candle_style=TPO_Settings.get("Candle_Style"))
         if sub_fp:
             ticks_fps = _sub_ticks("FP_Sub_Ticks")
             if ticks_fps == ticks_tpo:
@@ -438,9 +437,13 @@ def Deep_Chart(
                     fp_src[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
             fig = Footprint_Figure(fig, fp_src, segment_hours if segment_minutes >= 1440 else 24, 2,
                                    imbalance_ratio=sub_imb, style=fp_style, candles=df_1D,
-                                   colors=fp_colors, text_size=fp_text)
+                                   colors=fp_colors, text_size=fp_text,
+                                   candle_style=TPO_Settings.get("Candle_Style"))
 
         fig = fig.build()
+
+    # Warna candle kustom (setting Umum); tanpa itu tampilan bawaan tidak berubah
+    apply_candle_style(fig, TPO_Settings.get("Candle_Style"))
 
     return fig
 
