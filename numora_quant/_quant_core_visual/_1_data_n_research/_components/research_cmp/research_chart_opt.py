@@ -16,8 +16,11 @@ from pathlib import Path
 # Pintu tunggal Pilar 1 (load_features) via adapter UI.
 # Adapter otomatis fallback ke read_monthly_parquet legacy bila parquet baru
 # belum di-seed → UI tidak pernah crash karena migrasi.
-from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.feature_adapter import (
-    load_monthly_df,
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.chart_loader import (
+    file_stamp,
+    load_day_1m,
+    load_month_daily,
+    month_window,
 )
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_figures import (
     numora_template_style_candleStick_trace,
@@ -29,7 +32,6 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 
 
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
-from numora_quant._quant_core_calculation._1_data_n_research.io.parquet_store import files_in_window
 from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import rgba
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import (
     settings_bar,
@@ -132,18 +134,14 @@ def read_aggtrades(path) -> pd.DataFrame:
 
 
 def month_data_key(target_date: str, timeframe: str) -> str:
-    """Penanda data satu bulan: berubah bila bulan, timeframe, atau file 1m-nya berubah."""
-    start = pd.Timestamp(f"{target_date[:7]}-01", tz="UTC")
-    end   = start + pd.DateOffset(months=1) - pd.Timedelta(seconds=1)
-    files = files_in_window(DATA_DIR_BASE / "BTCUSDT" / "futures" / "1m", start, end)
-    stats = [fp.stat() for fp in files]
-    return f"{target_date[:7]}|{timeframe}|{len(stats)}|{max((s.st_mtime_ns for s in stats), default=0)}"
+    """Penanda data satu bulan: berubah bila bulan, timeframe, atau file datanya berubah."""
+    start, end = month_window(target_date)
+    stamps = [file_stamp(DATA_DIR_BASE, "BTCUSDT", tf, start, end) for tf in ("1d", "1m")]
+    return f"{target_date[:7]}|{timeframe}|{stamps}"
 
 
 class Chart_State(rx.State):
     
-    # backend var (awalan _): 1m sebulan penuh hanya dipakai di server, jangan dikirim ke browser
-    _Main_Dataframe : pd.DataFrame = pd.DataFrame()
     SYMBOL : str = "BTCUSDT"
     
     # Session_Dataframe  : pd.DataFrame  = pd.DataFrame()
@@ -468,32 +466,16 @@ class Chart_State(rx.State):
 
         
         try: 
-            # Pilar 1 pintu tunggal: load_features() → fallback legacy parquet
-            # (Asia/Makassar tz dipertahankan — sama dgn perilaku UI lama).
+            # Chart bulanan cukup candle harian (futures/1d); 1m dimuat per tanggal yang dipilih.
             # di thread terpisah agar websocket tetap hidup saat membaca / mengunduh data
-            df = await asyncio.to_thread(
-                load_monthly_df,
-                symbol      = "BTCUSDT",
-                timeframe   = "1m",
-                year_month  = target_date,
-                derivative  = "futures",
-                data_dir    = DATA_DIR_BASE,
-               
-            )
+            df = await asyncio.to_thread(load_month_daily, DATA_DIR_BASE, target_date)
             
             if df.empty:
                 print(f"⚠️ Data Kosong untuk {target_date}. Periksa path folder Anda!")
                 self.Monthly_Dataframe_load = False
                 return
 
-            print(f"✅ ORI Data Berhasil Dimuat. Kolom yang tersedia: {df.shape} | Jumlah Baris: {len(df)}")
-
-            
-     
-            df_resampled, df_ori    = numora_resampler(df, self.Monthly_Timeframe)
-        
-            self._Main_Dataframe     = df_ori
-            self.Monthly_Dataframe  = df_resampled
+            self.Monthly_Dataframe  = df
             # dihitung ulang: data yang baru diunduh mengubah daftar file
             self.Monthly_Key        = month_data_key(target_date, self.Monthly_Timeframe)
             
@@ -641,10 +623,9 @@ class Chart_State(rx.State):
     def Session_Figures(self) -> go.Figure:
         
         # Pastikan state siap dan valid !!!
-        if not self.Session_PointIndex or self._Main_Dataframe.empty or self.Monthly_Dataframe.empty:
+        if not self.Session_PointIndex or self.Monthly_Dataframe.empty:
             return numora_loading_chart("Load Session Chart...")
 
-        df_full     = self._Main_Dataframe
         df_monthly  = self.Monthly_Dataframe
         
         list_df_sessions = [] 
@@ -677,9 +658,8 @@ class Chart_State(rx.State):
                 start_time  = df_monthly.iloc[idx]['datetime']
                 end_time    = start_time + pd.Timedelta(hours=24)
                 
-                # 1. Mask data 24 JAM (Untuk Candlestick Chart Klines)
-                mask_24h        = (df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)
-                df_session_24h  = df_full.loc[mask_24h].copy()
+                # 1. Data 1m 24 jam hari ini saja (Untuk Candlestick Chart Klines)
+                df_session_24h  = load_day_1m(DATA_DIR_BASE, start_time)
                 
                 if df_session_24h.empty:
                     continue
@@ -787,7 +767,7 @@ class Chart_State(rx.State):
     # ------------------------------------------------------------------
     def _load_drill_window(self, hour=None):
         """hour: None (seluruh hari) | int (1 jam) | list[int] (beberapa jam, boleh tidak berurutan)."""
-        if not self.Session_PointIndex or self._Main_Dataframe.empty or self.Monthly_Dataframe.empty:
+        if not self.Session_PointIndex or self.Monthly_Dataframe.empty:
             return None, None
         try:
             idx        = self.Session_PointIndex[0]
@@ -804,7 +784,9 @@ class Chart_State(rx.State):
             start_time = day_start + pd.Timedelta(hours=hours_sel[0])
             end_time   = day_start + pd.Timedelta(hours=hours_sel[-1] + 1)
 
-        df_full = self._Main_Dataframe
+        df_full = load_day_1m(DATA_DIR_BASE, day_start)
+        if df_full.empty:
+            return None, None
         klines  = df_full.loc[(df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)].copy()
         if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1):
             ofs = ((klines['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)
