@@ -16,8 +16,10 @@ Tier 3 (footprint) di-cache lewat `cache.py`, bukan disimpan di parquet utama.
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -28,6 +30,42 @@ from ..normalize.schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+_DATE_STEM = re.compile(r"^\d{4}-\d{2}(-\d{2})?$")
+
+
+def _utc_naive(value) -> pd.Timestamp:
+    ts = pd.Timestamp(value)
+    return ts.tz_convert("UTC").tz_localize(None) if ts.tzinfo else ts
+
+
+def files_in_window(folder: Path, start, end) -> list[Path]:
+    """File parquet yang mungkin berisi data di [start, end], dipilih dari namanya.
+
+    File bertanggal (YYYY-MM-DD / YYYY-MM) dianggap berisi data sampai tanggal file
+    berikutnya, jadi aman untuk file harian maupun bulanan. File tahunan (YYYY)
+    dipilih per tahun. Nama lain selalu disertakan. Ada kelonggaran 1 hari.
+    """
+    margin = pd.Timedelta(days=1)
+    lo, hi = _utc_naive(start) - margin, _utc_naive(end) + margin
+    dated, selected = [], []
+    for fp in Path(folder).glob("*.parquet"):
+        stem = fp.stem
+        if _DATE_STEM.match(stem):
+            try:
+                dated.append((datetime.fromisoformat(stem if len(stem) == 10 else stem + "-01"), fp))
+                continue
+            except ValueError:
+                pass
+        if len(stem) == 4 and stem.isdigit() and not (lo.year <= int(stem) <= hi.year):
+            continue
+        selected.append(fp)
+    dated.sort()
+    for i, (day, fp) in enumerate(dated):
+        next_day = dated[i + 1][0] if i + 1 < len(dated) else None
+        if day <= hi and (next_day is None or next_day > lo):
+            selected.append(fp)
+    return sorted(selected)
 
 
 # =============================================================================
@@ -79,7 +117,7 @@ class ParquetStore:
 
         frames: list[pd.DataFrame] = []
         failed: list[tuple[str, str]] = []
-        for fp in sorted(folder.glob("*.parquet")):
+        for fp in files_in_window(folder, start, end):   # hanya file di rentang yang diminta
             try:
                 frames.append(pd.read_parquet(fp))
             except Exception as e:  
