@@ -80,6 +80,7 @@ def indicator_settings(opts: dict) -> dict:
         Delta_Colors        = colors("Delta_Color_Custom", bull="Delta_Bull_Color", bear="Delta_Bear_Color"),
         CVD_Colors          = colors("CVD_Color_Custom", up="CVD_Up_Color", down="CVD_Down_Color"),
         FP_Text_Size        = opts["FP_Text_Size"],
+        Imb_Scope           = opts["Imb_Scope"],
     )
 
 
@@ -176,6 +177,7 @@ class Chart_State(rx.State):
     Day_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Day_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Day_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Day_Imb_Scope      : str   = "segment"  # area imbalance: "segment" | "session"
     Day_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Day_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Day_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
@@ -256,6 +258,7 @@ class Chart_State(rx.State):
     Hr_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Hr_TF_Min        : int  = 60  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Hr_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Hr_Imb_Scope      : str   = "segment"  # area imbalance: "segment" | "session"
     Hr_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Hr_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Hr_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
@@ -336,6 +339,7 @@ class Chart_State(rx.State):
     Mn_Multi_Mode     : str  = "aggregate"  # banyak jam terpilih: "aggregate" (gabung) | "separate" (pisah per jam)
     Mn_TF_Min        : int  = 1  # timeframe candle drill dalam menit (bebas 1-1440); indikator mengikuti
     Mn_Imb_Pct       : int  = 300  # threshold imbalance diagonal (%)
+    Mn_Imb_Scope      : str   = "segment"  # area imbalance: "segment" | "session"
     Mn_Sub_Imbalance : bool = True  # bintang pada angka imbalance di footprint panel
     Mn_Show_Imb_Zone : bool = True  # kotak zona imbalance di chart harga
     Mn_FP_Style      : str  = "dynamic"  # footprint: "dynamic" (lebar sesuai volume) | "static" (kotak penuh)
@@ -782,6 +786,7 @@ class Chart_State(rx.State):
             Sub_Delta=self.Day_Sub_Delta,
             Multi_Mode=self.Day_Multi_Mode,
             Imb_Pct=self.Day_Imb_Pct,
+            Imb_Scope=self.Day_Imb_Scope,
             Sub_Imbalance=self.Day_Sub_Imbalance,
             Show_Imb_Zone=self.Day_Show_Imb_Zone,
             FP_Style=self.Day_FP_Style,
@@ -865,6 +870,7 @@ class Chart_State(rx.State):
             Sub_Delta=self.Hr_Sub_Delta,
             Multi_Mode=self.Hr_Multi_Mode,
             Imb_Pct=self.Hr_Imb_Pct,
+            Imb_Scope=self.Hr_Imb_Scope,
             Sub_Imbalance=self.Hr_Sub_Imbalance,
             Show_Imb_Zone=self.Hr_Show_Imb_Zone,
             FP_Style=self.Hr_FP_Style,
@@ -948,6 +954,7 @@ class Chart_State(rx.State):
             Sub_Delta=self.Mn_Sub_Delta,
             Multi_Mode=self.Mn_Multi_Mode,
             Imb_Pct=self.Mn_Imb_Pct,
+            Imb_Scope=self.Mn_Imb_Scope,
             Sub_Imbalance=self.Mn_Sub_Imbalance,
             Show_Imb_Zone=self.Mn_Show_Imb_Zone,
             FP_Style=self.Mn_FP_Style,
@@ -1086,7 +1093,7 @@ class Chart_State(rx.State):
                    "Delta_Bull_Color", "Delta_Bear_Color", "CVD_Up_Color", "CVD_Down_Color")
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
-                  "Delta_Source": ("aggressor", "candle"),
+                  "Delta_Source": ("aggressor", "candle"), "Imb_Scope": ("segment", "session"),
                   "Multi_Mode": ("aggregate", "separate"), "FP_Style": ("dynamic", "static"), "Sub_Multi_Mode": ("aggregate", "separate"),
                   **{f"{p}{k}_Dash": _DASH_CHOICES for p in ("", "VP_") for k in ("POC", "VAH", "VAL")}}
 

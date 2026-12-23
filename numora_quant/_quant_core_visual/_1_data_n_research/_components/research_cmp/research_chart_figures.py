@@ -409,10 +409,12 @@ def Deep_Chart(
                                                      first_slot=(1 if sub_fp else 0) + gi * len(panels) + pi,
                                                      va_percent=va_pct, label=label, **kw)
 
-        # 3c) Zona imbalance developing di chart harga (memakai tick footprint)
+        # 3c) Zona imbalance developing di chart harga, cakupan dipilih sendiri:
+        #     "segment" = dihitung ulang tiap candle/segmen (tick footprint segment)
+        #     "session" = volume diakumulasi 1 session (tick footprint session, sama dengan panel kanan)
         if TPO_Settings.get("Show_Imb_Zone", True):
-            if use_window:
-                zone_src = _segmented(ticks_fp, window_minutes, False)
+            if TPO_Settings.get("Imb_Scope", "segment") == "session" and window_minutes > segment_minutes + 0.5:
+                zone_src = _segmented(_sub_ticks("FP_Sub_Ticks"), window_minutes, False)
                 fig = Imbalance_Zone_Figure(fig, zone_src, imb_ratio, window_minutes, colors=fp_colors)
             else:
                 fig = Imbalance_Zone_Figure(fig, _per_segment(ticks_fp), imb_ratio, segment_minutes, colors=fp_colors)
