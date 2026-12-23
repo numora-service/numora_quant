@@ -119,8 +119,8 @@ def Imbalance_Zone_Figure(target_fig: go.Figure, results: list, ratio: float, se
             shapes.append(dict(type="rect", name="imbalance", xref="x", yref="y", x0=t0, x1=t1,
                                y0=price - tick, y1=price, fillcolor=fill[side], layer="below",
                                line=dict(color=edge[side], width=1)))
-    if shapes:
-        target_fig.update_layout(shapes=list(target_fig.layout.shapes) + shapes)
+    for shape in shapes:
+        target_fig.add_shape(**shape)
     return target_fig
 
 
@@ -1108,7 +1108,8 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             # )
 
     if candle_shapes:
-        fig.update_layout(shapes=list(fig.layout.shapes) + candle_shapes)
+        for shape in candle_shapes:
+            fig.add_shape(**shape)
         # candlestick asli disembunyikan (hover/klik tetap jalan) agar tidak menutupi footprint
         fig.update_traces(opacity=0, selector=dict(type="candlestick", name="Resample" if col_index == 1 else "1D"))
     fig.update_layout(barmode='overlay')

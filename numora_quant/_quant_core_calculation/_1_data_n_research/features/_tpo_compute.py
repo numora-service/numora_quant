@@ -12,6 +12,10 @@ Catatan:
 """
 
 # === Imports (compute-only, no Plotly) ===
+import hashlib
+import threading
+from collections import OrderedDict
+
 import pandas as pd
 import string  # noqa: F401  (dipertahankan untuk parity dengan original)
 import numpy as np
@@ -61,6 +65,72 @@ def tpo_median_price(profile: dict) -> float:
     return float(keys[-1])
 
 
+# --------------------------------------------------------------------------
+# Cache hasil Segmented_TPO. Mengubah tampilan (warna, garis, footprint, zona,
+# subplot) tidak perlu menghitung ulang profil selama data dan tick-nya sama.
+# --------------------------------------------------------------------------
+_SEGMENT_CACHE: "OrderedDict[tuple, list]" = OrderedDict()
+_AGG_CACHE: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
+_SEGMENT_CACHE_MAX = 24
+_AGG_CACHE_MAX = 2
+_CACHE_LOCK = threading.Lock()
+
+
+def _fingerprint(df, columns: tuple) -> tuple:
+    """Sidik jari isi data: jumlah baris, waktu awal/akhir, dan hash kolom yang dipakai."""
+    if df is None or df.empty:
+        return (0,)
+    cols = [c for c in columns if c in df.columns]
+    digest = hashlib.sha1()
+    for c in cols:
+        values = df[c]
+        digest.update(f"{c}:{values.dtype}".encode())          # tipe & zona waktu ikut dibedakan
+        if isinstance(values.dtype, pd.CategoricalDtype):
+            digest.update(repr(list(values.cat.categories)).encode())
+            digest.update(np.ascontiguousarray(values.cat.codes.to_numpy()))
+        elif values.dtype.kind == "M":
+            digest.update(np.ascontiguousarray(values.array.asi8))
+        elif values.dtype.kind in "biuf":
+            digest.update(np.ascontiguousarray(values.to_numpy()))
+        else:
+            digest.update(pd.util.hash_pandas_object(values, index=False).to_numpy())
+    return (len(df), digest.hexdigest())
+
+
+def _cache_get(cache: OrderedDict, key):
+    with _CACHE_LOCK:
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+    return None
+
+
+def _cache_put(cache: OrderedDict, key, value, maxsize: int):
+    with _CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > maxsize:
+            cache.popitem(last=False)
+
+
+def _prepare_agg(df_aggTrades: pd.DataFrame, key: tuple) -> pd.DataFrame:
+    """aggTrades ringkas: konversi is_buyer_maker -> volume Bear/Bull cukup sekali."""
+    cached = _cache_get(_AGG_CACHE, key)
+    if cached is not None:
+        return cached
+    maker_str = df_aggTrades['is_buyer_maker'].astype(str).str.lower()
+    quantity = df_aggTrades['quantity'].to_numpy()
+    out = pd.DataFrame({
+        'datetime': df_aggTrades['datetime'].array,
+        'price'   : df_aggTrades['price'].to_numpy(),
+        'quantity': quantity,
+        'vol_bear': np.where(maker_str.isin(['true', '1', 't']), quantity, 0.0),
+        'vol_bull': np.where(maker_str.isin(['false', '0', 'f']), quantity, 0.0),
+    })
+    _cache_put(_AGG_CACHE, key, out, _AGG_CACHE_MAX)
+    return out
+
+
 def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: int, va_percent: int, hours:int=24, df_aggTrades:pd.DataFrame=None, minutes: float | None = None, dev_split: bool = False)->list[dict]:
     """Pecah sesi menjadi segmen TPO/VP/Footprint.
 
@@ -69,6 +139,21 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         minutes: panjang segmen dalam menit (drill-down: 60 = per jam,
                  15 = per 15 menit, 1 = per menit). Kalau diisi, menimpa `hours`.
     """
+    key_agg = _fingerprint(df_aggTrades, ('datetime', 'price', 'quantity', 'is_buyer_maker'))
+    key = (symbol, block_size, ticks_per_row, va_percent, hours, minutes, dev_split, key_agg,
+           _fingerprint(df_Session, ('datetime', 'open', 'high', 'low', 'close', 'volume')))
+    results = _cache_get(_SEGMENT_CACHE, key)
+    if results is None:
+        if df_aggTrades is not None and not df_aggTrades.empty:
+            df_aggTrades = _prepare_agg(df_aggTrades, key_agg)
+        results = _compute_segments(df_Session, symbol, block_size, ticks_per_row, va_percent,
+                                    hours, df_aggTrades, minutes, dev_split)
+        _cache_put(_SEGMENT_CACHE, key, results, _SEGMENT_CACHE_MAX)
+    # salinan dangkal: pemanggil boleh mengganti isi dict tanpa merusak cache
+    return [dict(item) for item in results]
+
+
+def _compute_segments(df_Session, symbol, block_size, ticks_per_row, va_percent, hours, df_aggTrades, minutes, dev_split) -> list[dict]:
     if minutes is not None:
         segment_minutes = max(1.0, min(float(minutes), 24 * 60.0))
     else:
@@ -77,6 +162,8 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         segment_minutes = float(hours) * 60.0
   
     tpo_results = []
+    agg_sorted  = (df_aggTrades is not None and not df_aggTrades.empty
+                   and df_aggTrades['datetime'].is_monotonic_increasing)
     loop_time   = f'{segment_minutes}min'
 
     loop_block_size = f'{segment_block_minutes(segment_minutes)}min'
@@ -104,11 +191,14 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
         if not df_chunk.empty:
             
             chunk_agg_copy = pd.DataFrame()
-            
             if df_aggTrades is not None and not df_aggTrades.empty:
-                mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
-                chunk_agg1 = df_aggTrades.loc[mask_agg]
-                chunk_agg_copy = chunk_agg1.copy()
+                if agg_sorted:
+                    lo = df_aggTrades['datetime'].searchsorted(current_tpo_start, side='left')
+                    hi = df_aggTrades['datetime'].searchsorted(current_tpo_end, side='left')
+                    chunk_agg_copy = df_aggTrades.iloc[lo:hi]
+                else:
+                    mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
+                    chunk_agg_copy = df_aggTrades.loc[mask_agg]
             
             tpo = Ultra_TPO(df_chunk, symbol, loop_block_size, ticks_per_row, va_percent, chunk_agg_copy, dev_split)
             # Simpan VP versi CANDLE (bullish -> sisi Bull, bearish -> sisi Bear)
@@ -121,8 +211,7 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
             # ====================================================================
             
             if df_aggTrades is not None and not df_aggTrades.empty:
-                mask_agg = (df_aggTrades['datetime'] >= current_tpo_start) & (df_aggTrades['datetime'] < current_tpo_end)
-                chunk_agg = df_aggTrades.loc[mask_agg]
+                chunk_agg = chunk_agg_copy
                 
                 # print(current_tpo_start, flush=True)
                 
@@ -133,11 +222,7 @@ def Segmented_TPO(df_Session: pd.DataFrame, symbol: str, block_size: str, ticks_
                     # 1. Bulatkan harga aggTrades agar BISA DICOCOKKAN dengan keys Ultra_TPO
                     chunk_agg['matched_key'] = (np.ceil(chunk_agg['price'] / row_size) * row_size).astype(int)
                     
-                    # 2. Sanitasi Boolean
-                    maker_str = chunk_agg['is_buyer_maker'].astype(str).str.lower()
-                    
-                    chunk_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), chunk_agg['quantity'], 0.0)
-                    chunk_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), chunk_agg['quantity'], 0.0)
+                    # 2. vol_bear / vol_bull sudah disiapkan di _prepare_agg
                     
                     # 3. Jumlahkan secara kilat menggunakan kunci yang sudah dibulatkan
                     grouped = chunk_agg.groupby('matched_key')[['vol_bull', 'vol_bear', 'quantity']].sum()
@@ -299,9 +384,10 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         df_agg['price_level'] = (np.ceil(df_agg['price'] / row_size) * row_size).astype(int)
         df_agg['bracket_time'] = df_agg['datetime'].dt.floor(block_size)
         
-        maker_str = df_agg['is_buyer_maker'].astype(str).str.lower()
-        df_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), df_agg['quantity'], 0.0)
-        df_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), df_agg['quantity'], 0.0)
+        if 'vol_bear' not in df_agg.columns:
+            maker_str = df_agg['is_buyer_maker'].astype(str).str.lower()
+            df_agg['vol_bear'] = np.where(maker_str.isin(['true', '1', 't']), df_agg['quantity'], 0.0)
+            df_agg['vol_bull'] = np.where(maker_str.isin(['false', '0', 'f']), df_agg['quantity'], 0.0)
         
         grouped_agg = df_agg.groupby(['price_level', 'bracket_time'])[['vol_bull', 'vol_bear', 'quantity']].sum()
         agg_vol_dict = grouped_agg.to_dict('index')

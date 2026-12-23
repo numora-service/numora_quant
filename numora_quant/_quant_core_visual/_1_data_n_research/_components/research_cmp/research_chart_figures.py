@@ -190,6 +190,7 @@ def Deep_Chart(
             Footprint_Figure,
             Imbalance_Zone_Figure,
         )
+        from numora_quant._quant_core_visual._1_data_n_research.figures.figure_batch import FigureBatch
         
         from numora_quant._quant_core_calculation._1_data_n_research.features.price_level import get_row_size
 
@@ -305,6 +306,9 @@ def Deep_Chart(
         else:
             vp_seg_results, vp_session_results = tpo_results, session_results
 
+        # Semua trace/shape ditampung dulu, dipasang sekali di akhir (jauh lebih cepat)
+        fig = FigureBatch(fig)
+
         # 1) TPO (per segmen atau 1 session)
         if show_tpo:
             if tpo_scope == "session":
@@ -402,6 +406,8 @@ def Deep_Chart(
                 if fp_merged and len(df_1D) > 0:
                     fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
                 fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb, style=fp_style, candles=df_1D)
+
+        fig = fig.build()
 
     return fig
 

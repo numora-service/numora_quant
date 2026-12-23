@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import reflex as rx
 import pandas as pd
@@ -6,6 +7,7 @@ import plotly.graph_objects as go
 
 
 # from reflex.components.plotly.plotly import Point 
+from functools import lru_cache
 from typing import Any, List, Dict
 
 from datetime import datetime, date, timedelta      
@@ -49,6 +51,21 @@ def build_line_style(opts: dict):
                 width=opts[f"{k}_Width"], dash=opts[f"{k}_Dash"])
         for k in ("POC", "VAH", "VAL")
     }
+
+
+_AGG_COLUMNS = ["datetime", "price", "quantity", "is_buyer_maker"]
+
+
+@lru_cache(maxsize=2)
+def _read_aggtrades_cached(path: str, mtime_ns: int) -> pd.DataFrame:
+    df = pd.read_parquet(path, columns=_AGG_COLUMNS)
+    df["is_buyer_maker"] = df["is_buyer_maker"].astype("category")   # jauh lebih hemat memori
+    return df
+
+
+def read_aggtrades(path) -> pd.DataFrame:
+    """aggTrades satu hari, di-cache. File yang diunduh ulang (mtime berubah) dibaca lagi."""
+    return _read_aggtrades_cached(str(path), os.stat(path).st_mtime_ns)
 
 
 class Chart_State(rx.State):
@@ -459,7 +476,7 @@ class Chart_State(rx.State):
                 
                 if agg_path.exists():
                     # Load secepat kilat menggunakan pandas parquet
-                    df_agg_day = pd.read_parquet(agg_path)
+                    df_agg_day = read_aggtrades(agg_path)
                     
                     # print("df_agg_day",df_agg_day)
                     
@@ -595,7 +612,7 @@ class Chart_State(rx.State):
         day_str  = self.Monthly_Dataframe.iloc[idx]['datetime'].strftime("%Y-%m-%d")
         agg_path = DATA_DIR_BASE / "BTCUSDT" / "futures" / "aggtrades" / f"{day_str}.parquet"
         if agg_path.exists():
-            df_agg = pd.read_parquet(agg_path)
+            df_agg = read_aggtrades(agg_path)
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()
             if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1) and not agg_df.empty:
                 a_ofs  = ((agg_df['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)

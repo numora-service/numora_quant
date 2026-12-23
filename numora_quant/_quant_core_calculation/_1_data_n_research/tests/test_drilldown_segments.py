@@ -98,3 +98,55 @@ def test_imbalance_zones_start_and_end():
     zones = imbalance_zones(item, 3.0, end)
     assert ("bear", 100, t[0], t[2]) in zones
     assert [z for z in zones if z[0] == "bull"] == []
+
+
+def test_figure_batch_sama_dengan_penambahan_satu_per_satu():
+    import json
+
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    from numora_quant._quant_core_visual._1_data_n_research.figures.figure_batch import FigureBatch
+
+    def isi(target):
+        target.add_trace(go.Bar(x=[1, 2], y=[3, 4], orientation="h"), row=1, col=2)
+        target.add_trace(go.Scatter(x=[1], y=[2]), row=1, col=1)
+        target.add_shape(type="line", xref="x1", yref="y1", x0=0, x1=1, y0=1, y1=1, line=dict(width=1))
+        target.add_annotation(x=1, y=1, text="a", showarrow=False)
+
+    def dasar():
+        fig = make_subplots(rows=1, cols=2, shared_yaxes=True)
+        fig.add_hline(y=1, row=1, col="all")
+        return fig
+
+    langsung = dasar()
+    isi(langsung)
+    batch = FigureBatch(dasar())
+    isi(batch)
+    assert json.loads(batch.build().to_json()) == json.loads(langsung.to_json())
+
+
+def test_cache_segmented_tpo_ikut_berubah_saat_data_berubah():
+    from numora_quant._quant_core_calculation._1_data_n_research.features import _tpo_compute as tc
+
+    t = pd.date_range("2026-04-01 08:00", periods=60, freq="1min", tz="Asia/Makassar")
+    k = pd.DataFrame(dict(datetime=t, open=100.0, high=130.0, low=90.0, close=110.0, volume=10.0))
+    agg = pd.DataFrame(dict(datetime=t, price=100.0, quantity=1.0, is_buyer_maker="true"))
+    args = ("BTCUSDT", "30min", 100, 70)
+
+    def total_bear(a):
+        hasil = tc.Segmented_TPO(k, *args, df_aggTrades=a, minutes=60)
+        return sum(sum(r["VP_Values_Bear"]) for r in hasil)
+
+    assert total_bear(agg) == 60
+    assert total_bear(agg.copy()) == 60            # dari cache
+    ubah = agg.copy()
+    ubah.loc[0, "quantity"] = 5.0
+    assert total_bear(ubah) == 64                  # data berubah -> dihitung ulang
+    beli = agg.copy()
+    beli["is_buyer_maker"] = beli["is_buyer_maker"].astype("category").cat.rename_categories({"true": "false"})
+    assert total_bear(beli) == 0
+
+    pertama = tc.Segmented_TPO(k, *args, df_aggTrades=agg, minutes=60)
+    pertama[0]["Anchor_Time"] = "diubah"
+    assert tc.Segmented_TPO(k, *args, df_aggTrades=agg, minutes=60)[0]["Anchor_Time"] != "diubah"
