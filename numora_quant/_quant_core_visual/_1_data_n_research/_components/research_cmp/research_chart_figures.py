@@ -148,11 +148,15 @@ def Deep_Chart(
         c_high  = pd.concat([g["_cvd"].max(), c_open], axis=1).max(axis=1)
         c_low   = pd.concat([g["_cvd"].min(), c_open], axis=1).min(axis=1)
         c_x     = t_res.iloc[c_open.index]
+        cvd_colors = TPO_Settings.get("CVD_Colors") or {}
+        cvd_up, cvd_down = cvd_colors.get("up", "#26A69A"), cvd_colors.get("down", "#EF5350")
+        def _rgba(c, a):
+            return f"rgba({int(c[1:3], 16)},{int(c[3:5], 16)},{int(c[5:7], 16)},{a})"
         fig.add_trace(go.Candlestick(
             x=c_x, open=c_open.values, high=c_high.values, low=c_low.values, close=c_close.values,
             name="CVD", showlegend=False,
-            increasing_line_color="#26A69A", decreasing_line_color="#EF5350",
-            increasing_fillcolor="rgba(38,166,154,0.55)", decreasing_fillcolor="rgba(239,83,80,0.55)",
+            increasing_line_color=cvd_up, decreasing_line_color=cvd_down,
+            increasing_fillcolor=_rgba(cvd_up, 0.55), decreasing_fillcolor=_rgba(cvd_down, 0.55),
             hoverinfo="x+y",
         ), row=2, col=1)
         fig.update_xaxes(matches="x", row=2, col=1, rangeslider_visible=False)
@@ -285,7 +289,14 @@ def Deep_Chart(
         imb_ratio = float(TPO_Settings.get("Imbalance_Pct") or 300) / 100.0
         sub_imb   = imb_ratio if TPO_Settings.get("Sub_Imbalance", True) else None
         fp_style  = TPO_Settings.get("FP_Style", "dynamic")
-        styles = TPO_Settings.get("Line_Style")  # None = gaya garis bawaan
+        styles = TPO_Settings.get("Line_Style")  # None = gaya garis bawaan (TPO)
+        vp_styles = TPO_Settings["VP_Line_Style"] if "VP_Line_Style" in TPO_Settings else styles
+        vp_colors    = TPO_Settings.get("VP_Colors")      # None = warna bawaan
+        fp_colors    = TPO_Settings.get("FP_Colors")
+        delta_colors = TPO_Settings.get("Delta_Colors")
+        fp_text      = int(TPO_Settings.get("FP_Text_Size") or 11)
+        show_delta   = bool(TPO_Settings.get("Show_Delta", False))
+        delta_source = TPO_Settings.get("Delta_Source", vp_source)
         need_session   = (show_tpo and tpo_scope == "session") or (show_vp and vp_scope == "session") \
                          or (dev_tpo and tpo_scope == "session") or (dev_vp and vp_scope == "session")\
                          or ((show_median or dev_median) and tpo_scope == "session") \
@@ -293,7 +304,14 @@ def Deep_Chart(
                          or sub_tpo or sub_vp or sub_delta
         use_window = need_session and window_minutes > segment_minutes + 0.5
         dev_split_vp = segment_dev_split
-        ticks_sub    = _clamp_ticks(TPO_Settings.get("Sub_Ticks") or ticks_tpo)
+        # Tiap indikator punya tick sendiri, untuk segmen dan untuk panel session
+        def _sub_ticks(key: str) -> int:
+            return _clamp_ticks(TPO_Settings.get(key) or TPO_Settings.get("Sub_Ticks") or ticks_tpo)
+        ticks_fp    = _clamp_ticks(TPO_Settings.get("FP_Ticks_Per_Row") or ticks_tpo)
+        ticks_delta = _clamp_ticks(TPO_Settings.get("Delta_Ticks_Per_Row") or ticks_vp)
+
+        def _per_segment(ticks: int) -> list:
+            return tpo_results if ticks == ticks_tpo else _segmented(ticks, segment_minutes, False)
         if use_window:
             session_results = _segmented(ticks_tpo, window_minutes, dev_split_vp and ticks_vp == ticks_tpo)
         else:
@@ -325,11 +343,16 @@ def Deep_Chart(
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
                                         center_lines=False,
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=styles)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors)
             else:
                 fig = VP_Segment_Figure(fig, vp_seg_results, segment_minutes, 1,
                                         lines_only=(vp_style == "lines"),
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=styles)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors)
+
+        # 2b) Volume Delta per segmen (indikator sendiri)
+        if show_delta:
+            fig = VP_Segment_Figure(fig, _per_segment(ticks_delta), segment_minutes, 1, mode="delta",
+                                    source=delta_source, va_percent=va_pct, colors=delta_colors)
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:
@@ -337,7 +360,7 @@ def Deep_Chart(
         if dev_vp or dev_bull_on or dev_bear_on:
             fig = Developing_Figure(fig, vp_session_results if vp_scope == "session" else vp_seg_results,
                                     False, (dev_vp and vp_mode != "split"), 1, vp_split=False,
-                                    show_bull=dev_bull_on, show_bear=dev_bear_on, styles=styles)
+                                    show_bull=dev_bull_on, show_bear=dev_bear_on, styles=vp_styles)
         # Median TPO (statis per segmen / session) dan developing median
         if show_median:
             if tpo_scope == "session":
@@ -348,64 +371,72 @@ def Deep_Chart(
             fig = Developing_Figure(fig, session_results if tpo_scope == "session" else tpo_results,
                                     False, False, 1, show_median=True, styles=styles)
 
-        # 3b) Ringkasan session di subplot kanan: TPO / VP / Delta (tick sendiri)
-        if sub_tpo or sub_vp or sub_delta:
-            sub_separate = bool(TPO_Settings.get("Sub_Separate")) and full_window_minutes > 60.0
-            if sub_separate:
-                sub_src = _segmented(ticks_sub, 60.0, False)
-            elif window_minutes != full_window_minutes:
+        # 3b) Ringkasan session di subplot kanan: VP / TPO / Delta, tick masing-masing
+        def _sub_source(ticks: int, separate: bool) -> list:
+            if separate:
+                return _segmented(ticks, 60.0, False)
+            if window_minutes != full_window_minutes:
                 # profil per jam aktif -> ringkasan subplot tetap gabungan seluruh jendela
-                sub_src = _segmented(ticks_sub, full_window_minutes, False)
-            elif ticks_sub == ticks_tpo:
-                sub_src = session_results if use_window else tpo_results
-            elif ticks_sub == ticks_vp and (show_vp or dev_vp or segment_dev_split):
-                sub_src = vp_session_results if use_window else vp_seg_results
-            else:
-                sub_src = _segmented(ticks_sub, window_minutes if use_window else segment_minutes, False)
-            if sub_src:
-                sub_anchor = df_1D["datetime"].iloc[0] if len(df_1D) > 0 else sub_src[0]["Anchor_Time"]
-                per_group  = int(sub_tpo) + int(sub_vp) + int(sub_delta)
+                return _segmented(ticks, full_window_minutes, False)
+            if ticks == ticks_tpo:
+                return session_results if use_window else tpo_results
+            if ticks == ticks_vp and (show_vp or dev_vp or segment_dev_split):
+                return vp_session_results if use_window else vp_seg_results
+            return _segmented(ticks, window_minutes if use_window else segment_minutes, False)
+
+        panels = []   # (kwargs Subplot_Session_Figure, tick)
+        if sub_vp:
+            panels.append((dict(show_vp=True, source=vp_source, styles=vp_styles), _sub_ticks("VP_Sub_Ticks")))
+        if sub_tpo:
+            panels.append((dict(show_tpo=True, styles=styles), _sub_ticks("TPO_Sub_Ticks")))
+        if sub_delta:
+            panels.append((dict(show_delta=True, source=delta_source, delta_colors=delta_colors), _sub_ticks("Delta_Sub_Ticks")))
+
+        if panels:
+            sub_separate = bool(TPO_Settings.get("Sub_Separate")) and full_window_minutes > 60.0
+            sources = [_sub_source(t, sub_separate) for _, t in panels]
+            if all(sources):
+                sub_anchor = df_1D["datetime"].iloc[0] if len(df_1D) > 0 else sources[0][0]["Anchor_Time"]
                 if sub_separate:
                     # satu grup panel per jam terpilih yang punya data, disusun ke kanan
-                    for gi, hour_item in enumerate([r for r in sub_src if r.get("Price_Index")]):
-                        fig = Subplot_Session_Figure(fig, hour_item, sub_anchor, 2,
-                                                     first_slot=(1 if sub_fp else 0) + gi * per_group,
-                                                     show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
-                                                     source=vp_source, va_percent=va_pct, styles=styles,
-                                                     label=pd.to_datetime(hour_item["Anchor_Time"]).strftime("%H:%M"))
+                    groups = list(zip(*[[r for r in src if r.get("Price_Index")] for src in sources]))
                 else:
-                    sub_item   = sub_src[0] if len(sub_src) == 1 else (Merge_Segments(sub_src, va_pct)[0])
-                    fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2, first_slot=(1 if sub_fp else 0),
-                                                 show_tpo=sub_tpo, show_vp=sub_vp, show_delta=sub_delta,
-                                                 source=vp_source, va_percent=va_pct, styles=styles)
+                    groups = [tuple(src[0] if len(src) == 1 else Merge_Segments(src, va_pct)[0] for src in sources)]
+                for gi, items in enumerate(groups):
+                    for pi, ((kw, _), sub_item) in enumerate(zip(panels, items)):
+                        label = pd.to_datetime(sub_item["Anchor_Time"]).strftime("%H:%M") if sub_separate else ""
+                        fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2,
+                                                     first_slot=(1 if sub_fp else 0) + gi * len(panels) + pi,
+                                                     va_percent=va_pct, label=label, **kw)
 
-        # 3c) Zona imbalance developing di chart harga (dihitung per sesi/jendela, bukan per candle)
+        # 3c) Zona imbalance developing di chart harga (memakai tick footprint)
         if TPO_Settings.get("Show_Imb_Zone", True):
             if use_window:
-                zone_src = _segmented(ticks_tpo, window_minutes, False)
-                fig = Imbalance_Zone_Figure(fig, zone_src, imb_ratio, window_minutes)
+                zone_src = _segmented(ticks_fp, window_minutes, False)
+                fig = Imbalance_Zone_Figure(fig, zone_src, imb_ratio, window_minutes, colors=fp_colors)
             else:
-                fig = Imbalance_Zone_Figure(fig, tpo_results, imb_ratio, segment_minutes)
+                fig = Imbalance_Zone_Figure(fig, _per_segment(ticks_fp), imb_ratio, segment_minutes, colors=fp_colors)
 
         # 4) Footprint: di candle (chart jam / menit) dan di subplot session (setting terpisah)
         if show_footprint and fp_on_candle and len(tpo_results) > 1:
             # footprint penuh per candle (chart per jam / per menit)
-            fig = Footprint_Figure(fig, tpo_results, segment_hours * 2, 1, style=fp_style, candles=DataFrame_Resample)
+            fig = Footprint_Figure(fig, _per_segment(ticks_fp), segment_hours * 2, 1, style=fp_style,
+                                   candles=DataFrame_Resample, colors=fp_colors, text_size=fp_text)
         if sub_fp:
-            # Footprint subplot memakai tick subplot (Sub_Ticks), bukan tick TPO
-            if ticks_sub == ticks_tpo:
+            ticks_fps = _sub_ticks("FP_Sub_Ticks")
+            if ticks_fps == ticks_tpo:
                 fp_src = tpo_results
-            elif ticks_sub == ticks_vp and vp_seg_results is not tpo_results:
+            elif ticks_fps == ticks_vp and vp_seg_results is not tpo_results:
                 fp_src = vp_seg_results
             else:
-                fp_src = _segmented(ticks_sub, segment_minutes, False)
-            if segment_minutes >= 1440:
-                fig = Footprint_Figure(fig, fp_src, segment_hours, 2, imbalance_ratio=sub_imb, style=fp_style, candles=df_1D)
-            else:
-                fp_merged = Merge_Segments(fp_src, va_pct)
-                if fp_merged and len(df_1D) > 0:
-                    fp_merged[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
-                fig = Footprint_Figure(fig, fp_merged, 24, 2, imbalance_ratio=sub_imb, style=fp_style, candles=df_1D)
+                fp_src = _segmented(ticks_fps, segment_minutes, False)
+            if segment_minutes < 1440:
+                fp_src = Merge_Segments(fp_src, va_pct)
+                if fp_src and len(df_1D) > 0:
+                    fp_src[0]["Anchor_Time"] = df_1D["datetime"].iloc[0]
+            fig = Footprint_Figure(fig, fp_src, segment_hours if segment_minutes >= 1440 else 24, 2,
+                                   imbalance_ratio=sub_imb, style=fp_style, candles=df_1D,
+                                   colors=fp_colors, text_size=fp_text)
 
         fig = fig.build()
 
