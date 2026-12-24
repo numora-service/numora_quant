@@ -8,8 +8,8 @@ import plotly.graph_objects as go
 import reflex as rx
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import seasonality as sn
-from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.chart_loader import (
-    load_daily_history,
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.seasonal_store import (
+    load_seasonal,
 )
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.feature_adapter import (
     DATA_DIR_BASE,
@@ -54,13 +54,10 @@ class Seasonal_State(rx.State):
         self.Loading = True
         yield
         try:
-            daily = await asyncio.to_thread(load_daily_history, DATA_DIR_BASE)
-            if len(daily) < 30:
-                self.Info = "Data harian belum ada."
+            days = await asyncio.to_thread(load_seasonal, DATA_DIR_BASE)
+            if days.empty:
+                self.Info = "Data harian belum ada (minimal 30 hari)."
             else:
-                days = sn.daily_returns(daily)
-                # tahun dengan data < 30 hari (mis. hanya 31-12) tidak bermakna
-                days = days[days.groupby("year")["ret"].transform("size") >= 30].reset_index(drop=True)
                 self._days = days
                 self.Years = [str(y) for y in sorted(days["year"].unique())]
                 if self.Year_From not in self.Years:
