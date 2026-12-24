@@ -13,10 +13,11 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", 
 
 
 def daily_returns(daily: pd.DataFrame) -> pd.DataFrame:
-    """Kolom: date, open, close, ret, year, month, weekday (0=Senin)."""
+    """Kolom: date, open, close, ret, range (volatilitas %), year, month, weekday (0=Senin)."""
     df = daily.sort_values("datetime")
     date = pd.to_datetime(df["datetime"], utc=True).dt.tz_localize(None).dt.normalize()
     out = pd.DataFrame({"date": date, "open": df["open"].astype(float), "close": df["close"].astype(float)})
+    out["range"] = (df["high"].astype(float) - df["low"].astype(float)) / out["open"] * 100
     out = out.drop_duplicates("date", keep="last").reset_index(drop=True)
     out["ret"] = (out["close"] / out["open"] - 1) * 100
     out["year"], out["month"] = out["date"].dt.year, out["date"].dt.month
@@ -37,6 +38,20 @@ def period_returns(days: pd.DataFrame, by: str) -> pd.DataFrame:
         rows.append({"year": year, "month": month, "days": len(g), "full": bool(full),
                      "ret": (g["close"].iloc[-1] / g["open"].iloc[0] - 1) * 100})
     return pd.DataFrame(rows, columns=["year", "month", "days", "full", "ret"])
+
+
+def hourly_bars(minute: pd.DataFrame) -> pd.DataFrame:
+    """1m -> per jam: datetime (UTC), range (%). Jam dengan < 50 menit data dibuang."""
+    df = minute.drop_duplicates("datetime").sort_values("datetime")
+    g = df.groupby(df["datetime"].dt.floor("h"))
+    out = g.agg(open=("open", "first"), high=("high", "max"), low=("low", "min"), n=("open", "size"))
+    out = out[out["n"] >= 50]
+    return pd.DataFrame({"datetime": out.index, "range": ((out["high"] - out["low"]) / out["open"] * 100).values})
+
+
+def volatility(df: pd.DataFrame, by: str | list[str]) -> pd.DataFrame:
+    """Rata-rata, median, dan jumlah sampel kolom ``range`` per kelompok."""
+    return df.groupby(by)["range"].agg(mean="mean", median="median", n="size").reset_index()
 
 
 def longest_streak(values, green: bool = True) -> int:
@@ -62,6 +77,7 @@ def summarize(values, base_rate: float) -> dict:
     return {
         "n": n,
         "pct_green": 100 * green / n if n else 0.0,
+        "pct_red": 100 * int((v < 0).sum()) / n if n else 0.0,
         "mean": float(v.mean()) if n else 0.0,
         "median": float(v.median()) if n else 0.0,
         "streak_green": longest_streak(v, True),

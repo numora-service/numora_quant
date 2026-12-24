@@ -21,3 +21,16 @@ def test_saved_once_then_rebuilt_when_data_arrives(tmp_path, offline, monkeypatc
 
     (out / "daily.parquet").write_bytes(b"rusak")
     assert len(ss.load_seasonal(tmp_path)) == 41 and len(calls) == 3
+
+
+def test_hourly_reads_only_new_files(tmp_path, monkeypatch):
+    _write(tmp_path, "1m", "2020-01-01", _klines("2020-01-01", 1440, "1min"))
+    assert len(ss.load_hourly(tmp_path)) == 24
+    assert round(ss.load_hourly(tmp_path)["range"].iloc[0], 6) == 2.0        # (101 - 99) / 100
+
+    read = []
+    original = ss.pd.read_parquet
+    monkeypatch.setattr(ss.pd, "read_parquet", lambda p, *a, **k: read.append(p.name) or original(p, *a, **k))
+    _write(tmp_path, "1m", "2020-01-02", _klines("2020-01-02", 90, "1min"))   # jam kedua hanya 30 menit
+    assert len(ss.load_hourly(tmp_path)) == 25
+    assert "2020-01-02.parquet" in read and "2020-01-01.parquet" not in read

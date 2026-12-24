@@ -8,7 +8,7 @@ from .test_chart_loader import _klines, _write, offline  # noqa: F401
 
 def _days(start, periods):
     t = pd.date_range(start, periods=periods, freq="D", tz="UTC")
-    return pd.DataFrame({"datetime": t, "open": 100.0, "close": [101.0 if i % 2 == 0 else 99.0 for i in range(periods)]})
+    return pd.DataFrame({"datetime": t, "open": 100.0, "high": 102.0, "low": 98.0, "close": [101.0 if i % 2 == 0 else 99.0 for i in range(periods)]})
 
 
 def test_returns_weekday_and_periods():
