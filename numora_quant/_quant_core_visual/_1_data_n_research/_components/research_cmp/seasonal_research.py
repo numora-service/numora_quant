@@ -22,6 +22,8 @@ HEADERS = ["", "Jumlah", "% hijau", "% merah", "Rata-rata", "Median", "Hijau ber
 METRIC_GREEN, METRIC_RED, METRIC_MEAN = "% hijau", "% merah", "Rata-rata return"
 VIEW_RETURN, VIEW_VOL = "Return", "Volatilitas"
 VOL_HEADERS = ["", "Jumlah", "Rata-rata range", "Median range"]
+YEAR_HEADERS = ["Tahun", "Jumlah hari", "Rata-rata range harian", "Median range harian", "Rata-rata range 1 jam"]
+ALL_LABEL = "Semua"
 HOURS = [f"{h:02d}" for h in range(24)]
 RGB_GREEN, RGB_RED, RGB_VOL = "38,166,154", "239,83,80", "255,167,38"
 
@@ -274,6 +276,33 @@ class Seasonal_State(rx.State):
             return h
         return h[(h["year"] >= int(self.Year_From)) & (h["year"] <= int(self.Year_To))]
 
+    def _year_stats(self) -> list[tuple]:
+        """(label, jumlah hari, rata-rata, median, rata-rata per jam) tiap tahun lalu keseluruhan."""
+        d = self._range()
+        if d.empty:
+            return []
+        h = self._hour_range()
+        groups = [(str(y), g, y) for y, g in d.groupby("year")] + [(ALL_LABEL, d, None)]
+        rows = []
+        for label, g, year in groups:
+            hours = h if year is None or h.empty else h[h["year"] == year]
+            rows.append((label, len(g), float(g["range"].mean()), float(g["range"].median()),
+                         None if hours.empty else float(hours["range"].mean())))
+        return rows
+
+    @rx.var
+    def Vol_Year_Rows(self) -> list[list[str]]:
+        return [[label, str(n), f"{mean:.2f}%", f"{median:.2f}%", "-" if hour is None else f"{hour:.2f}%"]
+                for label, n, mean, median, hour in self._year_stats()]
+
+    @rx.var
+    def Vol_Year_Profile(self) -> go.Figure:
+        rows = self._year_stats()
+        if not rows:
+            return go.Figure()
+        stats = pd.DataFrame({"idx": range(len(rows)), "mean": [r[2] for r in rows]})
+        return _profile([r[0] for r in rows], stats, "idx", 60 + 30 * len(rows))
+
     @rx.var
     def Vol_Month_Figure(self) -> go.Figure:
         d = self._range()
@@ -393,6 +422,10 @@ def _segment(options: list[str], value, on_change) -> rx.Component:
 
 def _volatility_view() -> rx.Component:
     return rx.vstack(
+        _card("Rata-rata volatilitas per tahun dan keseluruhan", _plot(Seasonal_State.Vol_Year_Profile),
+              _table(Seasonal_State.Vol_Year_Rows, YEAR_HEADERS),
+              rx.text("Grafik memakai rata-rata range harian. Baris Semua mengikuti pilihan Dari dan Sampai.",
+                      size="2", color="gray")),
         _card("Volatilitas bulanan (rata-rata range harian)", _plot(Seasonal_State.Vol_Month_Figure),
               rx.text("Profil per nama bulan", size="2", margin_top="12px"),
               _plot(Seasonal_State.Vol_Month_Profile),
