@@ -118,6 +118,24 @@ def add_relative_volume(days: pd.DataFrame) -> pd.DataFrame:
     return days
 
 
+def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
+    """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
+
+    Dibandingkan menurut angka yang tampil, jadi nilai kembar ikut ditandai;
+    kolom yang semua nilainya sama tidak ditandai.
+    """
+    out = [[[cell, ""] for cell in row] for row in rows]
+    for col in range(1, len(rows[0]) if rows else 0):
+        values = {i: float(row[col].rstrip("%")) for i, row in enumerate(rows) if row[col] != "-"}
+        if len(set(values.values())) < 2:
+            continue
+        top = max(values.values())
+        for i, v in values.items():
+            if v == top:
+                out[i][col][1] = "1"
+    return out
+
+
 def fit_day_types(days: pd.DataFrame, features: list[str], year_from: int, year_to: int,
                   n_clusters: int = 0, seed: int = 42) -> dict:
     """Latih GMM pada tahun latih saja, lalu terapkan ke semua hari.

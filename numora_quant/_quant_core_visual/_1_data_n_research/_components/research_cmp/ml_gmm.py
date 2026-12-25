@@ -67,7 +67,8 @@ class GMM_State(rx.State):
     Cluster_Chips : list[list[str]] = []      # [nilai, label, warna] tombol filter
     Guide_Rows  : list[list[str]] = []
     Table_Head  : list[str] = []
-    Table_Rows  : list[list[str]] = []
+    Table_Rows  : list[list[list[str]]] = []      # sel = [teks, "1" bila terbesar di kolom]
+    Mark_Alpha  : str = "0.35"                    # opacity tanda nilai terbesar (0-1)
     Version     : int = 0
     Search      : str = ""      # saring daftar tanggal, mis. 2024-03
     Page        : int = 1
@@ -77,7 +78,7 @@ class GMM_State(rx.State):
 
     _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
-                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob")
+                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP)
@@ -122,6 +123,13 @@ class GMM_State(rx.State):
         if self.Pick_From != ALL:
             keep &= days["cluster"] == int(self.Pick_From) - 1
         return days.loc[keep, ["date", "cluster", "prob"]].sort_values("date", ascending=False)
+
+    @rx.var
+    def Mark_Level(self) -> float:
+        try:
+            return min(max(float(self.Mark_Alpha), 0.0), 1.0)
+        except ValueError:
+            return 0.35
 
     @rx.var
     def Day_Pages(self) -> int:
@@ -213,7 +221,7 @@ class GMM_State(rx.State):
                 continue
             rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
                          f"{(g['close'] > g['open']).mean():.0%}"] + [f"{g[f].mean():.2f}" for f in features])
-        self.Table_Rows = rows
+        self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok. Nomor kecil = porsi lebih besar di data latih."],
             ["Hari (semua)", "Jumlah hari di kelompok itu, seluruh data."],
@@ -517,10 +525,19 @@ def _saved_days() -> rx.Component:
 
 def _table() -> rx.Component:
     s = GMM_State
+
+    def cell(c):
+        top = c[1] == "1"
+        return rx.table.cell(
+            c[0],
+            background=rx.cond(top, f"rgba(255,167,38,{s.Mark_Level})", "transparent"),   # warna Volatility Profile
+            color=rx.cond(top & (s.Mark_Level > 0.55), "#131722", "inherit"),              # tetap terbaca
+        )
+
     return rx.box(
         rx.table.root(
             rx.table.header(rx.table.row(rx.foreach(s.Table_Head, lambda h: rx.table.column_header_cell(h)))),
-            rx.table.body(rx.foreach(s.Table_Rows, lambda r: rx.table.row(rx.foreach(r, lambda c: rx.table.cell(c))))),
+            rx.table.body(rx.foreach(s.Table_Rows, lambda r: rx.table.row(rx.foreach(r, cell)))),
             size="1", variant="surface",
         ),
         overflow_x="auto", width="100%",
@@ -553,6 +570,10 @@ def machine_learning() -> rx.Component:
                 ),
                 rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
                 _guide(),
+                rx.flex(
+                    _field("Opacity tanda nilai terbesar (0-1)", "Mark_Alpha", s.Mark_Alpha, "200px"),
+                    spacing="3", align="end",
+                ),
                 _table(),
                 _saved_days(),
                 width="100%", spacing="3", align="start",

@@ -101,3 +101,10 @@ def test_hasil_terakhir_bisa_dimuat_ulang(tmp_path):
 
 def test_setiap_fitur_punya_panduan():
     assert set(dt.GUIDE) == set(dt.LABELS)
+
+
+def test_tanda_nilai_terbesar_per_kolom():
+    rows = [["1", "10", "100%", "-0.40", "5"], ["2", "30", "100%", "-0.10", "5"], ["3", "-", "0%", "-", "5"]]
+    marked = [[c[1] for c in row] for row in dt.mark_largest(rows)]
+    assert marked == [["", "", "1", "", ""], ["", "1", "1", "1", ""], ["", "", "", "", ""]]
+    assert dt.mark_largest([]) == []
