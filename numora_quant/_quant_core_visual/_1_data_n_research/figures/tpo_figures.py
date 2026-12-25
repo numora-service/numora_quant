@@ -531,6 +531,11 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
         df = item.get("TPO_Developing")
         if df is None or len(df) == 0:
             continue
+        # Kotak harga p menempati [p - tick, p]: samakan dengan garis statis
+        # (POC/median di tengah kotak, VAH di tepi atas, VAL di tepi bawah).
+        prices = item.get("Price_Index") or []
+        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else float(item.get("row_size") or 0)
+        shift = {"poc": tick / 2, "median": tick / 2, "vah": 0.0, "val": tick}
         for kind in kinds:
             for col, name, color, dash in series[kind]:
                 if col not in df.columns:
@@ -540,9 +545,9 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
                 ls = line_style(styles, kind_, color, 1.4, dash, keep_color=sided)
                 ls["shape"] = "hv"
                 fig.add_trace(go.Scatter(
-                    x=df["datetime"], y=df[col], mode="lines", name=name,
+                    x=df["datetime"], y=df[col] - shift[col.rsplit("_", 1)[-1]], customdata=df[col], mode="lines", name=name,
                     line=ls,
-                    hovertemplate=f"{name}: %{{y:,.1f}}<extra></extra>",
+                    hovertemplate=f"{name}: %{{customdata:,.1f}}<extra></extra>",
                     showlegend=False,
                 ), row=1, col=col_index)
     return fig
