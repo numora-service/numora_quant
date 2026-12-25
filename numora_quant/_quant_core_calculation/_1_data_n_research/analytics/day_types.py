@@ -273,6 +273,25 @@ def delta_flags(days: pd.DataFrame, near: float) -> dict[str, pd.Series]:
             ABSORB_SELL: sell_low & (close_pos > 0.5), ABSORB_BUY: buy_high & (close_pos < 0.5)}
 
 
+BULLISH, BEARISH, DOJI, MIXED = "Bullish", "Bearish", "Doji", "Campuran"
+
+
+def cluster_kind(body: pd.Series, doji_max: float) -> str:
+    """Arah candle sebuah kelompok dari ``body`` = (close - open) / range tiap candle.
+
+    Doji: rata-rata BESAR body (tanpa tanda) <= ``doji_max``. Bullish / bearish: rata-rata body
+    searah dan minimal 60% candle-nya sewarna. Selain itu campuran (hijau dan merah berbody besar).
+    """
+    if body.abs().mean() <= doji_max:
+        return DOJI
+    green = (body > 0).mean()
+    if body.mean() > 0 and green >= 0.6:
+        return BULLISH
+    if body.mean() < 0 and green <= 0.4:
+        return BEARISH
+    return MIXED
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 

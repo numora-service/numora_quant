@@ -185,3 +185,11 @@ def test_menit_tanpa_transaksi_tidak_merusak(tmp_path):
     out = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=15))[-1][2]
     assert len(out) == 92 and out["date"].iloc[0] == "2024-01-01 09:00"
     assert np.isfinite(out["log_range"]).all()
+
+
+def test_arah_kelompok():
+    kind = lambda values: dt.cluster_kind(pd.Series(values), 0.25)
+    assert kind([0.6, 0.5, -0.1]) == dt.BULLISH
+    assert kind([-0.6, -0.5, 0.1]) == dt.BEARISH
+    assert kind([0.2, -0.2, 0.1]) == dt.DOJI
+    assert kind([0.8, -0.8, 0.7, -0.7]) == dt.MIXED     # rata-rata 0 tetapi bukan doji

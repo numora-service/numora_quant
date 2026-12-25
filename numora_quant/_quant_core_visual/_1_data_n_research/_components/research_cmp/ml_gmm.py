@@ -23,7 +23,13 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 )
 
 BG = "#131722"
-COLORS = ["#42A5F5", "#FFA726", "#AB47BC", "#26A69A", "#EF5350", "#FFEE58", "#8D6E63", "#EC407A", "#9CCC65", "#B0BEC5"]
+# warna mengikuti arah candle kelompok; kelompok searah dibedakan lewat tingkat warnanya
+SHADES = {
+    dt.BULLISH: ["#26A69A", "#9CCC65", "#00E676", "#00897B", "#C5E1A5"],
+    dt.BEARISH: ["#EF5350", "#EC407A", "#C62828", "#FF8A80", "#AD1457"],
+    dt.DOJI   : ["#FFA726", "#FFD54F", "#FB8C00", "#FFCC80", "#E65100"],
+    dt.MIXED  : ["#B0BEC5", "#78909C", "#ECEFF1", "#546E7A", "#90A4AE"],
+}
 AXIS_PCA, AXIS_PAIR = "PCA (semua fitur)", "Dua fitur"
 ALL = "Semua"
 LIST_ROWS = 50          # tanggal per halaman di daftar samping grafik
@@ -88,6 +94,7 @@ class GMM_State(rx.State):
     Pick_Prev   : str = ALL       # filter letak close terhadap candle kemarin
     Pick_Delta  : str = ALL       # filter level delta / kandidat absorpsi
     Near_Pct    : str = "20"      # "dekat" low / high = sekian % range
+    Doji_Pct    : str = "25"      # doji: rata-rata body kelompok <= sekian % range
 
     Running     : bool = False
     Status      : str = ""
@@ -106,9 +113,11 @@ class GMM_State(rx.State):
 
     _result     : dict = {}
     _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
+    _colors     : list = []        # warna tiap kelompok
+    _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
     _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
-                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Timeframe", "Clusters",
+                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Doji_Pct", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
@@ -143,9 +152,28 @@ class GMM_State(rx.State):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
-            if name == "Near_Pct" and self._result:
+            if name in ("Near_Pct", "Doji_Pct") and self._result:
+                self._paint()
                 self._build_table()
                 self.Version += 1
+
+    def _paint(self):
+        """Arah tiap kelompok, warnanya, dan tombol filter."""
+        days, k = self._result["days"], self._result["k"]
+        try:
+            doji_max = min(max(float(self.Doji_Pct), 0.0), 100.0) / 100
+        except ValueError:
+            doji_max = 0.25
+        kinds, colors, used = [], [], {name: 0 for name in SHADES}
+        for i in range(k):
+            body = days.loc[days["cluster"] == i, "body"]
+            kind = dt.cluster_kind(body, doji_max) if len(body) else dt.MIXED
+            kinds.append(kind)
+            colors.append(SHADES[kind][used[kind] % len(SHADES[kind])])
+            used[kind] += 1
+        self._kinds, self._colors = kinds, colors
+        self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [
+            [str(i + 1), f"K{i + 1} {kinds[i]}", colors[i]] for i in range(k)]
 
     def _near(self) -> float:
         try:
@@ -200,7 +228,7 @@ class GMM_State(rx.State):
         days = self._listed()
         page = min(max(self.Page, 1), max(1, -(-len(days) // LIST_ROWS)))
         part = days.iloc[(page - 1) * LIST_ROWS: page * LIST_ROWS]
-        return [[d, str(c + 1), f"{p:.0%}", COLORS[c]]
+        return [[d, str(c + 1), f"{p:.0%}", self._colors[c]]
                 for d, c, p in zip(part["date"], part["cluster"].astype(int), part["prob"])]
 
     @rx.event
@@ -270,7 +298,7 @@ class GMM_State(rx.State):
             self.Axis_X = self.Feature_Options[0]
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
-        self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [[str(i + 1), f"K{i + 1}", COLORS[i]] for i in range(k)]
+        self._paint()
         self.Pick_From = self.Pick_Prev = self.Pick_Delta = ALL
         self.Page = 1
 
@@ -300,16 +328,17 @@ class GMM_State(rx.State):
         for i in range(k):
             g = days[days["cluster"] == i]
             if g.empty:
-                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS) + len(dt.DELTA_KINDS)))
+                rows.append([f"{i + 1} {self._kinds[i]}", "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS) + len(dt.DELTA_KINDS)))
                 continue
-            rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
+            rows.append([f"{i + 1} {self._kinds[i]}", str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
                          f"{(g['close'] > g['open']).mean():.0%}"]
                         + _prev_shares(g["prev_pos"])
                         + [f"{flags[n][g.index].mean():.0%}" if has_delta else "-" for n in dt.DELTA_KINDS]
                         + [f"{g[f].mean():.2f}" for f in features])
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
-            ["Kelompok", "Nomor kelompok. Nomor kecil = porsi lebih besar di data latih."],
+            ["Kelompok", "Nomor kelompok (kecil = porsi lebih besar di data latih) dan arah candle-nya: Bullish "
+             "hijau, Bearish merah, Doji oranye (rata-rata body <= batas doji), Campuran abu-abu."],
             ["Hari (semua)", "Jumlah hari di kelompok itu, seluruh data."],
             ["Hari latih", "Jumlah hari dari tahun latih."],
             ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
@@ -342,6 +371,7 @@ class GMM_State(rx.State):
             self._traces = []
             return fig
         days, features = result["days"], result["features"]
+        colors = self._colors
         by_label = {dt.LABELS[f]: f for f in features}
         pair = self.Axis_Mode == AXIS_PAIR and self.Axis_X in by_label and self.Axis_Y in by_label
         x, y = (by_label[self.Axis_X], by_label[self.Axis_Y]) if pair else ("pc1", "pc2")
@@ -368,17 +398,17 @@ class GMM_State(rx.State):
             fig.add_trace(go.Scattergl(
                 x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
                 marker=dict(size=8 if i == focus else 7,
-                            color=[_rgba(COLORS[i], (0.7 + 0.3 * p) if i == focus
+                            color=[_rgba(colors[i], (0.7 + 0.3 * p) if i == focus
                                          else 0.2 + 0.8 * max(0, p - 0.5) * 2) for p in g["prob"]]),
                 opacity=1.0 if focus in (-1, i) else 0.07,
-                text=[f"{d}<br>Kelompok {i + 1} ({p:.0%})" for d, p in zip(g["date"], g["prob"])],
+                text=[f"{d}<br>Kelompok {i + 1} {self._kinds[i]} ({p:.0%})" for d, p in zip(g["date"], g["prob"])],
                 hovertemplate="%{text}<extra></extra>",
             ))
         self._traces = traces
         # legenda warna penuh; ditaruh setelah trace titik agar nomor trace klik tidak bergeser
         for i in range(result["k"]):
-            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=f"Kelompok {i + 1}",
-                                     legendgroup=str(i), marker=dict(size=9, color=COLORS[i])))
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=f"Kelompok {i + 1} {self._kinds[i]}",
+                                     legendgroup=str(i), marker=dict(size=9, color=colors[i])))
 
         sigma, fill = number(self.Sigma, 2), min(max(number(self.Fill, 0.08), 0), 1)
         if self.Show_Ellipse and sigma > 0:
@@ -386,12 +416,12 @@ class GMM_State(rx.State):
                 ex, ey = dt.ellipse(center, cov, sigma)
                 fade = 1.0 if focus in (-1, i) else 0.12
                 fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", fill="toself", legendgroup=str(i), showlegend=False,
-                                         line=dict(color=COLORS[i], width=3.5 if i == focus else 2),
-                                         fillcolor=_rgba(COLORS[i], max(fill, 0.2) if i == focus else fill),
+                                         line=dict(color=colors[i], width=3.5 if i == focus else 2),
+                                         fillcolor=_rgba(colors[i], max(fill, 0.2) if i == focus else fill),
                                          opacity=fade, hoverinfo="skip"))
                 fig.add_trace(go.Scatter(x=[float(center[0])], y=[float(center[1])], mode="markers", legendgroup=str(i),
                                          showlegend=False, hoverinfo="skip", opacity=fade,
-                                         marker=dict(symbol="x", size=13, color=COLORS[i], line=dict(width=1, color="#fff"))))
+                                         marker=dict(symbol="x", size=13, color=colors[i], line=dict(width=1, color="#fff"))))
 
         picked = days[days["date"] == self.Picked]
         if not picked.empty:
@@ -545,6 +575,7 @@ def _view_controls() -> rx.Component:
         _field("Ukuran elips (sigma)", "Sigma", s.Sigma, "110px"),
         _field("Opacity isi", "Fill", s.Fill),
         _field("Probabilitas maks (%)", "Max_Prob", s.Max_Prob, "130px"),
+        _field("Batas doji (% range)", "Doji_Pct", s.Doji_Pct, "130px"),
         rx.button("Sampel acak", variant="soft", on_click=s.random_day),
         wrap="wrap", spacing="3", align="end", width="100%",
     )
