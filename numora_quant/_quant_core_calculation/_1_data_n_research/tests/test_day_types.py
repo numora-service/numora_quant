@@ -120,3 +120,32 @@ def test_posisi_close_terhadap_candle_kemarin():
     assert out["prev_pos"].iloc[1] == 2                       # jauh di atas high, dibatasi 2
     assert dt.prev_kind(out["prev_pos"]).tolist() == [
         "", dt.PREV_ABOVE, dt.PREV_BELOW, dt.PREV_INSIDE, ""]   # hari pertama dan celah data kosong
+
+
+@pytest.mark.parametrize("ticks,period", [(1000, 30), (100, 45)])
+def test_jalur_developing_sama_dengan_ultra_tpo(ticks, period):
+    for seed in range(2):
+        df = make_day(seed)
+        ref = Ultra_TPO(df, "BTCUSDT", f"{period}min", ticks, 70, dev_split=True)
+        paths, deltas = dt.developing(df, ref["row_size"], period)
+        cols = {"tpo": "tpo_poc", "vp": "vp_poc", "bull": "vpbull_poc", "bear": "vpbear_poc"}
+        for key, col in cols.items():
+            np.testing.assert_array_equal(paths[key], ref["tpo_developing"][col].to_numpy(), err_msg=key)
+        total = (2 * df["taker_buy_base_asset_volume"] - df["volume"]).sum()
+        assert np.isclose(sum(deltas.values()), total)
+
+
+def test_geser_dan_gerak_poc():
+    path = np.array([10, 99, 100, 130, 110.0])
+    assert dt.path_features(path, 2, 100) == (0.1, 0.5)
+    assert dt.path_features(np.array([np.nan] * 5), 2, 100) == (0.0, 0.0)
+
+
+def test_level_delta_dan_kandidat_absorpsi():
+    days = pd.DataFrame({"high": [110.0] * 3, "low": [100.0] * 3, "close": [108.0, 102, 105],
+                         "delta_sell_pos": [0.1, 0.1, 0.5], "delta_buy_pos": [0.5, 0.9, 0.5]})
+    flags = dt.delta_flags(days, 0.2)
+    assert flags[dt.SELL_LOW].tolist() == [True, True, False]
+    assert flags[dt.BUY_HIGH].tolist() == [False, True, False]
+    assert flags[dt.ABSORB_SELL].tolist() == [True, False, False]
+    assert flags[dt.ABSORB_BUY].tolist() == [False, True, False]

@@ -48,6 +48,11 @@ class GMM_State(rx.State):
     Use_TPO     : bool = False
     Use_VP      : bool = False
     Use_Prev    : bool = False
+    Use_Dev_TPO : bool = False
+    Use_Dev_VP  : bool = False
+    Use_Dev_Bull: bool = False
+    Use_Dev_Bear: bool = False
+    Use_Level   : bool = False
     # model (angka bebas, disimpan sebagai teks dari input)
     Clusters    : str = "0"        # 0 = otomatis (BIC)
     TPO_Period  : str = "30"       # menit
@@ -64,6 +69,8 @@ class GMM_State(rx.State):
     Max_Prob    : str = "100"      # tampilkan hanya titik dengan probabilitas <= ini (%)
     Pick_From   : str = ALL
     Pick_Prev   : str = ALL       # filter letak close terhadap candle kemarin
+    Pick_Delta  : str = ALL       # filter level delta / kandidat absorpsi
+    Near_Pct    : str = "20"      # "dekat" low / high = sekian % range
 
     Running     : bool = False
     Status      : str = ""
@@ -83,13 +90,15 @@ class GMM_State(rx.State):
     _result     : dict = {}
     _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Clusters",
+    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
-                self.Use_Prev)
+                self.Use_Prev, self.Use_Dev_TPO, self.Use_Dev_VP, self.Use_Dev_Bull, self.Use_Dev_Bear,
+                self.Use_Level)
         return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
 
     def _persist(self):
@@ -113,10 +122,28 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Search"):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
+            if name == "Near_Pct" and self._result:
+                self._build_table()
+                self.Version += 1
+
+    def _near(self) -> float:
+        try:
+            return min(max(float(self.Near_Pct), 0.0), 50.0) / 100
+        except ValueError:
+            return 0.2
+
+    def _match(self, days: pd.DataFrame) -> pd.Series:
+        """Hari yang lolos filter close-vs-kemarin dan level delta."""
+        keep = pd.Series(True, index=days.index)
+        if self.Pick_Prev != ALL:
+            keep &= dt.prev_kind(days["prev_pos"]) == self.Pick_Prev
+        if self.Pick_Delta != ALL and "delta_sell_pos" in days:
+            keep &= dt.delta_flags(days, self._near())[self.Pick_Delta]
+        return keep
 
     def _listed(self) -> pd.DataFrame:
         """Hari di daftar samping: ikut pilihan kelompok, batas probabilitas, dan pencarian."""
@@ -130,8 +157,7 @@ class GMM_State(rx.State):
         keep = (days["prob"] <= max_prob + 1e-9) & days["date"].str.contains(self.Search.strip(), regex=False)
         if self.Pick_From != ALL:
             keep &= days["cluster"] == int(self.Pick_From) - 1
-        if self.Pick_Prev != ALL:
-            keep &= dt.prev_kind(days["prev_pos"]) == self.Pick_Prev
+        keep &= self._match(days)
         return days.loc[keep, ["date", "cluster", "prob"]].sort_values("date", ascending=False)
 
     @rx.var
@@ -221,21 +247,38 @@ class GMM_State(rx.State):
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
         self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [[str(i + 1), f"K{i + 1}", COLORS[i]] for i in range(k)]
-        self.Pick_From = self.Pick_Prev = ALL
+        self.Pick_From = self.Pick_Prev = self.Pick_Delta = ALL
         self.Page = 1
 
+        self._build_table()
+        auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
+        stab = result["stability"]
+        verdict = "stabil" if stab >= 0.8 else "kurang stabil" if stab >= 0.5 else "tidak stabil, jangan dipakai dulu"
+        self.Info = (f"{len(days)} hari, {int(days['train'].sum())} hari latih ({result['years']}). "
+                     f"{k} kelompok ({auto}). Kestabilan antar seed {stab:.2f} ({verdict}). "
+                     f"Sumbu PCA mewakili {sum(result['explained']):.0%} sebaran data.")
+        self.Version += 1
+
+    def _build_table(self):
+        result = self._result
+        days, features, k = result["days"], result["features"], result["k"]
+        labels = [dt.LABELS[f] for f in features]
+        has_delta = "delta_sell_pos" in days
+        flags = dt.delta_flags(days, self._near()) if has_delta else {}
         self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau",
                            "% di atas high kemarin", "% dalam range kemarin", "% di bawah low kemarin"
-                           ] + self.Feature_Options
+                           ] + [f"% {name.lower()}" for name in dt.DELTA_KINDS] + labels
         rows = []
         for i in range(k):
             g = days[days["cluster"] == i]
             if g.empty:
-                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS)))
+                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS) + len(dt.DELTA_KINDS)))
                 continue
             rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
                          f"{(g['close'] > g['open']).mean():.0%}"]
-                        + _prev_shares(g["prev_pos"]) + [f"{g[f].mean():.2f}" for f in features])
+                        + _prev_shares(g["prev_pos"])
+                        + [f"{flags[n][g.index].mean():.0%}" if has_delta else "-" for n in dt.DELTA_KINDS]
+                        + [f"{g[f].mean():.2f}" for f in features])
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok. Nomor kecil = porsi lebih besar di data latih."],
@@ -246,14 +289,11 @@ class GMM_State(rx.State):
                         "cenderung 0% atau 100% dan bukan sinyal prediksi."],
             ["% di atas high / dalam range / di bawah low", "Persen hari yang close-nya berada di posisi itu "
              "terhadap candle harian kemarin."],
+            ["% delta jual dekat low / beli dekat high", "Persen hari yang level delta terbesarnya berada dalam "
+             "batas dekat dari low / high."],
+            ["% absorpsi jual", "Delta jual terbesar dekat low, tetapi close di separuh atas range. Baru kandidat."],
+            ["% absorpsi beli", "Delta beli terbesar dekat high, tetapi close di separuh bawah range. Baru kandidat."],
         ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
-        auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
-        stab = result["stability"]
-        verdict = "stabil" if stab >= 0.8 else "kurang stabil" if stab >= 0.5 else "tidak stabil, jangan dipakai dulu"
-        self.Info = (f"{len(days)} hari, {int(days['train'].sum())} hari latih ({result['years']}). "
-                     f"{k} kelompok ({auto}). Kestabilan antar seed {stab:.2f} ({verdict}). "
-                     f"Sumbu PCA mewakili {sum(result['explained']):.0%} sebaran data.")
-        self.Version += 1
 
     @rx.var
     def Figure(self) -> go.Figure:
@@ -286,8 +326,7 @@ class GMM_State(rx.State):
         traces = []
         for i in order:
             g = days[(days["cluster"] == i) & (days["prob"] <= max_prob + 1e-9)]
-            if self.Pick_Prev != ALL:
-                g = g[dt.prev_kind(g["prev_pos"]) == self.Pick_Prev]
+            g = g[self._match(g)]
             traces.append(g["date"].tolist())
             fig.add_trace(go.Scattergl(
                 x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
@@ -429,6 +468,11 @@ def _settings() -> rx.Component:
                 _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
                 _check("TPO", "Use_TPO", s.Use_TPO), _check("Volume Profile", "Use_VP", s.Use_VP),
                 _check("Candle kemarin", "Use_Prev", s.Use_Prev),
+                _check("Developing TPO", "Use_Dev_TPO", s.Use_Dev_TPO),
+                _check("Developing Volume", "Use_Dev_VP", s.Use_Dev_VP),
+                _check("Developing Bullish Volume", "Use_Dev_Bull", s.Use_Dev_Bull),
+                _check("Developing Bearish Volume", "Use_Dev_Bear", s.Use_Dev_Bear),
+                _check("Level delta (low/high)", "Use_Level", s.Use_Level),
                 wrap="wrap", spacing="4",
             ),
             rx.flex(
@@ -525,6 +569,20 @@ def _prev_filter() -> rx.Component:
     )
 
 
+def _delta_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(kind: str):
+        return rx.button(kind, size="2", color_scheme="gray", variant=rx.cond(s.Pick_Delta == kind, "solid", "soft"),
+                         on_click=s.set_value("Pick_Delta", kind))
+
+    return rx.flex(
+        rx.text("Level delta:", size="2"), *[chip(k) for k in (ALL, *dt.DELTA_KINDS)],
+        _field("Dekat = % range", "Near_Pct", s.Near_Pct, "110px"),
+        wrap="wrap", spacing="2", align="center", width="100%",
+    )
+
+
 def _guide() -> rx.Component:
     return rx.card(
         rx.vstack(
@@ -593,6 +651,7 @@ def machine_learning() -> rx.Component:
                 _view_controls(),
                 _cluster_filter(),
                 _prev_filter(),
+                _delta_filter(),
                 rx.flex(
                     rx.box(
                         rx.plotly(data=s.Figure, width="100%", height="560px",
