@@ -98,6 +98,11 @@ class GMM_State(rx.State):
     Min_Abs     : str = "0"       # delta di luar VA minimal sekian % volume
     Doji_Pct    : str = "25"      # doji: rata-rata body kelompok <= sekian % range
 
+    # fitur yang dipakai hasil yang sedang tampil: tabel dan filter hanya mengikuti ini
+    Has_Shape   : bool = False
+    Has_Prev    : bool = False
+    Has_Level   : bool = False
+
     Running     : bool = False
     Status      : str = ""
     Info        : str = ""
@@ -314,6 +319,9 @@ class GMM_State(rx.State):
             result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
         self.Result_TF = result.get("tf", dt.DAY_MIN)
+        used = set(result["features"])
+        self.Has_Shape, self.Has_Prev, self.Has_Level = (
+            bool(used & set(dt.GROUPS[g])) for g in ("Bentuk candle", "Candle kemarin", "Level delta"))
         days, features, k = result["days"], result["features"], result["k"]
         self.Feature_Options = [dt.LABELS[f] for f in features]
         if self.Axis_X not in self.Feature_Options:
@@ -339,24 +347,32 @@ class GMM_State(rx.State):
         result = self._result
         days, features, k = result["days"], result["features"], result["k"]
         labels = [dt.LABELS[f] for f in features]
-        flags = self._flags(days)
+        flags = self._flags(days) if self.Has_Level else {}
+        kinds = dt.DELTA_KINDS if self.Has_Level else ()
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
-        self.Table_Head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas", "% hijau",
-                           f"% di atas high {before}", f"% dalam range {before}", f"% di bawah low {before}"
-                           ] + [f"% {name.lower()}" for name in dt.DELTA_KINDS] + labels
+        head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
+        if self.Has_Shape:
+            head.append("% hijau")
+        if self.Has_Prev:
+            head += [f"% di atas high {before}", f"% dalam range {before}", f"% di bawah low {before}"]
+        self.Table_Head = head + [f"% {name.lower()}" for name in kinds] + labels
         rows = []
         for i in range(k):
             g = days[days["cluster"] == i]
+            name = f"{i + 1} {self._kinds[i]}"
             if g.empty:
-                rows.append([f"{i + 1} {self._kinds[i]}", "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS) + len(dt.DELTA_KINDS)))
+                rows.append([name, "0", "0"] + ["-"] * (len(self.Table_Head) - 3))
                 continue
-            rows.append([f"{i + 1} {self._kinds[i]}", str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
-                         f"{(g['close'] > g['open']).mean():.0%}"]
-                        + _prev_shares(g["prev_pos"])
-                        + [f"{flags[n][g.index].mean():.0%}" if flags else "-" for n in dt.DELTA_KINDS]
-                        + [f"{g[f].mean():.2%}" if f in ("delta_above_vah", "delta_below_val")
-                           else f"{g[f].mean():.2f}" for f in features])
+            row = [name, str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}"]
+            if self.Has_Shape:
+                row.append(f"{(g['close'] > g['open']).mean():.0%}")
+            if self.Has_Prev:
+                row += _prev_shares(g["prev_pos"])
+            row += [f"{flags[n][g.index].mean():.0%}" if flags else "-" for n in kinds]
+            row += [f"{g[f].mean():.2%}" if f in dt.GROUPS["Level delta"] else f"{g[f].mean():.2f}"
+                    for f in features]
+            rows.append(row)
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok (kecil = porsi lebih besar di data latih) dan arah candle-nya: Bullish "
@@ -364,13 +380,18 @@ class GMM_State(rx.State):
             ["Hari (semua)", "Jumlah hari di kelompok itu, seluruh data."],
             ["Hari latih", "Jumlah hari dari tahun latih."],
             ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
-            ["% hijau", "Persen hari dengan close > open. Bila Bentuk candle dicentang, angka ini "
-                        "cenderung 0% atau 100% dan bukan sinyal prediksi."],
-            ["% di atas high / dalam range / di bawah low", "Persen hari yang close-nya berada di posisi itu "
-             "terhadap candle harian kemarin."],
-            ["% absorpsi bullish", "Persen candle dengan delta hijau di atas VAH tetapi close di bawah VAH."],
-            ["% absorpsi sell", "Persen candle dengan delta merah di bawah VAL tetapi close di atas VAL."],
-        ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
+        ]
+        if self.Has_Shape:
+            self.Guide_Rows.append(["% hijau", "Persen hari dengan close > open. Angka ini cenderung 0% atau 100% "
+                                    "karena bentuk candle ikut dipakai, jadi bukan sinyal prediksi."])
+        if self.Has_Prev:
+            self.Guide_Rows.append(["% di atas high / dalam range / di bawah low",
+                                    "Persen hari yang close-nya berada di posisi itu terhadap candle harian kemarin."])
+        if self.Has_Level:
+            self.Guide_Rows += [
+                ["% absorpsi bullish", "Persen candle dengan delta hijau di atas VAH tetapi close di bawah VAH."],
+                ["% absorpsi sell", "Persen candle dengan delta merah di bawah VAL tetapi close di atas VAL."]]
+        self.Guide_Rows += [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
         if intraday:
             period, ib_min = dt.tf_params(self.Result_TF, 0)
             self.Guide_Rows = [[f"Timeframe {self.Result_TF} menit",
@@ -462,9 +483,9 @@ class GMM_State(rx.State):
         r = row.iloc[0]
         probs = ", ".join(f"K{i + 1} {r[f'p{i}']:.0%}" for i in range(result["k"]) if r[f"p{i}"] >= 0.005)
         kind = dt.prev_kind(row["prev_pos"]).iloc[0]
-        against = f" Close {kind.lower()} {'kemarin' if len(self.Picked) <= 10 else 'candle sebelumnya'}." if kind else ""
+        against = f" Close {kind.lower()} {'kemarin' if len(self.Picked) <= 10 else 'candle sebelumnya'}." if kind and self.Has_Prev else ""
         when = "(mulai 08.00 WITA)" if len(self.Picked) <= 10 else "WITA (awal candle)"
-        return f"{self.Picked} {when}. {probs}.{against}{self._delta_text(row)}"
+        return f"{self.Picked} {when}. {probs}.{against}{self._delta_text(row) if self.Has_Level else ''}"
 
     async def _show(self, day: str):
         self.Picked = day
@@ -564,6 +585,11 @@ def _settings() -> rx.Component:
                 _check("Level delta (VAH/VAL)", "Use_Level", s.Use_Level),
                 wrap="wrap", spacing="4",
             ),
+            rx.cond(s.Use_Level, rx.flex(
+                _select("VA acuan", "VA_Ref", list(dt.VA_REFS), s.VA_Ref),
+                _select("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES), s.Delta_Src),
+                _field("Delta minimal (% volume)", "Min_Abs", s.Min_Abs, "160px"),
+                wrap="wrap", spacing="3", align="end")),
             rx.flex(
                 _field("Kelompok (0 = otomatis)", "Clusters", s.Clusters, "140px"),
                 _field("Timeframe (menit)", "Timeframe", s.Timeframe, "120px"),
@@ -670,9 +696,6 @@ def _delta_filter() -> rx.Component:
 
     return rx.flex(
         rx.text("Absorpsi:", size="2"), *[chip(k) for k in (ALL, *dt.DELTA_KINDS)],
-        _select("VA acuan", "VA_Ref", list(dt.VA_REFS), s.VA_Ref),
-        _select("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES), s.Delta_Src),
-        _field("Delta minimal (% volume)", "Min_Abs", s.Min_Abs, "160px"),
         wrap="wrap", spacing="2", align="center", width="100%",
     )
 
@@ -744,8 +767,8 @@ def machine_learning() -> rx.Component:
                 rx.text(s.Info, size="2"),
                 _view_controls(),
                 _cluster_filter(),
-                _prev_filter(),
-                _delta_filter(),
+                rx.cond(s.Has_Prev, _prev_filter()),
+                rx.cond(s.Has_Level, _delta_filter()),
                 rx.flex(
                     rx.box(
                         rx.plotly(data=s.Figure, width="100%", height="560px",
