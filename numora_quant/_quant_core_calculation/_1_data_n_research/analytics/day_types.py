@@ -19,6 +19,7 @@ from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compu
 GROUPS: dict[str, list[str]] = {
     "Rasio candle": ["body", "log_upper_body", "log_lower_body", "log_wick_ratio",
                      "log_body_prev", "log_range_prev", "log_vol_body"],
+    "Return": ["return_pct"],
     "Range": ["log_range"],
     "Volume": ["rel_volume"],
     "Delta": ["delta_ratio", "cvd_close"],
@@ -36,7 +37,7 @@ LABELS = {
     "log_lower_body": "Wick bawah / body (log)", "log_wick_ratio": "Wick atas / bawah (log)",
     "log_body_prev": "Body / body sebelumnya (log)", "log_range_prev": "Range / range sebelumnya (log)",
     "log_vol_body": "Volume / body (log)",
-    "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
+    "return_pct": "Return (close - open)", "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
     "delta_ratio": "Delta / volume", "cvd_close": "Posisi CVD akhir",
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
     "vp_poc_pos": "Posisi VPOC", "vp_va_width": "Lebar VA volume",
@@ -57,6 +58,7 @@ GUIDE = {
     "log_range_prev": "Range dibanding range candle sebelumnya (median). Di bawah 1 = menyempit.",
     "log_vol_body": "Volume relatif dibagi body relatif terhadap 20 candle sebelumnya (median). 1 = biasa, "
                     "besar = volume banyak tetapi body kecil (kandidat penyerapan).",
+    "return_pct": "(close - open) / open candle itu sendiri, dalam persen. Bukan return candle berikutnya.",
     "log_range": "ln(range / open). Makin dekat 0 makin lebar: -3,0 sekitar 5%, -3,5 sekitar 3%.",
     "rel_volume": "ln(volume / median 20 hari sebelumnya). 0 = normal, +0,7 sekitar 2x, -0,7 sekitar separuh.",
     "delta_ratio": "(taker beli - taker jual) / volume. 0,03 = beli agresif lebih banyak 3% dari volume.",
@@ -272,6 +274,7 @@ def add_candle_ratios(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
         value = value.where(bottom > 0, np.where(top > 0, RATIO_CAP, 0.0))
         return value.where(top.notna() & bottom.notna()).clip(0, RATIO_CAP)
 
+    days["return_pct"] = (c - o) / o
     days["upper_body"], days["lower_body"] = ratio(upper, body), ratio(lower, body)
     days["wick_ratio"] = ratio(upper, lower).where((upper > 0) | (lower > 0), 1.0)
     days["body_prev"] = ratio(body, body.shift(1)).where(follows)

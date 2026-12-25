@@ -14,6 +14,7 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store as store
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import _DOCK_STYLE
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
     DATA_DIR_BASE,
     TPO_VALUE_AREA_PERCENT,
@@ -63,6 +64,7 @@ def candle_target(picked: str, tf: int, block: int) -> tuple[str, list[int]]:
 class GMM_State(rx.State):
     # fitur yang dipakai
     Use_Shape   : bool = True
+    Use_Return  : bool = False
     Use_Range   : bool = True
     Use_Volume  : bool = True
     Use_Delta   : bool = True
@@ -74,6 +76,7 @@ class GMM_State(rx.State):
     Use_Dev_Bull: bool = False
     Use_Dev_Bear: bool = False
     Use_Level   : bool = False
+    Panel_Open  : bool = False
     # model (angka bebas, disimpan sebagai teks dari input)
     Clusters    : str = "0"        # 0 = otomatis (BIC)
     TPO_Period  : str = "30"       # menit
@@ -126,14 +129,14 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
     def _features(self) -> list[str]:
-        used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
+        used = (self.Use_Shape, self.Use_Return, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
                 self.Use_Prev, self.Use_Dev_TPO, self.Use_Dev_VP, self.Use_Dev_Bull, self.Use_Dev_Bear,
                 self.Use_Level)
         return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
@@ -284,6 +287,10 @@ class GMM_State(rx.State):
         self.Page = min(max(self.Page + step, 1), pages)
 
     @rx.event
+    def toggle_panel(self):
+        self.Panel_Open = not self.Panel_Open
+
+    @rx.event
     def set_flag(self, name: str, value: bool):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
@@ -340,7 +347,7 @@ class GMM_State(rx.State):
     def _apply(self, result: dict):
         if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
             result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
-        if "upper_body" not in result["days"]:     # hasil tersimpan sebelum rasio candle ada
+        if "return_pct" not in result["days"]:     # hasil tersimpan sebelum rasio candle / return ada
             result["days"] = dt.add_candle_ratios(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
         self.Result_TF = result.get("tf", dt.DAY_MIN)
@@ -397,7 +404,7 @@ class GMM_State(rx.State):
             if self.Has_Prev:
                 row += _prev_shares(g["prev_pos"])
             row += [f"{flags[n][g.index].mean():.0%}" if flags else "-" for n in kinds]
-            row += [f"{g[f].mean():.2%}" if f in dt.GROUPS["Level delta"]
+            row += [f"{g[f].mean():.2%}" if f in (*dt.GROUPS["Level delta"], "return_pct")
                     else f"{g[dt.RAW_RATIO[f]].median():.2f}" if f in dt.RAW_RATIO
                     else f"{g[f].mean():.2f}" for f in features]
             rows.append(row)
@@ -602,49 +609,154 @@ def _select(label: str, name: str, options, value) -> rx.Component:
     )
 
 
-def _settings() -> rx.Component:
+# fitur -> nama state; dipakai badge ringkasan
+_FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
+                  ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("TPO", "Use_TPO"),
+                  ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
+                  ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
+                  ("Level delta", "Use_Level"))
+
+
+def _row(text: str, control, hint: str = "") -> rx.Component:
+    return rx.flex(
+        rx.vstack(rx.text(text, size="2", weight="medium"),
+                  rx.text(hint, size="1", color_scheme="gray") if hint else rx.fragment(), spacing="0"),
+        control, justify="between", align="center", width="100%", gap="3",
+    )
+
+
+def _switch(text: str, name: str, hint: str = "") -> rx.Component:
+    return _row(text, rx.switch(checked=getattr(GMM_State, name), size="1",
+                                on_change=lambda v: GMM_State.set_flag(name, v)), hint)
+
+
+def _number_row(text: str, name: str, hint: str = "") -> rx.Component:
+    return _row(text, rx.input(value=getattr(GMM_State, name), size="1", width="72px",
+                               on_change=lambda v: GMM_State.set_value(name, v)), hint)
+
+
+def _segmented(text: str, name: str, items: list) -> rx.Component:
+    return rx.vstack(
+        rx.text(text, size="1", color_scheme="gray"),
+        rx.segmented_control.root(*[rx.segmented_control.item(v, value=v) for v in items],
+                                  value=getattr(GMM_State, name), size="1", width="100%",
+                                  on_change=lambda v: GMM_State.set_value(name, v)),
+        spacing="1", width="100%",
+    )
+
+
+def _section(title: str) -> rx.Component:
+    return rx.flex(
+        rx.text(title, size="1", weight="bold", color_scheme="green"),
+        rx.box(height="1px", flex="1", background="rgba(255,255,255,0.15)"),
+        align="center", gap="2", width="100%", padding_top="4px",
+    )
+
+
+def _card(title: str, icon: str, *children) -> rx.Component:
+    """Kolom panel, sama rupanya dengan kolom di Setting chart tab Research."""
+    return rx.box(
+        rx.flex(rx.icon(icon, size=14), rx.text(title, size="2", weight="bold"), align="center", gap="2",
+                padding="8px 10px", border_bottom="1px solid rgba(255,255,255,0.12)", flex_shrink="0"),
+        rx.box(rx.vstack(*children, spacing="2", width="100%", align="stretch"),
+               flex="1", min_height="0", overflow_y="auto", padding="8px 12px 12px 10px",
+               overscroll_behavior="contain"),
+        display="flex", flex_direction="column", height="100%", flex="1 0 214px", max_width="340px",
+        background="rgba(19, 23, 34, 0.82)", border="1px solid rgba(255,255,255,0.12)", border_radius="10px",
+    )
+
+
+def _panel() -> rx.Component:
     s = GMM_State
-    return rx.card(
-        rx.vstack(
-            rx.text("Fitur per candle (1440 menit = harian, sesi mulai 08.00 WITA)", weight="bold", size="2"),
-            rx.flex(
-                _check("Rasio candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
-                _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
-                _check("TPO", "Use_TPO", s.Use_TPO), _check("Volume Profile", "Use_VP", s.Use_VP),
-                _check("Candle kemarin", "Use_Prev", s.Use_Prev),
-                _check("Developing TPO", "Use_Dev_TPO", s.Use_Dev_TPO),
-                _check("Developing Volume", "Use_Dev_VP", s.Use_Dev_VP),
-                _check("Developing Bullish Volume", "Use_Dev_Bull", s.Use_Dev_Bull),
-                _check("Developing Bearish Volume", "Use_Dev_Bear", s.Use_Dev_Bear),
-                _check("Level delta (VAH/VAL)", "Use_Level", s.Use_Level),
-                wrap="wrap", spacing="4",
-            ),
-            rx.cond(s.Use_Shape, rx.flex(
-                _field("Doji maks (% range)", "Doji_Max", s.Doji_Max, "140px"),
-                _field("Momentum min (% range)", "Momentum_Min", s.Momentum_Min, "170px"),
-                _field("Pin bar min (x body)", "Pin_Ratio", s.Pin_Ratio, "140px"),
-                wrap="wrap", spacing="3", align="end")),
-            rx.cond(s.Use_Level, rx.flex(
-                _select("VA acuan", "VA_Ref", list(dt.VA_REFS), s.VA_Ref),
-                _select("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES), s.Delta_Src),
-                _field("Delta minimal (% volume)", "Min_Abs", s.Min_Abs, "160px"),
-                wrap="wrap", spacing="3", align="end")),
-            rx.flex(
-                _field("Kelompok (0 = otomatis)", "Clusters", s.Clusters, "140px"),
-                _field("Timeframe (menit)", "Timeframe", s.Timeframe, "120px"),
-                _field("Periode TPO harian (menit)", "TPO_Period", s.TPO_Period, "170px"),
-                _field("Latih dari tahun", "Year_From", s.Year_From),
-                _field("sampai tahun", "Year_To", s.Year_To),
-                _field("Seed", "Seed", s.Seed),
-                rx.button("Jalankan", on_click=s.run, loading=s.Running),
-                wrap="wrap", spacing="3", align="end",
-            ),
-            rx.text(f"Timeframe {dt.MIN_TF}-{dt.DAY_MIN} menit. Tick TPO/VP mengikuti setting chart hari (intraday: chart per jam); "
-                    "value area 70%.", size="1", color_scheme="gray"),
-            rx.cond(s.Status != "", rx.text(s.Status, size="2", color_scheme="amber")),
-            spacing="3", align="start",
+    candle = _card(
+        "Candle", "chart-candlestick",
+        _section("Rasio candle"),
+        _switch("Rasio candle", "Use_Shape", "Body, wick, antar-candle, volume/body"),
+        rx.cond(s.Use_Shape, rx.vstack(
+            _number_row("Doji maks", "Doji_Max", "% range"),
+            _number_row("Momentum min", "Momentum_Min", "% range"),
+            _number_row("Pin bar min", "Pin_Ratio", "x body"),
+            spacing="2", width="100%")),
+        _section("Harga"),
+        _switch("Return", "Use_Return", "Close - open, dalam %"),
+        _switch("Range", "Use_Range", "High - low"),
+        _switch("Candle kemarin", "Use_Prev", "Letak close"),
+    )
+    delta = _card(
+        "Volume & Delta", "diff",
+        _section("Volume"),
+        _switch("Volume", "Use_Volume", "Relatif 20 candle"),
+        _switch("Delta", "Use_Delta", "Delta dan CVD"),
+        _section("Absorpsi"),
+        _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
+        rx.cond(s.Use_Level, rx.vstack(
+            _segmented("VA acuan", "VA_Ref", list(dt.VA_REFS)),
+            _segmented("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES)),
+            _number_row("Delta minimal", "Min_Abs", "% volume"),
+            spacing="2", width="100%")),
+    )
+    tpo = _card(
+        "TPO", "layers",
+        _section("Fitur"),
+        _switch("TPO", "Use_TPO", "POC, lebar VA, IB"),
+        _switch("Developing TPO", "Use_Dev_TPO", "Geser dan gerak POC"),
+        _section("Opsi"),
+        _number_row("Periode TPO", "TPO_Period", "Menit, chart harian"),
+    )
+    volume = _card(
+        "Volume Profile", "bar-chart-horizontal",
+        _section("Fitur"),
+        _switch("Volume Profile", "Use_VP", "VPOC, lebar VA"),
+        _section("Developing"),
+        _switch("Developing Volume", "Use_Dev_VP"),
+        _switch("Developing Bullish", "Use_Dev_Bull"),
+        _switch("Developing Bearish", "Use_Dev_Bear"),
+    )
+    model = _card(
+        "Model", "sliders-horizontal",
+        _section("Candle"),
+        _number_row("Timeframe", "Timeframe", f"{dt.MIN_TF}-{dt.DAY_MIN} menit"),
+        _section("Kelompok"),
+        _number_row("Jumlah", "Clusters", "0 = otomatis"),
+        _number_row("Seed", "Seed"),
+        _section("Data latih"),
+        _number_row("Dari tahun", "Year_From"),
+        _number_row("Sampai tahun", "Year_To"),
+        rx.text("Tick TPO/VP mengikuti setting chart hari (intraday: chart per jam); value area 70%.",
+                size="1", color_scheme="gray"),
+    )
+    return rx.box(
+        rx.flex(
+            rx.text("Setting fitur per candle", size="3", weight="bold"),
+            rx.spacer(),
+            rx.button("Jalankan", size="1", on_click=s.run, loading=s.Running),
+            rx.icon_button(rx.icon("x", size=14), size="1", variant="ghost", on_click=s.toggle_panel),
+            align="center", gap="3", width="100%", flex_shrink="0",
         ),
-        width="100%",
+        rx.cond(s.Status != "", rx.text(s.Status, size="1", color_scheme="amber")),
+        rx.flex(candle, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
+                width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
+        **_DOCK_STYLE,
+    )
+
+
+def _settings() -> rx.Component:
+    """Tombol pembuka panel + badge fitur aktif, seperti baris Setting di tab Research."""
+    s = GMM_State
+    return rx.vstack(
+        rx.flex(
+            rx.button(rx.icon("settings-2", size=14), "Setting fitur", size="2",
+                      variant=rx.cond(s.Panel_Open, "solid", "surface"), on_click=s.toggle_panel),
+            rx.button("Jalankan", size="2", on_click=s.run, loading=s.Running),
+            *[rx.cond(getattr(s, name), rx.badge(text, color_scheme="green", variant="soft", size="1"))
+              for text, name in _FEATURE_FLAGS],
+            spacing="2", wrap="wrap", align="center",
+        ),
+        rx.text("Timeframe ", s.Timeframe, " menit (1440 = harian, sesi mulai 08.00 WITA), latih ",
+                s.Year_From, "-", s.Year_To, ".", size="1", color_scheme="gray"),
+        rx.cond(s.Status != "", rx.text(s.Status, size="2", color_scheme="amber")),
+        rx.cond(s.Panel_Open, _panel()),
+        spacing="2", align="start", width="100%",
     )
 
 

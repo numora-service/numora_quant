@@ -219,6 +219,7 @@ def test_rasio_candle_dan_pola():
     days["upper_wick"] = ((days.high - days[["open", "close"]].max(axis=1)) / (days.high - days.low)).fillna(0)
     days["lower_wick"] = ((days[["open", "close"]].min(axis=1) - days.low) / (days.high - days.low)).fillna(0)
     out = dt.add_candle_ratios(days)
+    assert np.isclose(out.return_pct[0], -3 / 105)
     assert np.isclose(out.upper_body[0], 1 / 3) and np.isclose(out.lower_body[0], 2 / 3)
     assert np.isclose(out.wick_ratio[0], 0.5) and np.isclose(out.body_prev[1], 2)
     assert out.lower_body[2] == dt.RATIO_CAP                       # 59x body, dibatasi
