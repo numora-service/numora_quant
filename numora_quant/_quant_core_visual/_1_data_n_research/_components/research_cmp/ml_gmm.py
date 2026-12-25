@@ -1,0 +1,437 @@
+"""Tab Machine Learning: tipe hari dengan Gaussian Mixture.
+
+Klik titik -> tanggalnya disimpan dan Deep Chart harian (yang sama dengan tab Research,
+memakai setting chart yang sudah ada) tampil di bawah.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+
+import pandas as pd
+import plotly.graph_objects as go
+import reflex as rx
+
+from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store as store
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
+    DATA_DIR_BASE,
+    TPO_VALUE_AREA_PERCENT,
+    Chart_State,
+    Session_Chart,
+)
+
+BG = "#131722"
+COLORS = ["#42A5F5", "#FFA726", "#AB47BC", "#26A69A", "#EF5350", "#FFEE58", "#8D6E63", "#EC407A", "#9CCC65", "#B0BEC5"]
+AXIS_PCA, AXIS_PAIR = "PCA (semua fitur)", "Dua fitur"
+ALL = "Semua"
+
+
+def _rgba(color: str, alpha: float) -> str:
+    return f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},{alpha:.3f})"
+
+
+class GMM_State(rx.State):
+    # fitur yang dipakai
+    Use_Shape   : bool = True
+    Use_Range   : bool = True
+    Use_Volume  : bool = True
+    Use_Delta   : bool = True
+    Use_TPO     : bool = False
+    Use_VP      : bool = False
+    # model (angka bebas, disimpan sebagai teks dari input)
+    Clusters    : str = "0"        # 0 = otomatis (BIC)
+    TPO_Period  : str = "30"       # menit
+    Year_From   : str = "2020"
+    Year_To     : str = "2023"
+    Seed        : str = "42"
+    # tampilan
+    Axis_Mode   : str = AXIS_PCA
+    Axis_X      : str = ""
+    Axis_Y      : str = ""
+    Show_Ellipse: bool = True
+    Sigma       : str = "2"
+    Fill        : str = "0.08"
+    Max_Prob    : str = "100"      # tampilkan hanya titik dengan probabilitas <= ini (%)
+    Pick_From   : str = ALL
+
+    Running     : bool = False
+    Status      : str = ""
+    Info        : str = ""
+    Saved       : list[str] = []
+    Picked      : str = ""
+    Feature_Options : list[str] = []
+    Cluster_Options : list[str] = [ALL]
+    Table_Head  : list[str] = []
+    Table_Rows  : list[list[str]] = []
+    Version     : int = 0
+
+    _result     : dict = {}
+    _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
+
+    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Clusters",
+                  "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
+                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob")
+
+    def _features(self) -> list[str]:
+        used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP)
+        return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
+
+    def _persist(self):
+        try:
+            store.write_json(DATA_DIR_BASE, "settings.json", {k: getattr(self, k) for k in self._SAVE_KEYS})
+        except OSError as e:
+            print(f"[gmm] gagal menyimpan setting: {e}")
+
+    @rx.event
+    def load(self):
+        data = store.read_json(DATA_DIR_BASE, "settings.json", {})
+        for k in self._SAVE_KEYS:
+            if k in data and isinstance(data[k], type(getattr(self, k))):
+                setattr(self, k, data[k])
+        self.Saved = store.read_json(DATA_DIR_BASE, "saved_days.json", [])
+        if not self.Running:
+            result = store.load_result(DATA_DIR_BASE)
+            if result:
+                self._apply(result)
+        return Chart_State.load_Settings       # setting chart tersimpan (tick TPO dll)
+
+    @rx.event
+    def set_value(self, name: str, value: str):
+        if name in self._SAVE_KEYS or name == "Pick_From":
+            setattr(self, name, value)
+            self._persist()
+
+    @rx.event
+    def set_flag(self, name: str, value: bool):
+        if name in self._SAVE_KEYS:
+            setattr(self, name, bool(value))
+            self._persist()
+
+    @rx.event
+    async def run(self):
+        if self.Running:
+            return
+        try:
+            k, period = int(float(self.Clusters or 0)), int(float(self.TPO_Period))
+            y0, y1, seed = int(self.Year_From), int(self.Year_To), int(float(self.Seed or 0))
+            if not (k == 0 or 2 <= k <= 10) or not (1 <= period <= 240) or y0 > y1 or seed < 0:
+                raise ValueError
+        except ValueError:
+            self.Status = "Periksa angka: kelompok 0 atau 2-10, periode TPO 1-240 menit, tahun awal <= tahun akhir."
+            return
+        features = self._features()
+        chart = await self.get_state(Chart_State)
+        ticks = int(chart.Day_TPO_Ticks)          # setting TPO chart hari
+        self.Running, self.Status = True, "Menyiapkan fitur harian..."
+        yield
+        try:
+            gen = store.build_features(DATA_DIR_BASE, ticks, period, TPO_VALUE_AREA_PERCENT)
+            days = None
+            while days is None:
+                done, total, days = await asyncio.to_thread(next, gen)
+                if days is None:
+                    self.Status = f"Menghitung fitur harian {done}/{total} (hanya sekali per setting TPO)..."
+                    yield
+            if days.empty:
+                self.Status = "Data 1 menit lokal belum ada."
+            else:
+                self.Status = f"Melatih model pada {len(days)} hari..."
+                yield
+                result = await asyncio.to_thread(dt.fit_day_types, days, features, y0, y1, k, seed)
+                result["years"] = f"{y0}-{y1}"     # tahun latih hasil ini, bukan isi input sekarang
+                await asyncio.to_thread(store.save_result, DATA_DIR_BASE, result)
+                self._apply(result)
+                self.Status = ""
+        except Exception as e:
+            self.Status = f"Gagal: {e}"
+        self.Running = False
+
+    def _apply(self, result: dict):
+        self._result = result
+        days, features, k = result["days"], result["features"], result["k"]
+        self.Feature_Options = [dt.LABELS[f] for f in features]
+        if self.Axis_X not in self.Feature_Options:
+            self.Axis_X = self.Feature_Options[0]
+        if self.Axis_Y not in self.Feature_Options:
+            self.Axis_Y = self.Feature_Options[1]
+        self.Cluster_Options = [ALL] + [str(i + 1) for i in range(k)]
+        self.Pick_From = ALL
+
+        self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau"] + self.Feature_Options
+        rows = []
+        for i in range(k):
+            g = days[days["cluster"] == i]
+            if g.empty:
+                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2))
+                continue
+            rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
+                         f"{(g['close'] > g['open']).mean():.0%}"] + [f"{g[f].mean():.2f}" for f in features])
+        self.Table_Rows = rows
+        auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
+        stab = result["stability"]
+        verdict = "stabil" if stab >= 0.8 else "kurang stabil" if stab >= 0.5 else "tidak stabil, jangan dipakai dulu"
+        self.Info = (f"{len(days)} hari, {int(days['train'].sum())} hari latih ({result['years']}). "
+                     f"{k} kelompok ({auto}). Kestabilan antar seed {stab:.2f} ({verdict}). "
+                     f"Sumbu PCA mewakili {sum(result['explained']):.0%} sebaran data.")
+        self.Version += 1
+
+    @rx.var
+    def Figure(self) -> go.Figure:
+        _ = self.Version
+        fig = go.Figure()
+        fig.update_layout(height=560, margin=dict(l=40, r=10, t=10, b=40), paper_bgcolor=BG, plot_bgcolor=BG,
+                          font=dict(color="#d1d4dc", size=12), legend=dict(orientation="h"), uirevision="gmm")
+        fig.update_xaxes(showgrid=False, zeroline=False)
+        fig.update_yaxes(showgrid=False, zeroline=False)
+        result = self._result
+        if not result:
+            self._traces = []
+            return fig
+        days, features = result["days"], result["features"]
+        by_label = {dt.LABELS[f]: f for f in features}
+        pair = self.Axis_Mode == AXIS_PAIR and self.Axis_X in by_label and self.Axis_Y in by_label
+        x, y = (by_label[self.Axis_X], by_label[self.Axis_Y]) if pair else ("pc1", "pc2")
+        fig.update_xaxes(title=self.Axis_X if pair else "PCA 1")
+        fig.update_yaxes(title=self.Axis_Y if pair else "PCA 2")
+
+        def number(text, default):
+            try:
+                return float(text)
+            except ValueError:
+                return default
+
+        max_prob = number(self.Max_Prob, 100) / 100
+        traces = []
+        for i in range(result["k"]):
+            g = days[(days["cluster"] == i) & (days["prob"] <= max_prob + 1e-9)]
+            traces.append(g["date"].tolist())
+            fig.add_trace(go.Scattergl(
+                x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
+                marker=dict(size=7, color=[_rgba(COLORS[i], 0.2 + 0.8 * max(0, p - 0.5) * 2) for p in g["prob"]]),
+                text=[f"{d}<br>Kelompok {i + 1} ({p:.0%})" for d, p in zip(g["date"], g["prob"])],
+                hovertemplate="%{text}<extra></extra>",
+            ))
+        self._traces = traces
+        # legenda warna penuh; ditaruh setelah trace titik agar nomor trace klik tidak bergeser
+        for i in range(result["k"]):
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=f"Kelompok {i + 1}",
+                                     legendgroup=str(i), marker=dict(size=9, color=COLORS[i])))
+
+        sigma, fill = number(self.Sigma, 2), min(max(number(self.Fill, 0.08), 0), 1)
+        if self.Show_Ellipse and sigma > 0:
+            for i, (center, cov) in enumerate(dt.projected_gaussians(result, x if pair else "", y if pair else "")):
+                ex, ey = dt.ellipse(center, cov, sigma)
+                fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", fill="toself", legendgroup=str(i), showlegend=False,
+                                         line=dict(color=COLORS[i], width=2), fillcolor=_rgba(COLORS[i], fill),
+                                         hoverinfo="skip"))
+                fig.add_trace(go.Scatter(x=[float(center[0])], y=[float(center[1])], mode="markers", legendgroup=str(i),
+                                         showlegend=False, hoverinfo="skip",
+                                         marker=dict(symbol="x", size=13, color=COLORS[i], line=dict(width=1, color="#fff"))))
+
+        picked = days[days["date"] == self.Picked]
+        if not picked.empty:
+            fig.add_trace(go.Scatter(x=picked[x].tolist(), y=picked[y].tolist(), mode="markers", showlegend=False,
+                                     hoverinfo="skip", marker=dict(symbol="circle-open", size=18, color="#fff",
+                                                                   line=dict(width=3))))
+        return fig
+
+    @rx.var
+    def Picked_Text(self) -> str:
+        _ = self.Version
+        if not self.Picked:
+            return ""
+        result = self._result
+        row = result["days"][result["days"]["date"] == self.Picked] if result else pd.DataFrame()
+        if row.empty:
+            return self.Picked
+        r = row.iloc[0]
+        probs = ", ".join(f"K{i + 1} {r[f'p{i}']:.0%}" for i in range(result["k"]) if r[f"p{i}"] >= 0.005)
+        return f"{self.Picked} (mulai 08.00 WITA). {probs}"
+
+    async def _show(self, day: str):
+        self.Picked = day
+        chart = await self.get_state(Chart_State)
+        chart.Selected_Days = [f"{day}T08:00:00+08:00"]
+        chart.Drill_Hours = []
+        chart.Drill_Hour = -1
+
+    def _save_days(self):
+        try:
+            store.write_json(DATA_DIR_BASE, "saved_days.json", self.Saved)
+        except OSError as e:
+            print(f"[gmm] gagal menyimpan tanggal: {e}")
+
+    async def _pick(self, day: str):
+        if day not in self.Saved:
+            self.Saved = self.Saved + [day]
+            self._save_days()
+        await self._show(day)
+
+    @rx.event
+    async def click_point(self, points: list[dict] = []):
+        if not points:
+            return
+        curve, index = points[0].get("curveNumber"), points[0].get("pointIndex")
+        if index is None:
+            index = points[0].get("pointNumber")
+        if curve is None or index is None or not (0 <= curve < len(self._traces)):
+            return                                      # klik pada elips / pusat
+        if 0 <= index < len(self._traces[curve]):
+            await self._pick(self._traces[curve][index])
+
+    @rx.event
+    async def random_day(self):
+        groups = self._traces
+        if self.Pick_From != ALL:
+            i = int(self.Pick_From) - 1
+            groups = self._traces[i:i + 1]
+        pool = [d for g in groups for d in g]
+        if pool:
+            await self._pick(random.choice(pool))
+
+    @rx.event
+    async def view_day(self, day: str):
+        await self._show(day)
+
+    @rx.event
+    def remove_day(self, day: str):
+        self.Saved = [d for d in self.Saved if d != day]
+        self._save_days()
+
+    @rx.event
+    def clear_days(self):
+        self.Saved = []
+        self._save_days()
+
+
+def _field(label: str, name: str, value, width: str = "80px") -> rx.Component:
+    return rx.vstack(
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.input(value=value, on_change=lambda v: GMM_State.set_value(name, v), width=width, size="2"),
+        spacing="1",
+    )
+
+
+def _check(label: str, name: str, value) -> rx.Component:
+    return rx.checkbox(label, checked=value, on_change=lambda v: GMM_State.set_flag(name, v))
+
+
+def _select(label: str, name: str, options, value) -> rx.Component:
+    return rx.vstack(
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.select(options, value=value, on_change=lambda v: GMM_State.set_value(name, v), size="2"),
+        spacing="1",
+    )
+
+
+def _settings() -> rx.Component:
+    s = GMM_State
+    return rx.card(
+        rx.vstack(
+            rx.text("Fitur per hari (sesi mulai 08.00 WITA)", weight="bold", size="2"),
+            rx.flex(
+                _check("Bentuk candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
+                _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
+                _check("TPO", "Use_TPO", s.Use_TPO), _check("Volume Profile", "Use_VP", s.Use_VP),
+                wrap="wrap", spacing="4",
+            ),
+            rx.flex(
+                _field("Kelompok (0 = otomatis)", "Clusters", s.Clusters, "140px"),
+                _field("Periode TPO (menit)", "TPO_Period", s.TPO_Period, "120px"),
+                _field("Latih dari tahun", "Year_From", s.Year_From),
+                _field("sampai tahun", "Year_To", s.Year_To),
+                _field("Seed", "Seed", s.Seed),
+                rx.button("Jalankan", on_click=s.run, loading=s.Running),
+                wrap="wrap", spacing="3", align="end",
+            ),
+            rx.text("Tick TPO/VP mengikuti setting TPO chart hari; value area 70%.", size="1", color_scheme="gray"),
+            rx.cond(s.Status != "", rx.text(s.Status, size="2", color_scheme="amber")),
+            spacing="3", align="start",
+        ),
+        width="100%",
+    )
+
+
+def _view_controls() -> rx.Component:
+    s = GMM_State
+    return rx.flex(
+        _select("Sumbu", "Axis_Mode", [AXIS_PCA, AXIS_PAIR], s.Axis_Mode),
+        rx.cond(s.Axis_Mode == AXIS_PAIR, rx.flex(
+            _select("Sumbu X", "Axis_X", s.Feature_Options, s.Axis_X),
+            _select("Sumbu Y", "Axis_Y", s.Feature_Options, s.Axis_Y),
+            spacing="3")),
+        _check("Elips", "Show_Ellipse", s.Show_Ellipse),
+        _field("Ukuran elips (sigma)", "Sigma", s.Sigma, "110px"),
+        _field("Opacity isi", "Fill", s.Fill),
+        _field("Probabilitas maks (%)", "Max_Prob", s.Max_Prob, "130px"),
+        _select("Acak dari kelompok", "Pick_From", s.Cluster_Options, s.Pick_From),
+        rx.button("Sampel acak", variant="soft", on_click=s.random_day),
+        wrap="wrap", spacing="3", align="end", width="100%",
+    )
+
+
+def _saved_days() -> rx.Component:
+    s = GMM_State
+    return rx.flex(
+        rx.text("Tanggal tersimpan:", size="2"),
+        rx.foreach(s.Saved, lambda d: rx.flex(
+            rx.button(d, size="1", variant=rx.cond(s.Picked == d, "solid", "soft"), on_click=s.view_day(d)),
+            rx.icon_button(rx.icon("x", size=12), size="1", variant="ghost", color_scheme="gray",
+                           on_click=s.remove_day(d), title="Hapus"),
+            align="center", spacing="1",
+        )),
+        rx.cond(s.Saved.length() > 0, rx.button("Hapus semua", size="1", variant="outline", color_scheme="gray",
+                                                 on_click=s.clear_days),
+                rx.text("belum ada, klik satu titik", size="1", color_scheme="gray")),
+        wrap="wrap", spacing="3", align="center", width="100%",
+    )
+
+
+def _table() -> rx.Component:
+    s = GMM_State
+    return rx.box(
+        rx.table.root(
+            rx.table.header(rx.table.row(rx.foreach(s.Table_Head, lambda h: rx.table.column_header_cell(h)))),
+            rx.table.body(rx.foreach(s.Table_Rows, lambda r: rx.table.row(rx.foreach(r, lambda c: rx.table.cell(c))))),
+            size="1", variant="surface",
+        ),
+        overflow_x="auto", width="100%",
+    )
+
+
+def machine_learning() -> rx.Component:
+    s = GMM_State
+    return rx.vstack(
+        rx.heading("Gaussian Mixture: tipe hari", size="5"),
+        rx.text("BTCUSDT futures dari data 1 menit lokal. Model dilatih pada tahun latih saja.", size="2",
+                color_scheme="gray"),
+        _settings(),
+        rx.cond(
+            s.Table_Rows.length() > 0,
+            rx.vstack(
+                rx.text(s.Info, size="2"),
+                _view_controls(),
+                rx.box(
+                    rx.plotly(data=s.Figure, width="100%", height="560px",
+                              on_click=lambda pts: GMM_State.click_point(pts),
+                              config={"displaylogo": False, "scrollZoom": True}),
+                    width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden",
+                ),
+                rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
+                _table(),
+                _saved_days(),
+                width="100%", spacing="3", align="start",
+            ),
+        ),
+        rx.cond(
+            s.Picked != "",
+            rx.vstack(
+                rx.text(s.Picked_Text, size="2", weight="bold"),
+                rx.box(Session_Chart(), width="100%"),
+                width="100%", spacing="2", align="start",
+            ),
+        ),
+        on_mount=s.load,
+        width="100%", spacing="3", align="start",
+    )

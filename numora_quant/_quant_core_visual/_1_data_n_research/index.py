@@ -18,6 +18,7 @@ from ._components.research_cmp.research_lab             import research_lab_sect
 
 from ._research_states import Research_State
 from ._components.research_cmp.seasonal_research        import seasonal_research
+from ._components.research_cmp.ml_gmm                  import machine_learning
 # from ._data_states import Data_State_Parquete_Getter
 
 
@@ -174,6 +175,7 @@ def index() -> rx.Component:
             ("data",        Tab_Data()),
             ("research",    Tab_Research()),
             ("seasonal",    seasonal_research()),
+            ("machine_learning", machine_learning()),
            
             rx.text("Not Found"),
         ),

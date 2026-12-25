@@ -14,7 +14,7 @@ def Terminal_Tab():
                     lambda tab: rx.link(
                         rx.button(
                             rx.icon(terminal_template_state.Tab_Segment_icon.get(tab, "circle")),
-                            tab.capitalize(),
+                            tab.replace("_", " ").title(),
                             
                             variant=rx.cond(terminal_template_state.tab_params == tab, "soft", "outline"),
                             radius="none",

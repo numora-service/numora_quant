@@ -1,0 +1,99 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
+from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import Ultra_TPO
+from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store
+
+
+def make_day(seed, date="2024-01-01"):
+    rng = np.random.default_rng(seed)
+    close = 40000 + np.cumsum(rng.normal(0, 40, 1440))
+    open_ = np.concatenate([[40000], close[:-1]])
+    volume = rng.uniform(1, 20, 1440)
+    return pd.DataFrame({
+        "datetime": pd.date_range(f"{date} 00:00", periods=1440, freq="1min", tz="UTC").tz_convert("Asia/Makassar"),
+        "open": open_, "close": close,
+        "high": np.maximum(open_, close) + rng.uniform(0, 30, 1440),
+        "low": np.minimum(open_, close) - rng.uniform(0, 30, 1440),
+        "volume": volume, "taker_buy_base_asset_volume": volume * rng.uniform(0, 1, 1440),
+    })
+
+
+@pytest.mark.parametrize("ticks,period", [(1000, 30), (100, 30), (500, 45)])
+def test_profiles_sama_dengan_ultra_tpo(ticks, period):
+    for seed in range(3):
+        df = make_day(seed)
+        ref = Ultra_TPO(df, "BTCUSDT", f"{period}min", ticks, 70)
+        got = dt.profiles(df, ref["row_size"], period, 70)
+        for key, value in got.items():
+            assert value == ref[key], (seed, key)
+
+
+def test_fitur_dalam_batas():
+    f = dt.day_features(make_day(1), "BTCUSDT", 1000, 30, 70)
+    assert -1 <= f["body"] <= 1 and -1 <= f["delta_ratio"] <= 1
+    assert abs(abs(f["body"]) + f["upper_wick"] + f["lower_wick"] - 1) < 1e-9
+    for k in ("cvd_close", "tpo_poc_pos", "tpo_va_width", "vp_poc_pos", "vp_va_width", "ib_ratio"):
+        assert 0 <= f[k] <= 1
+
+
+def test_volume_relatif_hanya_masa_lalu():
+    days = pd.DataFrame({"date": [f"2024-01-{i:02d}" for i in range(1, 11)], "volume": [10.0] * 9 + [1000.0]})
+    out = dt.add_relative_volume(days)
+    assert out["rel_volume"].iloc[8] == 0
+    assert np.isclose(out["rel_volume"].iloc[9], np.log(100))
+
+
+def two_blobs():
+    rng = np.random.default_rng(0)
+    dates = pd.date_range("2020-01-01", periods=900).strftime("%Y-%m-%d")
+    group = rng.integers(0, 2, 900)
+    return pd.DataFrame({"date": dates, "body": group * 4 + rng.normal(0, .3, 900),
+                         "log_range": group * 4 + rng.normal(0, .3, 900)})
+
+
+def test_gmm_menemukan_dua_kelompok_tanpa_data_masa_depan():
+    days = two_blobs()
+    result = dt.fit_day_types(days, ["body", "log_range"], 2020, 2020, 0, 1)
+    assert result["k"] == 2 and result["stability"] > 0.95
+    assert result["days"]["train"].sum() == 366
+    # mengubah data setelah tahun latih tidak mengubah model
+    later = days.copy()
+    later.loc[later["date"] > "2021", "body"] += 100
+    again = dt.fit_day_types(later, ["body", "log_range"], 2020, 2020, 0, 1)
+    np.testing.assert_allclose(again["means"], result["means"])
+    # elips bidang dua fitur memakai satuan asli
+    centers = sorted(c[0] for c, _ in dt.projected_gaussians(result, "body", "log_range"))
+    assert abs(centers[0]) < 0.2 and abs(centers[1] - 4) < 0.2
+
+
+def test_gmm_menolak_data_latih_kosong():
+    with pytest.raises(ValueError):
+        dt.fit_day_types(two_blobs(), ["body", "log_range"], 1999, 1999)
+
+
+def test_cache_fitur(tmp_path):
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    for i in range(3):
+        make_day(i, f"2024-01-0{i + 1}").to_parquet(folder / f"2024-01-0{i + 1}.parquet")
+    make_day(9, "2024-01-04").head(100).to_parquet(folder / "2024-01-04.parquet")   # hari tidak lengkap
+    first = list(gmm_store.build_features(tmp_path, 1000, 30, 70))[-1][2]
+    assert first["date"].tolist() == ["2024-01-01", "2024-01-02", "2024-01-03"]
+    done, total, again = list(gmm_store.build_features(tmp_path, 1000, 30, 70))[-1]
+    assert total == 0 and again.equals(first)
+
+
+def test_hasil_terakhir_bisa_dimuat_ulang(tmp_path):
+    assert gmm_store.load_result(tmp_path) is None
+    result = dt.fit_day_types(two_blobs(), ["body", "log_range"], 2020, 2020, 2, 1)
+    result["years"] = "2020-2020"
+    gmm_store.save_result(tmp_path, result)
+    again = gmm_store.load_result(tmp_path)
+    assert again["k"] == 2 and again["years"] == "2020-2020"
+    assert again["days"].equals(result["days"])
+    for (c1, v1), (c2, v2) in zip(dt.projected_gaussians(result), dt.projected_gaussians(again)):
+        np.testing.assert_allclose(c1, c2)
+        np.testing.assert_allclose(v1, v2)

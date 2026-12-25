@@ -4,7 +4,7 @@ class terminal_template_state(rx.State):
     Heading :str = "Dashboard"
     Tab_Segment :dict[str, list[str]] = {
         "": [],
-        "data_n_research": ["data", "research", "seasonal"],
+        "data_n_research": ["data", "research", "seasonal", "machine_learning"],
         "strategy_n_risk": ["strategy", "risk"],
         "backtest_n_optimize": ["backtest", "optimize"],
         "execution": [],
@@ -24,6 +24,7 @@ class terminal_template_state(rx.State):
         "data": "database_zap",
         "research": "search",
         "seasonal": "calendar_days",
+        "machine_learning": "brain",
         "strategy": "shield_check",
         "risk": "alert_triangle",
         "backtest": "flask_conical",
