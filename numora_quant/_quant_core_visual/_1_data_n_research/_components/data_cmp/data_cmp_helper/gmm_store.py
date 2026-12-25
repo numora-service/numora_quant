@@ -66,25 +66,52 @@ def load_result(data_dir, symbol: str = "BTCUSDT") -> dict | None:
     return model
 
 
-def _cache_path(data_dir, symbol, ticks, period, va) -> Path:
-    return gmm_dir(data_dir, symbol) / f"features_v{VERSION}_t{ticks}_p{period}_va{va}.parquet"
+def _cache_path(data_dir, symbol, ticks, period, va, tf) -> Path:
+    suffix = "" if tf >= dt.DAY_MIN else f"_tf{tf}"
+    return gmm_dir(data_dir, symbol) / f"features_v{VERSION}_t{ticks}_p{period}_va{va}{suffix}.parquet"
 
 
-def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BTCUSDT", chunk: int = 100):
-    """Generator: (selesai, total, None) tiap ``chunk`` hari, terakhir (total, total, DataFrame).
+def _file_rows(df: pd.DataFrame, day: str, symbol: str, ticks: int, period: int, va: int, tf: int) -> list[dict]:
+    """Baris fitur dari satu file 1m (satu sesi): 1 baris harian, atau 1 baris per candle intraday."""
+    if tf >= dt.DAY_MIN:
+        row = {"date": day, "ok": len(df) >= dt.MIN_BARS}
+        if row["ok"]:
+            row.update(dt.day_features(df, symbol, ticks, period, va))
+        return [row]
+    period, ib_min = dt.tf_params(tf, period)
+    start = pd.Timestamp(f"{day} 08:00", tz="Asia/Makassar")
+    slot = ((df["datetime"] - start).dt.total_seconds() // (tf * 60)).astype(int)
+    rows = []
+    for i, part in df.groupby(slot.to_numpy()):
+        if i < 0 or (i + 1) * tf > dt.DAY_MIN or len(part) < int(np.ceil(tf * 0.97)):
+            continue                                   # sisa sesi / candle bolong
+        if part["volume"].sum() <= 0:
+            continue                                   # bursa gangguan: tidak ada transaksi
+        stamp = (start + pd.Timedelta(minutes=int(i) * tf)).strftime("%Y-%m-%d %H:%M")
+        rows.append({"date": stamp, "ok": True,
+                     **dt.day_features(part, symbol, ticks, period, va, ib_min)})
+    return rows or [{"date": day, "ok": False}]        # tetap dicatat agar tidak dihitung ulang
+
+
+def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BTCUSDT", chunk: int = 100,
+                   tf: int = dt.DAY_MIN):
+    """Generator: (selesai, total, None) tiap ``chunk`` file hari, terakhir (total, total, DataFrame).
+
+    ``tf`` = timeframe candle dalam menit; di bawah 1440 kolom ``date`` berisi "YYYY-MM-DD HH:MM" WITA.
 
     Hanya file 1m lokal yang baru atau berubah yang dihitung ulang.
     """
     files = sorted((Path(data_dir) / symbol.upper() / "futures" / "1m").glob("*.parquet"))
     stamps = {fp.stem: f"{fp.stat().st_size}:{fp.stat().st_mtime_ns}" for fp in files}
-    path = _cache_path(data_dir, symbol, ticks, period, va)
+    path = _cache_path(data_dir, symbol, ticks, period, va, tf)
     try:
         cache = pd.read_parquet(path)
     except Exception:
         cache = pd.DataFrame(columns=["date", "stamp"])
-    same = [stamps.get(d) == s for d, s in zip(cache["date"], cache["stamp"])]
+    source = cache["file"] if "file" in cache else cache["date"]     # cache harian lama: file = tanggal
+    same = [stamps.get(d) == s for d, s in zip(source, cache["stamp"])]
     keep = cache[pd.Series(same, index=cache.index, dtype=bool)]     # list kosong tanpa dtype = pilih kolom
-    done = set(keep["date"])
+    done = set(source[keep.index])
     todo = [fp for fp in files if fp.stem not in done]
 
     rows = []
@@ -93,10 +120,8 @@ def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BT
             df = pd.read_parquet(fp, columns=_COLS)
             df["datetime"] = pd.to_datetime(df["datetime"], utc=True).dt.tz_convert("Asia/Makassar")
             df = df.drop_duplicates("datetime").sort_values("datetime")
-            row = {"date": fp.stem, "stamp": stamps[fp.stem], "ok": len(df) >= dt.MIN_BARS}
-            if row["ok"]:
-                row.update(dt.day_features(df, symbol, ticks, period, va))
-            rows.append(row)
+            for row in _file_rows(df, fp.stem, symbol, ticks, period, va, tf):
+                rows.append({**row, "file": fp.stem, "stamp": stamps[fp.stem]})
         except Exception as e:
             print(f"[gmm_store] lewati {fp.name}: {e}")
         if i % chunk == 0 and i < len(todo):
@@ -112,5 +137,5 @@ def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BT
     if out.empty:
         yield len(todo), len(todo), out
         return
-    days = out[out["ok"].astype(bool)].drop(columns=["stamp", "ok"])
-    yield len(todo), len(todo), dt.add_prev_candle(dt.add_relative_volume(days))
+    days = out[out["ok"].astype(bool)].drop(columns=["stamp", "ok", "file"], errors="ignore")
+    yield len(todo), len(todo), dt.add_prev_candle(dt.add_relative_volume(days), tf)

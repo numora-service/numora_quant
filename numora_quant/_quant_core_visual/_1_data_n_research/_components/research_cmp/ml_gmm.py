@@ -19,6 +19,7 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
     TPO_VALUE_AREA_PERCENT,
     Chart_State,
     Session_Chart,
+    drill_block_minutes,
 )
 
 BG = "#131722"
@@ -26,6 +27,7 @@ COLORS = ["#42A5F5", "#FFA726", "#AB47BC", "#26A69A", "#EF5350", "#FFEE58", "#8D
 AXIS_PCA, AXIS_PAIR = "PCA (semua fitur)", "Dua fitur"
 ALL = "Semua"
 LIST_ROWS = 50          # tanggal per halaman di daftar samping grafik
+PLOT_MAX = 4000         # titik maksimum di grafik; lebih dari ini diambil berjarak rata
 # ditunda sedikit: saat tanggal pertama dipilih, wadah Deep Chart belum ter-render
 SCROLL_JS = "setTimeout(()=>document.getElementById('gmm-deepchart')?.scrollIntoView({behavior:'smooth'}),400)"
 
@@ -37,6 +39,19 @@ def _rgba(color: str, alpha: float) -> str:
 def _prev_shares(pos: pd.Series) -> list[str]:
     kind = dt.prev_kind(pos.dropna())
     return [f"{(kind == k).mean():.0%}" if len(kind) else "-" for k in dt.PREV_KINDS]
+
+
+def candle_target(picked: str, tf: int, block: int) -> tuple[str, list[int]]:
+    """(tanggal sesi, blok chart per menit) untuk sebuah titik. Harian: tanpa blok.
+
+    Sesi mulai 08.00 WITA, jadi candle jam 00.00-07.59 milik sesi tanggal sebelumnya.
+    """
+    if len(picked) <= 10:
+        return picked, []
+    shifted = pd.Timestamp(picked) - pd.Timedelta(hours=8)
+    minute = shifted.hour * 60 + shifted.minute
+    end = min(minute + max(tf, 1), 1440)
+    return shifted.strftime("%Y-%m-%d"), list(range(minute // block, (end - 1) // block + 1))
 
 
 class GMM_State(rx.State):
@@ -56,6 +71,8 @@ class GMM_State(rx.State):
     # model (angka bebas, disimpan sebagai teks dari input)
     Clusters    : str = "0"        # 0 = otomatis (BIC)
     TPO_Period  : str = "30"       # menit
+    Timeframe   : str = "1440"     # menit; 1440 = harian
+    Result_TF   : int = 1440       # timeframe hasil yang sedang tampil
     Year_From   : str = "2020"
     Year_To     : str = "2023"
     Seed        : str = "42"
@@ -91,7 +108,7 @@ class GMM_State(rx.State):
     _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
 
     _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
-                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Clusters",
+                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
@@ -204,31 +221,37 @@ class GMM_State(rx.State):
         try:
             k, period = int(float(self.Clusters or 0)), int(float(self.TPO_Period))
             y0, y1, seed = int(self.Year_From), int(self.Year_To), int(float(self.Seed or 0))
+            tf = int(float(self.Timeframe))
+            if not dt.MIN_TF <= tf <= dt.DAY_MIN:
+                raise ValueError
             if not (k == 0 or 2 <= k <= 10) or not (1 <= period <= 240) or y0 > y1 or seed < 0:
                 raise ValueError
         except ValueError:
-            self.Status = "Periksa angka: kelompok 0 atau 2-10, periode TPO 1-240 menit, tahun awal <= tahun akhir."
+            self.Status = ("Periksa angka: kelompok 0 atau 2-10, periode TPO 1-240 menit, tahun awal <= tahun akhir, "
+                           f"timeframe {dt.MIN_TF}-{dt.DAY_MIN} menit.")
             return
         features = self._features()
         chart = await self.get_state(Chart_State)
-        ticks = int(chart.Day_TPO_Ticks)          # setting TPO chart hari
-        self.Running, self.Status = True, "Menyiapkan fitur harian..."
+        ticks = int(chart.Day_TPO_Ticks if tf >= dt.DAY_MIN else chart.Hr_TPO_Ticks)   # intraday: baris lebih halus
+        self.Running, self.Status = True, "Menyiapkan fitur..."
         yield
         try:
-            gen = store.build_features(DATA_DIR_BASE, ticks, period, TPO_VALUE_AREA_PERCENT)
+            gen = store.build_features(DATA_DIR_BASE, ticks, period, TPO_VALUE_AREA_PERCENT, tf=tf,
+                                       chunk=100 if tf >= dt.DAY_MIN else 25)
             days = None
             while days is None:
                 done, total, days = await asyncio.to_thread(next, gen)
                 if days is None:
-                    self.Status = f"Menghitung fitur harian {done}/{total} (hanya sekali per setting TPO)..."
+                    self.Status = f"Menghitung fitur {done}/{total} file hari (hanya sekali per timeframe dan setting)..."
                     yield
             if days.empty:
                 self.Status = "Data 1 menit lokal belum ada."
             else:
-                self.Status = f"Melatih model pada {len(days)} hari..."
+                self.Status = f"Melatih model pada {len(days)} candle..."
                 yield
                 result = await asyncio.to_thread(dt.fit_day_types, days, features, y0, y1, k, seed)
                 result["years"] = f"{y0}-{y1}"     # tahun latih hasil ini, bukan isi input sekarang
+                result["tf"] = tf
                 await asyncio.to_thread(store.save_result, DATA_DIR_BASE, result)
                 self._apply(result)
                 self.Status = ""
@@ -238,8 +261,9 @@ class GMM_State(rx.State):
 
     def _apply(self, result: dict):
         if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
-            result["days"] = dt.add_prev_candle(result["days"])
+            result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
+        self.Result_TF = result.get("tf", dt.DAY_MIN)
         days, features, k = result["days"], result["features"], result["k"]
         self.Feature_Options = [dt.LABELS[f] for f in features]
         if self.Axis_X not in self.Feature_Options:
@@ -254,9 +278,11 @@ class GMM_State(rx.State):
         auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
         stab = result["stability"]
         verdict = "stabil" if stab >= 0.8 else "kurang stabil" if stab >= 0.5 else "tidak stabil, jangan dipakai dulu"
-        self.Info = (f"{len(days)} hari, {int(days['train'].sum())} hari latih ({result['years']}). "
+        unit = "hari" if self.Result_TF >= dt.DAY_MIN else f"candle {self.Result_TF} menit"
+        note = f" Grafik menampilkan paling banyak {PLOT_MAX} titik." if len(days) > PLOT_MAX else ""
+        self.Info = (f"{len(days)} {unit}, {int(days['train'].sum())} untuk latih ({result['years']}). "
                      f"{k} kelompok ({auto}). Kestabilan antar seed {stab:.2f} ({verdict}). "
-                     f"Sumbu PCA mewakili {sum(result['explained']):.0%} sebaran data.")
+                     f"Sumbu PCA mewakili {sum(result['explained']):.0%} sebaran data." + note)
         self.Version += 1
 
     def _build_table(self):
@@ -265,8 +291,10 @@ class GMM_State(rx.State):
         labels = [dt.LABELS[f] for f in features]
         has_delta = "delta_sell_pos" in days
         flags = dt.delta_flags(days, self._near()) if has_delta else {}
-        self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau",
-                           "% di atas high kemarin", "% dalam range kemarin", "% di bawah low kemarin"
+        intraday = self.Result_TF < dt.DAY_MIN
+        unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
+        self.Table_Head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas", "% hijau",
+                           f"% di atas high {before}", f"% dalam range {before}", f"% di bawah low {before}"
                            ] + [f"% {name.lower()}" for name in dt.DELTA_KINDS] + labels
         rows = []
         for i in range(k):
@@ -294,6 +322,12 @@ class GMM_State(rx.State):
             ["% absorpsi jual", "Delta jual terbesar dekat low, tetapi close di separuh atas range. Baru kandidat."],
             ["% absorpsi beli", "Delta beli terbesar dekat high, tetapi close di separuh bawah range. Baru kandidat."],
         ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
+        if intraday:
+            period, ib_min = dt.tf_params(self.Result_TF, 0)
+            self.Guide_Rows = [[f"Timeframe {self.Result_TF} menit",
+                                "Di panduan ini 'hari' berarti satu candle dan 'kemarin' berarti candle sebelumnya. "
+                                f"Volume relatif dibanding jam yang sama 20 hari sebelumnya. 'Jam pertama' = {ib_min} "
+                                f"menit pertama candle. Bracket TPO {period} menit."]] + self.Guide_Rows
 
     @rx.var
     def Figure(self) -> go.Figure:
@@ -327,6 +361,9 @@ class GMM_State(rx.State):
         for i in order:
             g = days[(days["cluster"] == i) & (days["prob"] <= max_prob + 1e-9)]
             g = g[self._match(g)]
+            share = days.shape[0] / PLOT_MAX
+            if share > 1:
+                g = g.iloc[::int(share) + 1]
             traces.append(g["date"].tolist())
             fig.add_trace(go.Scattergl(
                 x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
@@ -375,15 +412,17 @@ class GMM_State(rx.State):
         r = row.iloc[0]
         probs = ", ".join(f"K{i + 1} {r[f'p{i}']:.0%}" for i in range(result["k"]) if r[f"p{i}"] >= 0.005)
         kind = dt.prev_kind(row["prev_pos"]).iloc[0]
-        against = f" Close {kind.lower()} kemarin." if kind else ""
-        return f"{self.Picked} (mulai 08.00 WITA). {probs}.{against}"
+        against = f" Close {kind.lower()} {'kemarin' if len(self.Picked) <= 10 else 'candle sebelumnya'}." if kind else ""
+        when = "(mulai 08.00 WITA)" if len(self.Picked) <= 10 else "WITA (awal candle)"
+        return f"{self.Picked} {when}. {probs}.{against}"
 
     async def _show(self, day: str):
         self.Picked = day
         chart = await self.get_state(Chart_State)
-        chart.Selected_Days = [f"{day}T08:00:00+08:00"]
-        chart.Drill_Hours = []
-        chart.Drill_Hour = -1
+        session, blocks = candle_target(day, self.Result_TF, drill_block_minutes(chart.Hr_TF_Min))
+        chart.Selected_Days = [f"{session}T08:00:00+08:00"]
+        chart.Drill_Hours = blocks
+        chart.Drill_Hour = blocks[-1] if blocks else -1
 
     def _save_days(self):
         try:
@@ -462,7 +501,7 @@ def _settings() -> rx.Component:
     s = GMM_State
     return rx.card(
         rx.vstack(
-            rx.text("Fitur per hari (sesi mulai 08.00 WITA)", weight="bold", size="2"),
+            rx.text("Fitur per candle (1440 menit = harian, sesi mulai 08.00 WITA)", weight="bold", size="2"),
             rx.flex(
                 _check("Bentuk candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
                 _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
@@ -477,14 +516,16 @@ def _settings() -> rx.Component:
             ),
             rx.flex(
                 _field("Kelompok (0 = otomatis)", "Clusters", s.Clusters, "140px"),
-                _field("Periode TPO (menit)", "TPO_Period", s.TPO_Period, "120px"),
+                _field("Timeframe (menit)", "Timeframe", s.Timeframe, "120px"),
+                _field("Periode TPO harian (menit)", "TPO_Period", s.TPO_Period, "170px"),
                 _field("Latih dari tahun", "Year_From", s.Year_From),
                 _field("sampai tahun", "Year_To", s.Year_To),
                 _field("Seed", "Seed", s.Seed),
                 rx.button("Jalankan", on_click=s.run, loading=s.Running),
                 wrap="wrap", spacing="3", align="end",
             ),
-            rx.text("Tick TPO/VP mengikuti setting TPO chart hari; value area 70%.", size="1", color_scheme="gray"),
+            rx.text(f"Timeframe {dt.MIN_TF}-{dt.DAY_MIN} menit. Tick TPO/VP mengikuti setting chart hari (intraday: chart per jam); "
+                    "value area 70%.", size="1", color_scheme="gray"),
             rx.cond(s.Status != "", rx.text(s.Status, size="2", color_scheme="amber")),
             spacing="3", align="start",
         ),
@@ -525,8 +566,8 @@ def _day_list() -> rx.Component:
 
     return rx.vstack(
         rx.input(value=s.Search, on_change=lambda v: GMM_State.set_value("Search", v),
-                 placeholder="Cari, mis. 2024-03", size="2", width="100%"),
-        rx.text(s.Day_Total, " hari", size="1", color_scheme="gray"),
+                 placeholder="Cari, mis. 2024-03 atau 14:00", size="2", width="100%"),
+        rx.text(s.Day_Total, rx.cond(s.Result_TF < 1440, " candle", " hari"), size="1", color_scheme="gray"),
         rx.box(rx.vstack(rx.foreach(s.Day_Rows, row), spacing="2", width="100%"),
                overflow_y="auto", flex="1", min_height="0", width="100%", padding_right="10px"),
         rx.flex(
@@ -535,7 +576,7 @@ def _day_list() -> rx.Component:
             rx.icon_button(rx.icon("chevron-right", size=14), size="1", variant="soft", on_click=s.turn_page(1)),
             align="center", justify="between", width="100%",
         ),
-        width="250px", height="560px", flex_shrink="0", spacing="2", padding="8px",
+        width=rx.cond(s.Result_TF < 1440, "300px", "250px"), height="560px", flex_shrink="0", spacing="2", padding="8px",
         border="1px solid #2b2b43", border_radius="8px",
     )
 
@@ -564,7 +605,7 @@ def _prev_filter() -> rx.Component:
                          on_click=s.set_value("Pick_Prev", kind))
 
     return rx.flex(
-        rx.text("Close vs candle kemarin:", size="2"), *[chip(k) for k in (ALL, *dt.PREV_KINDS)],
+        rx.text(rx.cond(s.Result_TF < 1440, "Close vs candle sebelumnya:", "Close vs candle kemarin:"), size="2"), *[chip(k) for k in (ALL, *dt.PREV_KINDS)],
         wrap="wrap", spacing="2", align="center", width="100%",
     )
 
@@ -640,7 +681,7 @@ def _table() -> rx.Component:
 def machine_learning() -> rx.Component:
     s = GMM_State
     return rx.vstack(
-        rx.heading("Gaussian Mixture: tipe hari", size="5"),
+        rx.heading("Gaussian Mixture: tipe candle", size="5"),
         rx.text("BTCUSDT futures dari data 1 menit lokal. Model dilatih pada tahun latih saja.", size="2",
                 color_scheme="gray"),
         _settings(),

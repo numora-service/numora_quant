@@ -5,6 +5,7 @@ import pytest
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
 from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import Ultra_TPO
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.ml_gmm import candle_target
 
 
 def make_day(seed, date="2024-01-01"):
@@ -149,3 +150,38 @@ def test_level_delta_dan_kandidat_absorpsi():
     assert flags[dt.BUY_HIGH].tolist() == [False, True, False]
     assert flags[dt.ABSORB_SELL].tolist() == [True, False, False]
     assert flags[dt.ABSORB_BUY].tolist() == [False, True, False]
+
+
+def test_fitur_intraday_dan_cache_terpisah(tmp_path):
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    for i in range(7):
+        make_day(i, f"2024-01-0{i + 1}").to_parquet(folder / f"2024-01-0{i + 1}.parquet")
+    out = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=240))[-1][2]
+    assert len(out) == 42 and out["date"].iloc[0] == "2024-01-01 08:00"
+    assert out["date"].iloc[5] == "2024-01-02 04:00"                     # masih sesi 1 Januari
+    assert out["prev_pos"].iloc[1:].notna().all()                        # bersambung antar sesi
+    # volume relatif dibanding jam yang sama: baru ada setelah 5 hari
+    assert out["rel_volume"].iloc[:30].isna().all() and out["rel_volume"].iloc[30:].notna().all()
+    done, total, again = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=240))[-1]
+    assert total == 0 and again.equals(out)
+    # 700 menit tidak membagi habis 1440: sisa sesi dibuang, candle sebelumnya tetap dikenali
+    odd = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=700))[-1][2]
+    assert len(odd) == 14 and odd["prev_pos"].iloc[1:].notna().all()
+
+
+def test_titik_intraday_membuka_sesi_dan_blok_yang_benar():
+    assert candle_target("2024-01-05", 1440, 60) == ("2024-01-05", [])
+    assert candle_target("2024-01-05 14:00", 240, 60) == ("2024-01-05", [6, 7, 8, 9])
+    assert candle_target("2024-01-05 02:15", 15, 60) == ("2024-01-04", [18])
+
+
+def test_menit_tanpa_transaksi_tidak_merusak(tmp_path):
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    df = make_day(1, "2024-01-01")
+    df.loc[:59, ["volume", "taker_buy_base_asset_volume"]] = 0      # 4 candle 15 menit kosong
+    df.to_parquet(folder / "2024-01-01.parquet")
+    out = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=15))[-1][2]
+    assert len(out) == 92 and out["date"].iloc[0] == "2024-01-01 09:00"
+    assert np.isfinite(out["log_range"]).all()

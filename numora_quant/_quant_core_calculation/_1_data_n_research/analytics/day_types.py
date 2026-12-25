@@ -71,6 +71,20 @@ GUIDE = {
 VOLUME_WINDOW = 20      # hari sebelumnya untuk volume relatif
 MIN_BARS = 1400         # hari dengan data 1m kurang dari ini dilewati
 Z_CLIP = 5.0            # hari ekstrem tidak boleh membentuk kelompok sendirian
+DAY_MIN = 1440          # timeframe harian dalam menit
+MIN_TF = 15             # di bawah ini satu candle 1m-nya terlalu sedikit untuk dibuat profil
+FIT_MAX = 20000         # baris latih maksimum untuk fit; di atas ini diambil sampel acak
+
+
+def tf_params(tf: int, tpo_period: int) -> tuple[int, int]:
+    """(periode bracket TPO, menit initial balance) untuk sebuah timeframe.
+
+    Harian memakai periode pilihan dan 1 jam pertama. Intraday memakai bracket yang sama
+    dengan Deep Chart (timeframe / 48, minimal 1 menit) dan seperempat candle (maks 60 menit).
+    """
+    if tf >= DAY_MIN:
+        return tpo_period, 60
+    return (tf // 48 if tf / 48 >= 1.5 else 1), max(1, min(60, tf // 4))
 
 
 def profiles(df: pd.DataFrame, row_size: int, period_min: int, va_percent: int) -> dict:
@@ -148,7 +162,7 @@ def developing(df: pd.DataFrame, row_size: int, period_min: int) -> tuple[dict, 
             deltas[x] += d / n
         mid = (hi_key + lo_key) / 2
         paths["tpo"].append(min(ties, key=lambda x: (abs(x - mid), x)))
-        paths["vp"].append(vp_poc)
+        paths["vp"].append(vp_poc if vp_max else np.nan)   # menit awal tanpa transaksi
         paths["bull"].append(best[True][1])
         paths["bear"].append(best[False][1])
     return {k: np.array(v, dtype=float) for k, v in paths.items()}, dict(deltas)
@@ -164,7 +178,8 @@ def path_features(path: np.ndarray, start: int, rng: float) -> tuple[float, floa
             float(min(np.abs(np.diff(after)).sum() / rng, 5.0)))
 
 
-def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: int, va_percent: int) -> dict:
+def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: int, va_percent: int,
+                 ib_min: int = 60) -> dict:
     """Fitur mentah satu sesi dari candle 1m (``datetime`` sudah WITA, urut)."""
     o, c = float(df["open"].iloc[0]), float(df["close"].iloc[-1])
     high, low = float(df["high"].max()), float(df["low"].min())
@@ -173,7 +188,7 @@ def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: 
     delta = (2 * df["taker_buy_base_asset_volume"] - df["volume"]).to_numpy(dtype=float)
     cvd = np.concatenate([[0.0], np.cumsum(delta)])
     cvd_rng = cvd.max() - cvd.min()
-    first_hour = df[df["datetime"] < df["datetime"].iloc[0] + pd.Timedelta(minutes=60)]
+    first_hour = df[df["datetime"] < df["datetime"].iloc[0] + pd.Timedelta(minutes=ib_min)]
 
     row = int(get_row_size(symbol, ticks_per_row))
     p = profiles(df, row, period_min, va_percent)
@@ -208,8 +223,10 @@ def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: 
 def add_relative_volume(days: pd.DataFrame) -> pd.DataFrame:
     """Volume dibanding median hari-hari SEBELUMNYA (tidak memakai masa depan)."""
     days = days.sort_values("date").reset_index(drop=True)
-    past = days["volume"].shift(1).rolling(VOLUME_WINDOW, min_periods=5).median()
-    days["rel_volume"] = np.log(days["volume"] / past)
+    slot = days["date"].str[11:]           # intraday: dibanding JAM YANG SAMA di hari-hari sebelumnya
+    past = days.groupby(slot)["volume"].transform(
+        lambda v: v.shift(1).rolling(VOLUME_WINDOW, min_periods=5).median())
+    days["rel_volume"] = np.log(days["volume"].where(days["volume"] > 0) / past.where(past > 0))
     return days
 
 
@@ -217,13 +234,15 @@ PREV_ABOVE, PREV_INSIDE, PREV_BELOW = "Di atas high", "Dalam range", "Di bawah l
 PREV_KINDS = (PREV_ABOVE, PREV_INSIDE, PREV_BELOW)
 
 
-def add_prev_candle(days: pd.DataFrame) -> pd.DataFrame:
+def add_prev_candle(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
     """Letak close di range candle KEMARIN: 0 = low kemarin, 1 = high kemarin.
 
     Hari tanpa data tanggal sebelumnya (celah data) dikosongkan.
     """
     days = days.sort_values("date").reset_index(drop=True)
-    yesterday = pd.to_datetime(days["date"]).diff().dt.days == 1
+    gap = pd.to_datetime(days["date"]).diff().dt.total_seconds() / 60
+    # candle tepat sebelumnya; sisa menit di akhir sesi (tf tidak membagi habis 1440) boleh terlewat
+    yesterday = gap.isin([tf, tf + DAY_MIN % tf])
     high, low = days["high"].shift(1), days["low"].shift(1)
     rng = (high - low).where(lambda r: r > 0)
     days["prev_pos"] = ((days["close"] - low) / rng).clip(-1, 2).where(yesterday)
@@ -293,6 +312,8 @@ def fit_day_types(days: pd.DataFrame, features: list[str], year_from: int, year_
     std[std == 0] = 1.0
     scale = lambda X: np.clip((X - mean) / std, -Z_CLIP, Z_CLIP)
     z_train, z_all = scale(train), scale(data[features].to_numpy(dtype=float))
+    if len(z_train) > FIT_MAX:
+        z_train = z_train[np.random.default_rng(seed).choice(len(z_train), FIT_MAX, replace=False)]
 
     def model(k, s, n_init=5):
         return GaussianMixture(n_components=k, covariance_type="full", reg_covar=1e-4,
