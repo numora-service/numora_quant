@@ -25,6 +25,9 @@ BG = "#131722"
 COLORS = ["#42A5F5", "#FFA726", "#AB47BC", "#26A69A", "#EF5350", "#FFEE58", "#8D6E63", "#EC407A", "#9CCC65", "#B0BEC5"]
 AXIS_PCA, AXIS_PAIR = "PCA (semua fitur)", "Dua fitur"
 ALL = "Semua"
+LIST_ROWS = 50          # tanggal per halaman di daftar samping grafik
+# ditunda sedikit: saat tanggal pertama dipilih, wadah Deep Chart belum ter-render
+SCROLL_JS = "setTimeout(()=>document.getElementById('gmm-deepchart')?.scrollIntoView({behavior:'smooth'}),400)"
 
 
 def _rgba(color: str, alpha: float) -> str:
@@ -65,6 +68,8 @@ class GMM_State(rx.State):
     Table_Head  : list[str] = []
     Table_Rows  : list[list[str]] = []
     Version     : int = 0
+    Search      : str = ""      # saring daftar tanggal, mis. 2024-03
+    Page        : int = 1
 
     _result     : dict = {}
     _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
@@ -98,9 +103,48 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name == "Pick_From":
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Search"):
             setattr(self, name, value)
+            self.Page = 1
             self._persist()
+
+    def _listed(self) -> pd.DataFrame:
+        """Hari di daftar samping: ikut pilihan kelompok, batas probabilitas, dan pencarian."""
+        if not self._result:
+            return pd.DataFrame(columns=["date", "cluster", "prob"])
+        days = self._result["days"]
+        try:
+            max_prob = float(self.Max_Prob) / 100
+        except ValueError:
+            max_prob = 1.0
+        keep = (days["prob"] <= max_prob + 1e-9) & days["date"].str.contains(self.Search.strip(), regex=False)
+        if self.Pick_From != ALL:
+            keep &= days["cluster"] == int(self.Pick_From) - 1
+        return days.loc[keep, ["date", "cluster", "prob"]].sort_values("date", ascending=False)
+
+    @rx.var
+    def Day_Pages(self) -> int:
+        _ = self.Version
+        return max(1, -(-len(self._listed()) // LIST_ROWS))
+
+    @rx.var
+    def Day_Total(self) -> int:
+        _ = self.Version
+        return len(self._listed())
+
+    @rx.var
+    def Day_Rows(self) -> list[list[str]]:
+        _ = self.Version
+        days = self._listed()
+        page = min(max(self.Page, 1), max(1, -(-len(days) // LIST_ROWS)))
+        part = days.iloc[(page - 1) * LIST_ROWS: page * LIST_ROWS]
+        return [[d, str(c + 1), f"{p:.0%}", COLORS[c]]
+                for d, c, p in zip(part["date"], part["cluster"].astype(int), part["prob"])]
+
+    @rx.event
+    def turn_page(self, step: int):
+        pages = max(1, -(-len(self._listed()) // LIST_ROWS))
+        self.Page = min(max(self.Page + step, 1), pages)
 
     @rx.event
     def set_flag(self, name: str, value: bool):
@@ -157,6 +201,7 @@ class GMM_State(rx.State):
             self.Axis_Y = self.Feature_Options[1]
         self.Cluster_Options = [ALL] + [str(i + 1) for i in range(k)]
         self.Pick_From = ALL
+        self.Page = 1
 
         self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau"] + self.Feature_Options
         rows = []
@@ -279,6 +324,7 @@ class GMM_State(rx.State):
             return                                      # klik pada elips / pusat
         if 0 <= index < len(self._traces[curve]):
             await self._pick(self._traces[curve][index])
+            return rx.call_script(SCROLL_JS)
 
     @rx.event
     async def random_day(self):
@@ -293,6 +339,13 @@ class GMM_State(rx.State):
     @rx.event
     async def view_day(self, day: str):
         await self._show(day)
+        return rx.call_script(SCROLL_JS)
+
+    @rx.event
+    async def open_day(self, day: str):
+        """Tombol mata di daftar: sama dengan klik titik."""
+        await self._pick(day)
+        return rx.call_script(SCROLL_JS)
 
     @rx.event
     def remove_day(self, day: str):
@@ -371,6 +424,37 @@ def _view_controls() -> rx.Component:
     )
 
 
+def _day_list() -> rx.Component:
+    s = GMM_State
+
+    def row(r):
+        return rx.flex(
+            rx.box(width="8px", height="8px", border_radius="50%", background=r[3], flex_shrink="0"),
+            rx.text(r[0], size="2", weight=rx.cond(s.Picked == r[0], "bold", "regular")),
+            rx.spacer(),
+            rx.text("K", r[1], " ", r[2], size="1", color_scheme="gray"),
+            rx.icon_button(rx.icon("eye", size=14), size="1", title="Lihat Deep Chart",
+                           variant=rx.cond(s.Picked == r[0], "solid", "soft"), on_click=s.open_day(r[0])),
+            align="center", spacing="2", width="100%",
+        )
+
+    return rx.vstack(
+        rx.input(value=s.Search, on_change=lambda v: GMM_State.set_value("Search", v),
+                 placeholder="Cari, mis. 2024-03", size="2", width="100%"),
+        rx.text(s.Day_Total, " hari", size="1", color_scheme="gray"),
+        rx.box(rx.vstack(rx.foreach(s.Day_Rows, row), spacing="2", width="100%"),
+               overflow_y="auto", flex="1", min_height="0", width="100%", padding_right="10px"),
+        rx.flex(
+            rx.icon_button(rx.icon("chevron-left", size=14), size="1", variant="soft", on_click=s.turn_page(-1)),
+            rx.text("Halaman ", s.Page, " / ", s.Day_Pages, size="1"),
+            rx.icon_button(rx.icon("chevron-right", size=14), size="1", variant="soft", on_click=s.turn_page(1)),
+            align="center", justify="between", width="100%",
+        ),
+        width="250px", height="560px", flex_shrink="0", spacing="2", padding="8px",
+        border="1px solid #2b2b43", border_radius="8px",
+    )
+
+
 def _saved_days() -> rx.Component:
     s = GMM_State
     return rx.flex(
@@ -412,11 +496,16 @@ def machine_learning() -> rx.Component:
             rx.vstack(
                 rx.text(s.Info, size="2"),
                 _view_controls(),
-                rx.box(
-                    rx.plotly(data=s.Figure, width="100%", height="560px",
-                              on_click=lambda pts: GMM_State.click_point(pts),
-                              config={"displaylogo": False, "scrollZoom": True}),
-                    width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden",
+                rx.flex(
+                    rx.box(
+                        rx.plotly(data=s.Figure, width="100%", height="560px",
+                                  on_click=lambda pts: GMM_State.click_point(pts),
+                                  config={"displaylogo": False, "scrollZoom": True}),
+                        flex="1", min_width="0", border="1px solid #2b2b43", border_radius="8px",
+                        overflow="hidden",
+                    ),
+                    _day_list(),
+                    spacing="3", width="100%", align="start",
                 ),
                 rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
                 _table(),
@@ -429,7 +518,7 @@ def machine_learning() -> rx.Component:
             rx.vstack(
                 rx.text(s.Picked_Text, size="2", weight="bold"),
                 rx.box(Session_Chart(), width="100%"),
-                width="100%", spacing="2", align="start",
+                width="100%", spacing="2", align="start", id="gmm-deepchart",
             ),
         ),
         on_mount=s.load,
