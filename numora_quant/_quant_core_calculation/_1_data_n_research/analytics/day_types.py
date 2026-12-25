@@ -20,6 +20,7 @@ GROUPS: dict[str, list[str]] = {
     "Rasio candle": ["body", "log_upper_body", "log_lower_body", "log_wick_ratio",
                      "log_body_prev", "log_range_prev", "log_vol_body"],
     "Return": ["return_pct"],
+    "Arah return": ["return_sign"],
     "Range": ["log_range"],
     "Volume": ["rel_volume"],
     "Delta": ["delta_ratio", "cvd_close"],
@@ -37,7 +38,7 @@ LABELS = {
     "log_lower_body": "Wick bawah / body (log)", "log_wick_ratio": "Wick atas / bawah (log)",
     "log_body_prev": "Body / body sebelumnya (log)", "log_range_prev": "Range / range sebelumnya (log)",
     "log_vol_body": "Volume / body (log)",
-    "return_pct": "Return (close - open)", "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
+    "return_pct": "Return (close - open)", "return_sign": "Arah return (+ / 0 / -)", "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
     "delta_ratio": "Delta / volume", "cvd_close": "Posisi CVD akhir",
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
     "vp_poc_pos": "Posisi VPOC", "vp_va_width": "Lebar VA volume",
@@ -58,7 +59,9 @@ GUIDE = {
     "log_range_prev": "Range dibanding range candle sebelumnya (median). Di bawah 1 = menyempit.",
     "log_vol_body": "Volume relatif dibagi body relatif terhadap 20 candle sebelumnya (median). 1 = biasa, "
                     "besar = volume banyak tetapi body kecil (kandidat penyerapan).",
-    "return_pct": "(close - open) / open candle itu sendiri, dalam persen. Bukan return candle berikutnya.",
+    "return_pct": "RATA-RATA (close - open) / open semua candle di kelompok itu. Bukan batas minimal dan "
+                  "bukan return candle berikutnya.",
+    "return_sign": "Hanya arah candle: +1 hijau, 0 close = open, -1 merah. Besar geraknya diabaikan.",
     "log_range": "ln(range / open). Makin dekat 0 makin lebar: -3,0 sekitar 5%, -3,5 sekitar 3%.",
     "rel_volume": "ln(volume / median 20 hari sebelumnya). 0 = normal, +0,7 sekitar 2x, -0,7 sekitar separuh.",
     "delta_ratio": "(taker beli - taker jual) / volume. 0,03 = beli agresif lebih banyak 3% dari volume.",
@@ -254,6 +257,7 @@ RATIO_CAP = 10.0        # rasio melonjak saat pembaginya mendekati nol
 RAW_RATIO = {f"log_{k}": k for k in ("upper_body", "lower_body", "wick_ratio", "body_prev", "range_prev",
                                      "vol_body")}
 RAW_LABELS = {
+    "return_pct": "Return rata-rata (close - open)",
     "log_upper_body": "Wick atas x body", "log_lower_body": "Wick bawah x body",
     "log_wick_ratio": "Wick atas / bawah", "log_body_prev": "Body vs sebelumnya",
     "log_range_prev": "Range vs sebelumnya", "log_vol_body": "Volume / body",
@@ -275,6 +279,7 @@ def add_candle_ratios(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
         return value.where(top.notna() & bottom.notna()).clip(0, RATIO_CAP)
 
     days["return_pct"] = (c - o) / o
+    days["return_sign"] = np.sign(c - o)
     days["upper_body"], days["lower_body"] = ratio(upper, body), ratio(lower, body)
     days["wick_ratio"] = ratio(upper, lower).where((upper > 0) | (lower > 0), 1.0)
     days["body_prev"] = ratio(body, body.shift(1)).where(follows)
@@ -290,6 +295,15 @@ def add_candle_ratios(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
                       & (np.maximum(o, c) >= np.maximum(po, pc)) & (np.minimum(o, c) <= np.minimum(po, pc)))
     days["inside"] = follows & (h <= h.shift(1)) & (l >= l.shift(1))
     return days
+
+
+RETURN_UP, RETURN_DOWN, RETURN_ZERO = "Return +", "Return -", "Return 0"
+
+
+def return_flags(days: pd.DataFrame) -> dict[str, pd.Series]:
+    """Arah candle tanpa melihat besarnya: close di atas, di bawah, atau sama dengan open."""
+    return {RETURN_UP: days["close"] > days["open"], RETURN_DOWN: days["close"] < days["open"],
+            RETURN_ZERO: days["close"] == days["open"]}
 
 
 PATTERNS = ("Doji", "Momentum", "Pin bar bawah", "Pin bar atas", "Engulfing", "Inside bar")

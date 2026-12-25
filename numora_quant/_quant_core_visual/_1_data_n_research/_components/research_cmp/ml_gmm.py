@@ -65,6 +65,7 @@ class GMM_State(rx.State):
     # fitur yang dipakai
     Use_Shape   : bool = True
     Use_Return  : bool = False
+    Use_Sign    : bool = False
     Use_Range   : bool = True
     Use_Volume  : bool = True
     Use_Delta   : bool = True
@@ -108,6 +109,9 @@ class GMM_State(rx.State):
     Has_Shape   : bool = False
     Has_Prev    : bool = False
     Has_Level   : bool = False
+    Has_Return  : bool = False
+    Has_Zero    : bool = False     # ada candle dengan close = open
+    Pick_Return : str = ALL
 
     Running     : bool = False
     Status      : str = ""
@@ -129,14 +133,14 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
     def _features(self) -> list[str]:
-        used = (self.Use_Shape, self.Use_Return, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
+        used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
                 self.Use_Prev, self.Use_Dev_TPO, self.Use_Dev_VP, self.Use_Dev_Bull, self.Use_Dev_Bear,
                 self.Use_Level)
         return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
@@ -162,7 +166,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Search"):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
@@ -238,6 +242,8 @@ class GMM_State(rx.State):
             keep &= flags[self.Pick_Delta]
         if self.Pick_Pattern != ALL and self.Has_Shape:
             keep &= self._patterns(days)[self.Pick_Pattern]
+        if self.Pick_Return != ALL and self.Has_Return:
+            keep &= dt.return_flags(days)[self.Pick_Return]
         return keep
 
     def _listed(self) -> pd.DataFrame:
@@ -347,10 +353,12 @@ class GMM_State(rx.State):
     def _apply(self, result: dict):
         if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
             result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
-        if "return_pct" not in result["days"]:     # hasil tersimpan sebelum rasio candle / return ada
+        if "return_sign" not in result["days"]:    # hasil tersimpan sebelum rasio candle / return ada
             result["days"] = dt.add_candle_ratios(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
         self.Result_TF = result.get("tf", dt.DAY_MIN)
+        self.Has_Return = bool({"return_pct", "return_sign"} & set(result["features"]))
+        self.Has_Zero = bool(dt.return_flags(result["days"])[dt.RETURN_ZERO].any())
         used = set(result["features"])
         self.Has_Shape, self.Has_Prev, self.Has_Level = (
             bool(used & set(dt.GROUPS[g])) for g in ("Rasio candle", "Candle kemarin", "Level delta"))
@@ -361,7 +369,7 @@ class GMM_State(rx.State):
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
-        self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = ALL
+        self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = ALL
         self.Page = 1
 
         self._build_table()
@@ -378,15 +386,20 @@ class GMM_State(rx.State):
     def _build_table(self):
         result = self._result
         days, features, k = result["days"], result["features"], result["k"]
+        features = [f for f in features if f != "return_sign"]     # sudah diwakili kolom % return
         labels = [dt.RAW_LABELS.get(f, dt.LABELS[f]) for f in features]
+        returns = dt.return_flags(days) if self.Has_Return else {}
+        if not self.Has_Zero:
+            returns.pop(dt.RETURN_ZERO, None)
         flags = self._flags(days) if self.Has_Level else {}
         kinds = dt.DELTA_KINDS if self.Has_Level else ()
         patterns = self._patterns(days) if self.Has_Shape else {}
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
+        head += [f"% {name.lower()}" for name in returns]
         if self.Has_Shape:
-            head += ["% hijau"] + [f"% {name.lower()}" for name in patterns]
+            head += ([] if returns else ["% hijau"]) + [f"% {name.lower()}" for name in patterns]
         if self.Has_Prev:
             head += [f"% di atas high {before}", f"% dalam range {before}", f"% di bawah low {before}"]
         self.Table_Head = head + [f"% {name.lower()}" for name in kinds] + labels
@@ -398,8 +411,11 @@ class GMM_State(rx.State):
                 rows.append([name, "0", "0"] + ["-"] * (len(self.Table_Head) - 3))
                 continue
             row = [name, str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}"]
+            row += [f"{f[g.index].mean():.1%}" if n == dt.RETURN_ZERO else f"{f[g.index].mean():.0%}"
+                    for n, f in returns.items()]
             if self.Has_Shape:
-                row.append(f"{(g['close'] > g['open']).mean():.0%}")
+                if not returns:
+                    row.append(f"{(g['close'] > g['open']).mean():.0%}")
                 row += [f"{f[g.index].mean():.0%}" for f in patterns.values()]
             if self.Has_Prev:
                 row += _prev_shares(g["prev_pos"])
@@ -416,9 +432,14 @@ class GMM_State(rx.State):
             ["Hari latih", "Jumlah hari dari tahun latih."],
             ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
         ]
+        if self.Has_Return:
+            self.Guide_Rows.append(["% return + / - / 0",
+                                    "Persen candle yang hijau (close > open), merah (close < open), atau close = open. "
+                                    "Besar geraknya tidak dihitung. Kolom 0 hanya muncul bila ada."])
         if self.Has_Shape:
-            self.Guide_Rows.append(["% hijau", "Persen hari dengan close > open. Angka ini cenderung 0% atau 100% "
-                                    "karena rasio candle ikut dipakai, jadi bukan sinyal prediksi."])
+            if not self.Has_Return:
+                self.Guide_Rows.append(["% hijau", "Persen candle dengan close > open. Angka ini cenderung 0% atau "
+                                        "100% karena rasio candle ikut dipakai, jadi bukan sinyal prediksi."])
             self.Guide_Rows += [
                 ["% doji / momentum", "Persen candle dengan body <= batas doji / >= batas momentum terhadap range."],
                 ["% pin bar bawah / atas", "Persen candle dengan satu sumbu minimal sekian x body dan x sumbu lawan."],
@@ -611,7 +632,7 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 
 # fitur -> nama state; dipakai badge ringkasan
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
-                  ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("TPO", "Use_TPO"),
+                  ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
                   ("Level delta", "Use_Level"))
@@ -678,14 +699,15 @@ def _panel() -> rx.Component:
             _number_row("Pin bar min", "Pin_Ratio", "x body"),
             spacing="2", width="100%")),
         _section("Harga"),
-        _switch("Return", "Use_Return", "Close - open, dalam %"),
+        _switch("Return", "Use_Return", "Rata-rata close - open, %"),
+        _switch("Arah return", "Use_Sign", "Hijau / merah / nol saja"),
         _switch("Range", "Use_Range", "High - low"),
         _switch("Candle kemarin", "Use_Prev", "Letak close"),
     )
     delta = _card(
         "Volume & Delta", "diff",
         _section("Volume"),
-        _switch("Volume", "Use_Volume", "Relatif 20 candle"),
+        _switch("Volume", "Use_Volume", "Dibanding median 20 hari"),
         _switch("Delta", "Use_Delta", "Delta dan CVD"),
         _section("Absorpsi"),
         _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
@@ -864,6 +886,21 @@ def _pattern_filter() -> rx.Component:
     )
 
 
+def _return_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(kind: str):
+        return rx.button(kind, size="2", color_scheme="gray",
+                         variant=rx.cond(s.Pick_Return == kind, "solid", "soft"),
+                         on_click=s.set_value("Pick_Return", kind))
+
+    return rx.flex(
+        rx.text("Arah return:", size="2"), *[chip(k) for k in (ALL, dt.RETURN_UP, dt.RETURN_DOWN)],
+        rx.cond(s.Has_Zero, chip(dt.RETURN_ZERO)),
+        wrap="wrap", spacing="2", align="center", width="100%",
+    )
+
+
 def _guide() -> rx.Component:
     return rx.card(
         rx.vstack(
@@ -931,6 +968,7 @@ def machine_learning() -> rx.Component:
                 rx.text(s.Info, size="2"),
                 _view_controls(),
                 _cluster_filter(),
+                rx.cond(s.Has_Return, _return_filter()),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),

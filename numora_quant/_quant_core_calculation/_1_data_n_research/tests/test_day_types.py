@@ -232,3 +232,11 @@ def test_rasio_candle_dan_pola():
     assert not flags["Pin bar atas"].any()
     assert flags["Engulfing"].tolist() == [False, True, False, False, False]
     assert flags["Inside bar"].tolist() == [False, False, True, False, False]
+
+
+def test_arah_return_tanpa_melihat_besarnya():
+    days = pd.DataFrame({"open": [100.0, 100, 100], "close": [100.1, 50.0, 100]})
+    flags = dt.return_flags(days)
+    assert flags[dt.RETURN_UP].tolist() == [True, False, False]
+    assert flags[dt.RETURN_DOWN].tolist() == [False, True, False]
+    assert flags[dt.RETURN_ZERO].tolist() == [False, False, True]
