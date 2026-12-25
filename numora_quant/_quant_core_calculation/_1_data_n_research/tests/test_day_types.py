@@ -97,3 +97,7 @@ def test_hasil_terakhir_bisa_dimuat_ulang(tmp_path):
     for (c1, v1), (c2, v2) in zip(dt.projected_gaussians(result), dt.projected_gaussians(again)):
         np.testing.assert_allclose(c1, c2)
         np.testing.assert_allclose(v1, v2)
+
+
+def test_setiap_fitur_punya_panduan():
+    assert set(dt.GUIDE) == set(dt.LABELS)

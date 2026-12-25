@@ -31,6 +31,21 @@ LABELS = {
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
     "vp_poc_pos": "Posisi VPOC", "vp_va_width": "Lebar VA volume",
 }
+# panduan baca tabel rata-rata; harus sejalan dengan rumus di day_features
+GUIDE = {
+    "body": "(close - open) / range, dari -1 sampai 1. Positif = hijau, negatif = merah, dekat 0 = doji.",
+    "upper_wick": "Porsi sumbu atas dari range (0 sampai 1). Besar = harga ditolak dari atas.",
+    "lower_wick": "Porsi sumbu bawah dari range (0 sampai 1). Besar = harga ditolak dari bawah.",
+    "log_range": "ln(range / open). Makin dekat 0 makin lebar: -3,0 sekitar 5%, -3,5 sekitar 3%.",
+    "rel_volume": "ln(volume / median 20 hari sebelumnya). 0 = normal, +0,7 sekitar 2x, -0,7 sekitar separuh.",
+    "delta_ratio": "(taker beli - taker jual) / volume. 0,03 = beli agresif lebih banyak 3% dari volume.",
+    "cvd_close": "Letak CVD penutupan di rentang CVD hari itu. 1 = ditutup di puncak, 0 = di dasar.",
+    "tpo_poc_pos": "Letak TPO POC di range harga. 0 = di low, 0,5 = tengah, 1 = di high.",
+    "tpo_va_width": "Lebar value area TPO 70% dibanding range. Kecil = waktu menumpuk di area sempit.",
+    "ib_ratio": "Range 1 jam pertama (08.00-09.00 WITA) / range hari. Kecil = ekstensi jauh dari IB.",
+    "vp_poc_pos": "Letak harga bervolume terbesar di range. 0 = di low, 1 = di high.",
+    "vp_va_width": "Lebar value area volume 70% dibanding range. Kecil = volume menumpuk.",
+}
 VOLUME_WINDOW = 20      # hari sebelumnya untuk volume relatif
 MIN_BARS = 1400         # hari dengan data 1m kurang dari ini dilewati
 Z_CLIP = 5.0            # hari ekstrem tidak boleh membentuk kelompok sendirian

@@ -64,7 +64,8 @@ class GMM_State(rx.State):
     Saved       : list[str] = []
     Picked      : str = ""
     Feature_Options : list[str] = []
-    Cluster_Options : list[str] = [ALL]
+    Cluster_Chips : list[list[str]] = []      # [nilai, label, warna] tombol filter
+    Guide_Rows  : list[list[str]] = []
     Table_Head  : list[str] = []
     Table_Rows  : list[list[str]] = []
     Version     : int = 0
@@ -199,7 +200,7 @@ class GMM_State(rx.State):
             self.Axis_X = self.Feature_Options[0]
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
-        self.Cluster_Options = [ALL] + [str(i + 1) for i in range(k)]
+        self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [[str(i + 1), f"K{i + 1}", COLORS[i]] for i in range(k)]
         self.Pick_From = ALL
         self.Page = 1
 
@@ -213,6 +214,14 @@ class GMM_State(rx.State):
             rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
                          f"{(g['close'] > g['open']).mean():.0%}"] + [f"{g[f].mean():.2f}" for f in features])
         self.Table_Rows = rows
+        self.Guide_Rows = [
+            ["Kelompok", "Nomor kelompok. Nomor kecil = porsi lebih besar di data latih."],
+            ["Hari (semua)", "Jumlah hari di kelompok itu, seluruh data."],
+            ["Hari latih", "Jumlah hari dari tahun latih."],
+            ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
+            ["% hijau", "Persen hari dengan close > open. Bila Bentuk candle dicentang, angka ini "
+                        "cenderung 0% atau 100% dan bukan sinyal prediksi."],
+        ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
         auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
         stab = result["stability"]
         verdict = "stabil" if stab >= 0.8 else "kurang stabil" if stab >= 0.5 else "tidak stabil, jangan dipakai dulu"
@@ -247,13 +256,18 @@ class GMM_State(rx.State):
                 return default
 
         max_prob = number(self.Max_Prob, 100) / 100
+        focus = -1 if self.Pick_From == ALL else int(self.Pick_From) - 1
+        order = sorted(range(result["k"]), key=lambda i: i == focus)     # kelompok terpilih digambar di atas
         traces = []
-        for i in range(result["k"]):
+        for i in order:
             g = days[(days["cluster"] == i) & (days["prob"] <= max_prob + 1e-9)]
             traces.append(g["date"].tolist())
             fig.add_trace(go.Scattergl(
                 x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
-                marker=dict(size=7, color=[_rgba(COLORS[i], 0.2 + 0.8 * max(0, p - 0.5) * 2) for p in g["prob"]]),
+                marker=dict(size=8 if i == focus else 7,
+                            color=[_rgba(COLORS[i], (0.7 + 0.3 * p) if i == focus
+                                         else 0.2 + 0.8 * max(0, p - 0.5) * 2) for p in g["prob"]]),
+                opacity=1.0 if focus in (-1, i) else 0.07,
                 text=[f"{d}<br>Kelompok {i + 1} ({p:.0%})" for d, p in zip(g["date"], g["prob"])],
                 hovertemplate="%{text}<extra></extra>",
             ))
@@ -267,11 +281,13 @@ class GMM_State(rx.State):
         if self.Show_Ellipse and sigma > 0:
             for i, (center, cov) in enumerate(dt.projected_gaussians(result, x if pair else "", y if pair else "")):
                 ex, ey = dt.ellipse(center, cov, sigma)
+                fade = 1.0 if focus in (-1, i) else 0.12
                 fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", fill="toself", legendgroup=str(i), showlegend=False,
-                                         line=dict(color=COLORS[i], width=2), fillcolor=_rgba(COLORS[i], fill),
-                                         hoverinfo="skip"))
+                                         line=dict(color=COLORS[i], width=3.5 if i == focus else 2),
+                                         fillcolor=_rgba(COLORS[i], max(fill, 0.2) if i == focus else fill),
+                                         opacity=fade, hoverinfo="skip"))
                 fig.add_trace(go.Scatter(x=[float(center[0])], y=[float(center[1])], mode="markers", legendgroup=str(i),
-                                         showlegend=False, hoverinfo="skip",
+                                         showlegend=False, hoverinfo="skip", opacity=fade,
                                          marker=dict(symbol="x", size=13, color=COLORS[i], line=dict(width=1, color="#fff"))))
 
         picked = days[days["date"] == self.Picked]
@@ -328,11 +344,7 @@ class GMM_State(rx.State):
 
     @rx.event
     async def random_day(self):
-        groups = self._traces
-        if self.Pick_From != ALL:
-            i = int(self.Pick_From) - 1
-            groups = self._traces[i:i + 1]
-        pool = [d for g in groups for d in g]
+        pool = self._listed()["date"].tolist()      # sama dengan isi daftar di samping grafik
         if pool:
             await self._pick(random.choice(pool))
 
@@ -418,7 +430,6 @@ def _view_controls() -> rx.Component:
         _field("Ukuran elips (sigma)", "Sigma", s.Sigma, "110px"),
         _field("Opacity isi", "Fill", s.Fill),
         _field("Probabilitas maks (%)", "Max_Prob", s.Max_Prob, "130px"),
-        _select("Acak dari kelompok", "Pick_From", s.Cluster_Options, s.Pick_From),
         rx.button("Sampel acak", variant="soft", on_click=s.random_day),
         wrap="wrap", spacing="3", align="end", width="100%",
     )
@@ -452,6 +463,38 @@ def _day_list() -> rx.Component:
         ),
         width="250px", height="560px", flex_shrink="0", spacing="2", padding="8px",
         border="1px solid #2b2b43", border_radius="8px",
+    )
+
+
+def _cluster_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(c):
+        return rx.button(
+            rx.box(width="8px", height="8px", border_radius="50%", background=c[2]), c[1],
+            size="2", color_scheme="gray", variant=rx.cond(s.Pick_From == c[0], "solid", "soft"),
+            on_click=s.set_value("Pick_From", c[0]),
+        )
+
+    return rx.flex(
+        rx.text("Filter kelompok:", size="2"), rx.foreach(s.Cluster_Chips, chip),
+        wrap="wrap", spacing="2", align="center", width="100%",
+    )
+
+
+def _guide() -> rx.Component:
+    return rx.card(
+        rx.vstack(
+            rx.text("Cara membaca tabel", size="2", weight="bold"),
+            rx.grid(
+                rx.foreach(GMM_State.Guide_Rows, lambda g: rx.box(
+                    rx.text(g[0], size="2", weight="bold"), rx.text(g[1], size="1", color_scheme="gray"),
+                )),
+                columns=rx.breakpoints(initial="1", sm="2", lg="3"), spacing="3", width="100%",
+            ),
+            spacing="2", width="100%",
+        ),
+        width="100%",
     )
 
 
@@ -496,11 +539,12 @@ def machine_learning() -> rx.Component:
             rx.vstack(
                 rx.text(s.Info, size="2"),
                 _view_controls(),
+                _cluster_filter(),
                 rx.flex(
                     rx.box(
                         rx.plotly(data=s.Figure, width="100%", height="560px",
                                   on_click=lambda pts: GMM_State.click_point(pts),
-                                  config={"displaylogo": False, "scrollZoom": True}),
+                                  config={"displaylogo": False, "scrollZoom": False}),
                         flex="1", min_width="0", border="1px solid #2b2b43", border_radius="8px",
                         overflow="hidden",
                     ),
@@ -508,6 +552,7 @@ def machine_learning() -> rx.Component:
                     spacing="3", width="100%", align="start",
                 ),
                 rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
+                _guide(),
                 _table(),
                 _saved_days(),
                 width="100%", spacing="3", align="start",
