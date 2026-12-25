@@ -16,6 +16,7 @@ Catatan:
 
 import pandas as pd
 from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import footprint_candle_shapes
+from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import session_median
 import string
 import numpy as np
 import plotly.graph_objects as go
@@ -532,10 +533,10 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
         if df is None or len(df) == 0:
             continue
         # Kotak harga p menempati [p - tick, p]: samakan dengan garis statis
-        # (POC/median di tengah kotak, VAH di tepi atas, VAL di tepi bawah).
+        # (POC di tengah kotak, VAH di tepi atas, VAL di tepi bawah). Median = harga asli.
         prices = item.get("Price_Index") or []
         tick = abs(prices[1] - prices[0]) if len(prices) > 1 else float(item.get("row_size") or 0)
-        shift = {"poc": tick / 2, "median": tick / 2, "vah": 0.0, "val": tick}
+        shift = {"poc": tick / 2, "median": 0.0, "vah": 0.0, "val": tick}
         for kind in kinds:
             for col, name, color, dash in series[kind]:
                 if col not in df.columns:
@@ -553,34 +554,19 @@ def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool =
     return fig
 
 
-def tpo_median_level(prices: list, counts: list):
-    """Median TPO sebuah profil: level pertama tempat TPO kumulatif >= 50%."""
-    total = float(sum(counts)) if counts else 0.0
-    if total <= 0:
-        return None
-    acc = 0.0
-    for p, c in sorted(zip(prices, counts)):
-        acc += c
-        if acc >= total / 2.0:
-            return p
-    return None
-
-
 def Median_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1) -> go.Figure:
-    """Garis Median TPO per segmen / per session (cyan, putus-putus panjang) + label."""
+    """Garis Median (titik tengah High-Low) per segmen / per session + label."""
     fig = target_fig
     seg_ms = float(Segment_Minutes) * 60000.0
     xr = f"x{'' if col_index == 1 else col_index}"
     yr = f"y{'' if col_index == 1 else col_index}"
     for item in tpo_results:
-        prices = item.get("Price_Index", [])
-        med = tpo_median_level(prices, item.get("TPO_Values", []))
-        if med is None:
+        high, low = item.get("High"), item.get("Low")
+        if high is None or low is None:
             continue
-        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
         t0 = pd.to_datetime(item["Anchor_Time"])
         t1 = t0 + pd.Timedelta(milliseconds=seg_ms)
-        y = med - tick / 2
+        y = session_median(high, low)
         fig.add_shape(type="line", xref=xr, yref=yr, x0=t0, x1=t1, y0=y, y1=y,
                       line=dict(color="rgba(0,229,255,0.9)", width=1.3, dash="longdash"))
         fig.add_annotation(x=t1, y=y, xref=xr, yref=yr, text="Median", showarrow=False,

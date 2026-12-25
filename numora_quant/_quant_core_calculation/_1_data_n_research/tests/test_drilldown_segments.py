@@ -42,13 +42,10 @@ def test_dev_split_columns_and_profile_stats():
     assert _profile_stats([1, 2], [0.0, 0.0])[0] is None
 
 
-def test_tpo_median():
-    from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import tpo_median_price
-    from numora_quant._quant_core_visual._1_data_n_research.figures.tpo_figures import tpo_median_level
-    assert tpo_median_price({10: 1, 20: 1, 30: 1, 40: 1}) == 20.0
-    assert tpo_median_price({10: 5, 20: 1, 30: 1}) == 10.0
-    assert tpo_median_price({}) == 0.0
-    assert tpo_median_level([10, 20, 30], [1, 1, 5]) == 30
+def test_session_median_is_middle_of_range():
+    from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import session_median
+    assert session_median(120.0, 100.0) == 110.0
+    assert session_median(77868.7, 77650.3) == (77868.7 - 77650.3) / 2 + 77650.3
 
 
 def test_subplot_session_figure_slots():

@@ -49,20 +49,9 @@ def segment_block_minutes(segment_minutes: float) -> float:
     return block if block >= 1.5 else 1.0
 
 
-def tpo_median_price(profile: dict) -> float:
-    """Median TPO: level harga tempat jumlah TPO kumulatif pertama kali mencapai 50%."""
-    if not profile:
-        return 0.0
-    keys  = sorted(profile)
-    total = float(sum(profile[k] for k in keys))
-    if total <= 0:
-        return float(keys[len(keys) // 2])
-    acc = 0.0
-    for k in keys:
-        acc += profile[k]
-        if acc >= total / 2.0:
-            return float(k)
-    return float(keys[-1])
+def session_median(high: float, low: float) -> float:
+    """Median session = titik tengah range harga: (High - Low) / 2 + Low."""
+    return (high - low) / 2 + low
 
 
 # --------------------------------------------------------------------------
@@ -277,6 +266,8 @@ def _compute_segments(df_Session, symbol, block_size, ticks_per_row, va_percent,
             tpo_results.append({
                 "Anchor_Time"       : str(current_tpo_start), 
                 "Price_Index"       : price_index,  
+                "High"              : tpo["high"],
+                "Low"               : tpo["low"],
                 "TPO_Values"        : tpo_values, 
                 "TPO_Positions"     : tpo_positions,
                 
@@ -326,6 +317,8 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         "tpo_vah"           : 0.0, 
         "tpo_val"           : 0.0,
         "row_size"          : 1.0,
+        "high"              : None,
+        "low"               : None,
         
         "VP_Values"         : dict(),
         "VP_Values_Bull"    : dict(),
@@ -353,6 +346,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     dev_tpo_val     = []
     dev_tpo_mid     = []
     dev_tpo_median  = []
+    session_high, session_low = float("-inf"), float("inf")
     
     current_bracket_time = None
     current_bracket_visited = set()
@@ -408,6 +402,8 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         upper_bin = int(np.ceil(row.high / row_size) * row_size)
         lower_bin = int(np.ceil(row.low / row_size) * row_size)
         
+        session_high, session_low = max(session_high, row.high), min(session_low, row.low)
+
         is_bullish = row.close >= row.open
         num_bins = int((upper_bin - lower_bin) / row_size) + 1
         vol_per_bin = row.volume / num_bins if num_bins > 0 else 0
@@ -494,7 +490,7 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
         dev_tpo_vah.append(float(current_tpo_vah))
         dev_tpo_val.append(float(current_tpo_val))
         dev_tpo_mid.append(float(current_tpo_mid))
-        dev_tpo_median.append(float(tpo_median_price(global_profile)))
+        dev_tpo_median.append(float(session_median(session_high, session_low)))
         dev_vp_poc.append(float(current_vp_poc_price))
         dev_vp_vah.append(float(current_vp_vah))
         dev_vp_val.append(float(current_vp_val))
@@ -518,6 +514,8 @@ def Ultra_TPO(df_1m: pd.DataFrame, symbol: str, block_size: str, ticks_per_row: 
     
     return {
         "row_size"          : row_size,
+        "high"              : float(session_high) if dev_times else None,
+        "low"               : float(session_low) if dev_times else None,
         "tpo_profile"       : dict(global_profile), 
         "tpo_profile_position": dict(global_profile_position),
         "tpo_profile_position_bear_vol" : dict(global_profile_bear_vol),
