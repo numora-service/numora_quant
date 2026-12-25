@@ -23,6 +23,7 @@ GROUPS: dict[str, list[str]] = {
     "Delta": ["delta_ratio", "cvd_close"],
     "TPO": ["tpo_poc_pos", "tpo_va_width", "ib_ratio"],
     "Volume Profile": ["vp_poc_pos", "vp_va_width"],
+    "Candle kemarin": ["prev_pos"],
 }
 LABELS = {
     "body": "Body / range", "upper_wick": "Wick atas", "lower_wick": "Wick bawah",
@@ -30,6 +31,7 @@ LABELS = {
     "delta_ratio": "Delta / volume", "cvd_close": "Posisi CVD akhir",
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
     "vp_poc_pos": "Posisi VPOC", "vp_va_width": "Lebar VA volume",
+    "prev_pos": "Close vs candle kemarin",
 }
 # panduan baca tabel rata-rata; harus sejalan dengan rumus di day_features
 GUIDE = {
@@ -45,6 +47,8 @@ GUIDE = {
     "ib_ratio": "Range 1 jam pertama (08.00-09.00 WITA) / range hari. Kecil = ekstensi jauh dari IB.",
     "vp_poc_pos": "Letak harga bervolume terbesar di range. 0 = di low, 1 = di high.",
     "vp_va_width": "Lebar value area volume 70% dibanding range. Kecil = volume menumpuk.",
+    "prev_pos": "Letak close terhadap candle kemarin. Di atas 1 = di atas high kemarin, 0 sampai 1 = dalam range, "
+                "di bawah 0 = di bawah low kemarin. Dibatasi -1 sampai 2.",
 }
 VOLUME_WINDOW = 20      # hari sebelumnya untuk volume relatif
 MIN_BARS = 1400         # hari dengan data 1m kurang dari ini dilewati
@@ -116,6 +120,29 @@ def add_relative_volume(days: pd.DataFrame) -> pd.DataFrame:
     past = days["volume"].shift(1).rolling(VOLUME_WINDOW, min_periods=5).median()
     days["rel_volume"] = np.log(days["volume"] / past)
     return days
+
+
+PREV_ABOVE, PREV_INSIDE, PREV_BELOW = "Di atas high", "Dalam range", "Di bawah low"
+PREV_KINDS = (PREV_ABOVE, PREV_INSIDE, PREV_BELOW)
+
+
+def add_prev_candle(days: pd.DataFrame) -> pd.DataFrame:
+    """Letak close di range candle KEMARIN: 0 = low kemarin, 1 = high kemarin.
+
+    Hari tanpa data tanggal sebelumnya (celah data) dikosongkan.
+    """
+    days = days.sort_values("date").reset_index(drop=True)
+    yesterday = pd.to_datetime(days["date"]).diff().dt.days == 1
+    high, low = days["high"].shift(1), days["low"].shift(1)
+    rng = (high - low).where(lambda r: r > 0)
+    days["prev_pos"] = ((days["close"] - low) / rng).clip(-1, 2).where(yesterday)
+    return days
+
+
+def prev_kind(pos: pd.Series) -> pd.Series:
+    """Kategori dari ``prev_pos``; tepat di high / low kemarin dihitung dalam range."""
+    kind = np.select([pos > 1, pos < 0, pos.notna()], [PREV_ABOVE, PREV_BELOW, PREV_INSIDE], default="")
+    return pd.Series(kind, index=pos.index)
 
 
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:

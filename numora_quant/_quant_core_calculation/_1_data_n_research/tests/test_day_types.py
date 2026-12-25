@@ -108,3 +108,15 @@ def test_tanda_nilai_terbesar_per_kolom():
     marked = [[c[1] for c in row] for row in dt.mark_largest(rows)]
     assert marked == [["", "", "1", "", ""], ["", "1", "1", "1", ""], ["", "", "", "", ""]]
     assert dt.mark_largest([]) == []
+
+
+def test_posisi_close_terhadap_candle_kemarin():
+    days = pd.DataFrame({
+        "date": ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-06"],
+        "high": [110.0, 130, 125, 120, 200], "low": [100.0, 105, 90, 95, 150],
+        "close": [105.0, 120, 100, 120, 180],
+    })
+    out = dt.add_prev_candle(days)
+    assert out["prev_pos"].iloc[1] == 2                       # jauh di atas high, dibatasi 2
+    assert dt.prev_kind(out["prev_pos"]).tolist() == [
+        "", dt.PREV_ABOVE, dt.PREV_BELOW, dt.PREV_INSIDE, ""]   # hari pertama dan celah data kosong

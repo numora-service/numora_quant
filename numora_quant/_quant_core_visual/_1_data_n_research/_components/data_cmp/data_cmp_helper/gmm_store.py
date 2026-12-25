@@ -113,4 +113,4 @@ def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BT
         yield len(todo), len(todo), out
         return
     days = out[out["ok"].astype(bool)].drop(columns=["stamp", "ok"])
-    yield len(todo), len(todo), dt.add_relative_volume(days)
+    yield len(todo), len(todo), dt.add_prev_candle(dt.add_relative_volume(days))

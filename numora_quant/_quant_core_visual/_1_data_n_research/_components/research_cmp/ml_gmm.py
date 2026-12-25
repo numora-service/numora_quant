@@ -34,6 +34,11 @@ def _rgba(color: str, alpha: float) -> str:
     return f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},{alpha:.3f})"
 
 
+def _prev_shares(pos: pd.Series) -> list[str]:
+    kind = dt.prev_kind(pos.dropna())
+    return [f"{(kind == k).mean():.0%}" if len(kind) else "-" for k in dt.PREV_KINDS]
+
+
 class GMM_State(rx.State):
     # fitur yang dipakai
     Use_Shape   : bool = True
@@ -42,6 +47,7 @@ class GMM_State(rx.State):
     Use_Delta   : bool = True
     Use_TPO     : bool = False
     Use_VP      : bool = False
+    Use_Prev    : bool = False
     # model (angka bebas, disimpan sebagai teks dari input)
     Clusters    : str = "0"        # 0 = otomatis (BIC)
     TPO_Period  : str = "30"       # menit
@@ -57,6 +63,7 @@ class GMM_State(rx.State):
     Fill        : str = "0.08"
     Max_Prob    : str = "100"      # tampilkan hanya titik dengan probabilitas <= ini (%)
     Pick_From   : str = ALL
+    Pick_Prev   : str = ALL       # filter letak close terhadap candle kemarin
 
     Running     : bool = False
     Status      : str = ""
@@ -76,12 +83,13 @@ class GMM_State(rx.State):
     _result     : dict = {}
     _traces     : list = []        # tanggal per trace titik, sesuai urutan di figure
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Clusters",
+    _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
     def _features(self) -> list[str]:
-        used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP)
+        used = (self.Use_Shape, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
+                self.Use_Prev)
         return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
 
     def _persist(self):
@@ -105,7 +113,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Search"):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
@@ -122,6 +130,8 @@ class GMM_State(rx.State):
         keep = (days["prob"] <= max_prob + 1e-9) & days["date"].str.contains(self.Search.strip(), regex=False)
         if self.Pick_From != ALL:
             keep &= days["cluster"] == int(self.Pick_From) - 1
+        if self.Pick_Prev != ALL:
+            keep &= dt.prev_kind(days["prev_pos"]) == self.Pick_Prev
         return days.loc[keep, ["date", "cluster", "prob"]].sort_values("date", ascending=False)
 
     @rx.var
@@ -201,6 +211,8 @@ class GMM_State(rx.State):
         self.Running = False
 
     def _apply(self, result: dict):
+        if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
+            result["days"] = dt.add_prev_candle(result["days"])
         self._result = result
         days, features, k = result["days"], result["features"], result["k"]
         self.Feature_Options = [dt.LABELS[f] for f in features]
@@ -209,18 +221,21 @@ class GMM_State(rx.State):
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
         self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [[str(i + 1), f"K{i + 1}", COLORS[i]] for i in range(k)]
-        self.Pick_From = ALL
+        self.Pick_From = self.Pick_Prev = ALL
         self.Page = 1
 
-        self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau"] + self.Feature_Options
+        self.Table_Head = ["Kelompok", "Hari (semua)", "Hari latih", "Probabilitas", "% hijau",
+                           "% di atas high kemarin", "% dalam range kemarin", "% di bawah low kemarin"
+                           ] + self.Feature_Options
         rows = []
         for i in range(k):
             g = days[days["cluster"] == i]
             if g.empty:
-                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2))
+                rows.append([str(i + 1), "0", "0"] + ["-"] * (len(features) + 2 + len(dt.PREV_KINDS)))
                 continue
             rows.append([str(i + 1), str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
-                         f"{(g['close'] > g['open']).mean():.0%}"] + [f"{g[f].mean():.2f}" for f in features])
+                         f"{(g['close'] > g['open']).mean():.0%}"]
+                        + _prev_shares(g["prev_pos"]) + [f"{g[f].mean():.2f}" for f in features])
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok. Nomor kecil = porsi lebih besar di data latih."],
@@ -229,6 +244,8 @@ class GMM_State(rx.State):
             ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
             ["% hijau", "Persen hari dengan close > open. Bila Bentuk candle dicentang, angka ini "
                         "cenderung 0% atau 100% dan bukan sinyal prediksi."],
+            ["% di atas high / dalam range / di bawah low", "Persen hari yang close-nya berada di posisi itu "
+             "terhadap candle harian kemarin."],
         ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
         auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
         stab = result["stability"]
@@ -269,6 +286,8 @@ class GMM_State(rx.State):
         traces = []
         for i in order:
             g = days[(days["cluster"] == i) & (days["prob"] <= max_prob + 1e-9)]
+            if self.Pick_Prev != ALL:
+                g = g[dt.prev_kind(g["prev_pos"]) == self.Pick_Prev]
             traces.append(g["date"].tolist())
             fig.add_trace(go.Scattergl(
                 x=g[x].tolist(), y=g[y].tolist(), mode="markers", showlegend=False, legendgroup=str(i),
@@ -316,7 +335,9 @@ class GMM_State(rx.State):
             return self.Picked
         r = row.iloc[0]
         probs = ", ".join(f"K{i + 1} {r[f'p{i}']:.0%}" for i in range(result["k"]) if r[f"p{i}"] >= 0.005)
-        return f"{self.Picked} (mulai 08.00 WITA). {probs}"
+        kind = dt.prev_kind(row["prev_pos"]).iloc[0]
+        against = f" Close {kind.lower()} kemarin." if kind else ""
+        return f"{self.Picked} (mulai 08.00 WITA). {probs}.{against}"
 
     async def _show(self, day: str):
         self.Picked = day
@@ -407,6 +428,7 @@ def _settings() -> rx.Component:
                 _check("Bentuk candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
                 _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
                 _check("TPO", "Use_TPO", s.Use_TPO), _check("Volume Profile", "Use_VP", s.Use_VP),
+                _check("Candle kemarin", "Use_Prev", s.Use_Prev),
                 wrap="wrap", spacing="4",
             ),
             rx.flex(
@@ -490,6 +512,19 @@ def _cluster_filter() -> rx.Component:
     )
 
 
+def _prev_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(kind: str):
+        return rx.button(kind, size="2", color_scheme="gray", variant=rx.cond(s.Pick_Prev == kind, "solid", "soft"),
+                         on_click=s.set_value("Pick_Prev", kind))
+
+    return rx.flex(
+        rx.text("Close vs candle kemarin:", size="2"), *[chip(k) for k in (ALL, *dt.PREV_KINDS)],
+        wrap="wrap", spacing="2", align="center", width="100%",
+    )
+
+
 def _guide() -> rx.Component:
     return rx.card(
         rx.vstack(
@@ -557,6 +592,7 @@ def machine_learning() -> rx.Component:
                 rx.text(s.Info, size="2"),
                 _view_controls(),
                 _cluster_filter(),
+                _prev_filter(),
                 rx.flex(
                     rx.box(
                         rx.plotly(data=s.Figure, width="100%", height="560px",
