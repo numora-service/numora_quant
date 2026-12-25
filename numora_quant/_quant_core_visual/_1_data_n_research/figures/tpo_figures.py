@@ -293,7 +293,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
             
             df_dev = tpo_item.get("TPO_Developing")
             if df_dev is not None and not df_dev.empty:
-                Line_Mid = df_dev['tpo_mid']
+                Line_Mid = df_dev['tpo_mid'] - tick_size / 2   # tengah kotak harga, sama dengan POC
                 fig.add_trace(go.Scatter(
                         x=df_dev['datetime'], 
                         y=Line_Mid,
