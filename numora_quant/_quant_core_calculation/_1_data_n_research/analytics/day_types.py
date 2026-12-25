@@ -17,7 +17,8 @@ from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compu
 )
 
 GROUPS: dict[str, list[str]] = {
-    "Bentuk candle": ["body", "upper_wick", "lower_wick"],
+    "Rasio candle": ["body", "log_upper_body", "log_lower_body", "log_wick_ratio",
+                     "log_body_prev", "log_range_prev", "log_vol_body"],
     "Range": ["log_range"],
     "Volume": ["rel_volume"],
     "Delta": ["delta_ratio", "cvd_close"],
@@ -31,7 +32,10 @@ GROUPS: dict[str, list[str]] = {
     "Level delta": ["delta_above_vah", "delta_below_val"],
 }
 LABELS = {
-    "body": "Body / range", "upper_wick": "Wick atas", "lower_wick": "Wick bawah",
+    "body": "Body / range", "log_upper_body": "Wick atas / body (log)",
+    "log_lower_body": "Wick bawah / body (log)", "log_wick_ratio": "Wick atas / bawah (log)",
+    "log_body_prev": "Body / body sebelumnya (log)", "log_range_prev": "Range / range sebelumnya (log)",
+    "log_vol_body": "Volume / body (log)",
     "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
     "delta_ratio": "Delta / volume", "cvd_close": "Posisi CVD akhir",
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
@@ -46,8 +50,13 @@ LABELS = {
 # panduan baca tabel rata-rata; harus sejalan dengan rumus di day_features
 GUIDE = {
     "body": "(close - open) / range, dari -1 sampai 1. Positif = hijau, negatif = merah, dekat 0 = doji.",
-    "upper_wick": "Porsi sumbu atas dari range (0 sampai 1). Besar = harga ditolak dari atas.",
-    "lower_wick": "Porsi sumbu bawah dari range (0 sampai 1). Besar = harga ditolak dari bawah.",
+    "log_upper_body": "Sumbu atas dibagi body (tabel: median). 2 = sumbu 2x body. Dibatasi 10.",
+    "log_lower_body": "Sumbu bawah dibagi body (tabel: median). 2 = sumbu 2x body. Dibatasi 10.",
+    "log_wick_ratio": "Sumbu atas dibagi sumbu bawah (median). Di atas 1 = penolakan dari atas lebih besar.",
+    "log_body_prev": "Body dibanding body candle sebelumnya (median). Di atas 1 = lebih besar.",
+    "log_range_prev": "Range dibanding range candle sebelumnya (median). Di bawah 1 = menyempit.",
+    "log_vol_body": "Volume relatif dibagi body relatif terhadap 20 candle sebelumnya (median). 1 = biasa, "
+                    "besar = volume banyak tetapi body kecil (kandidat penyerapan).",
     "log_range": "ln(range / open). Makin dekat 0 makin lebar: -3,0 sekitar 5%, -3,5 sekitar 3%.",
     "rel_volume": "ln(volume / median 20 hari sebelumnya). 0 = normal, +0,7 sekitar 2x, -0,7 sekitar separuh.",
     "delta_ratio": "(taker beli - taker jual) / volume. 0,03 = beli agresif lebih banyak 3% dari volume.",
@@ -238,6 +247,63 @@ def add_relative_volume(days: pd.DataFrame) -> pd.DataFrame:
     return days
 
 
+RATIO_CAP = 10.0        # rasio melonjak saat pembaginya mendekati nol
+# fitur model (log) -> kolom rasio asli yang ditampilkan di tabel
+RAW_RATIO = {f"log_{k}": k for k in ("upper_body", "lower_body", "wick_ratio", "body_prev", "range_prev",
+                                     "vol_body")}
+RAW_LABELS = {
+    "log_upper_body": "Wick atas x body", "log_lower_body": "Wick bawah x body",
+    "log_wick_ratio": "Wick atas / bawah", "log_body_prev": "Body vs sebelumnya",
+    "log_range_prev": "Range vs sebelumnya", "log_vol_body": "Volume / body",
+}
+
+
+def add_candle_ratios(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
+    """Rasio candle per baris; butuh kolom ``rel_volume``. Rasio antar-candle kosong bila ada celah data."""
+    days = days.sort_values("date").reset_index(drop=True)
+    o, h, l, c = (days[k].astype(float) for k in ("open", "high", "low", "close"))
+    body, rng = (c - o).abs(), h - l
+    upper, lower = h - np.maximum(o, c), np.minimum(o, c) - l
+    gap = pd.to_datetime(days["date"]).diff().dt.total_seconds() / 60
+    follows = gap.isin([tf, tf + DAY_MIN % tf])
+
+    def ratio(top, bottom):
+        value = top / bottom.where(bottom > 0)
+        value = value.where(bottom > 0, np.where(top > 0, RATIO_CAP, 0.0))
+        return value.where(top.notna() & bottom.notna()).clip(0, RATIO_CAP)
+
+    days["upper_body"], days["lower_body"] = ratio(upper, body), ratio(lower, body)
+    days["wick_ratio"] = ratio(upper, lower).where((upper > 0) | (lower > 0), 1.0)
+    days["body_prev"] = ratio(body, body.shift(1)).where(follows)
+    days["range_prev"] = ratio(rng, rng.shift(1)).where(follows)
+    size = body / o
+    past = size.groupby(days["date"].str[11:]).transform(
+        lambda v: v.shift(1).rolling(VOLUME_WINDOW, min_periods=5).median())
+    days["vol_body"] = ratio(np.exp(days["rel_volume"]), size / past.where(past > 0))
+    for name, raw in RAW_RATIO.items():
+        days[name] = np.log(days[raw].clip(1 / RATIO_CAP, RATIO_CAP))
+    po, pc = o.shift(1), c.shift(1)
+    days["engulf"] = (follows & ((c - o) * (pc - po) < 0) & (body > (pc - po).abs())
+                      & (np.maximum(o, c) >= np.maximum(po, pc)) & (np.minimum(o, c) <= np.minimum(po, pc)))
+    days["inside"] = follows & (h <= h.shift(1)) & (l >= l.shift(1))
+    return days
+
+
+PATTERNS = ("Doji", "Momentum", "Pin bar bawah", "Pin bar atas", "Engulfing", "Inside bar")
+
+
+def pattern_flags(days: pd.DataFrame, doji: float, momentum: float, pin: float) -> dict[str, pd.Series]:
+    """Pola per candle. ``doji`` / ``momentum`` = porsi body terhadap range; ``pin`` = kelipatan body.
+
+    Pin bar: satu sumbu minimal ``pin`` x body DAN minimal ``pin`` x sumbu lawannya.
+    """
+    body, up, low = days["body"].abs(), days["upper_wick"], days["lower_wick"]
+    pin_low = (low > 0) & (low >= pin * body - 1e-12) & (low >= pin * up - 1e-12)
+    pin_up = (up > 0) & (up >= pin * body - 1e-12) & (up >= pin * low - 1e-12)
+    return dict(zip(PATTERNS, (body <= doji, body >= momentum, pin_low, pin_up,
+                               days["engulf"].astype(bool), days["inside"].astype(bool))))
+
+
 PREV_ABOVE, PREV_INSIDE, PREV_BELOW = "Di atas high", "Dalam range", "Di bawah low"
 PREV_KINDS = (PREV_ABOVE, PREV_INSIDE, PREV_BELOW)
 
@@ -290,10 +356,10 @@ BULLISH, BEARISH, DOJI, MIXED = "Bullish", "Bearish", "Doji", "Campuran"
 def cluster_kind(body: pd.Series, doji_max: float) -> str:
     """Arah candle sebuah kelompok dari ``body`` = (close - open) / range tiap candle.
 
-    Doji: rata-rata BESAR body (tanpa tanda) <= ``doji_max``. Bullish / bearish: rata-rata body
+    Doji: minimal separuh candle-nya doji (body tanpa tanda <= ``doji_max``). Bullish / bearish: rata-rata body
     searah dan minimal 60% candle-nya sewarna. Selain itu campuran (hijau dan merah berbody besar).
     """
-    if body.abs().mean() <= doji_max:
+    if (body.abs() <= doji_max).mean() >= 0.5:
         return DOJI
     green = (body > 0).mean()
     if body.mean() > 0 and green >= 0.6:

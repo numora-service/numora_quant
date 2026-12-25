@@ -96,7 +96,10 @@ class GMM_State(rx.State):
     VA_Ref      : str = "TPO"     # value area acuan absorpsi
     Delta_Src   : str = "Arah candle"   # sama dengan sumber bawaan chart
     Min_Abs     : str = "0"       # delta di luar VA minimal sekian % volume
-    Doji_Pct    : str = "25"      # doji: rata-rata body kelompok <= sekian % range
+    Doji_Max    : str = "10"      # candle doji: body <= sekian % range
+    Momentum_Min: str = "70"      # candle momentum: body >= sekian % range
+    Pin_Ratio   : str = "2"       # pin bar: sumbu >= sekian x body
+    Pick_Pattern: str = ALL
 
     # fitur yang dipakai hasil yang sedang tampil: tabel dan filter hanya mengikuti ini
     Has_Shape   : bool = False
@@ -124,7 +127,8 @@ class GMM_State(rx.State):
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
     _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
-                  "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Pct", "Timeframe", "Clusters",
+                  "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
+                  "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
@@ -155,11 +159,11 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Search"):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
-            if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Pct") and self._result:
+            if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
                 self._paint()
                 self._build_table()
                 self.Version += 1
@@ -167,10 +171,7 @@ class GMM_State(rx.State):
     def _paint(self):
         """Arah tiap kelompok, warnanya, dan tombol filter."""
         days, k = self._result["days"], self._result["k"]
-        try:
-            doji_max = min(max(float(self.Doji_Pct), 0.0), 100.0) / 100
-        except ValueError:
-            doji_max = 0.25
+        doji_max = self._number(self.Doji_Max, 10) / 100
         kinds, colors, used = [], [], {name: 0 for name in SHADES}
         for i in range(k):
             body = days.loc[days["cluster"] == i, "body"]
@@ -181,6 +182,26 @@ class GMM_State(rx.State):
         self._kinds, self._colors = kinds, colors
         self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [
             [str(i + 1), f"K{i + 1} {kinds[i]}", colors[i]] for i in range(k)]
+
+    @staticmethod
+    def _number(text: str, default: float) -> float:
+        try:
+            return max(float(text), 0.0)
+        except ValueError:
+            return default
+
+    def _patterns(self, days: pd.DataFrame) -> dict:
+        return dt.pattern_flags(days, self._number(self.Doji_Max, 10) / 100,
+                                self._number(self.Momentum_Min, 70) / 100, self._number(self.Pin_Ratio, 2))
+
+    def _ratio_text(self, row: pd.DataFrame) -> str:
+        r = row.iloc[0]
+        ratio = lambda name: "-" if pd.isna(r[name]) else f"{r[name]:.2f}x"
+        hit = [name for name, f in self._patterns(row).items() if f.iloc[0]]
+        return (f" Body {abs(r['body']):.0%} range, wick atas {ratio('upper_body')} body, wick bawah "
+                f"{ratio('lower_body')} body, atas/bawah {ratio('wick_ratio')}, body vs sebelumnya "
+                f"{ratio('body_prev')}, range vs sebelumnya {ratio('range_prev')}, volume/body {ratio('vol_body')}. "
+                f"Pola: {', '.join(hit) if hit else 'tidak ada'}.")
 
     def _flags(self, days: pd.DataFrame) -> dict:
         """Tanda absorpsi; kosong bila hasil tersimpan belum punya kolomnya."""
@@ -212,6 +233,8 @@ class GMM_State(rx.State):
         flags = self._flags(days) if self.Pick_Delta != ALL else {}
         if flags:
             keep &= flags[self.Pick_Delta]
+        if self.Pick_Pattern != ALL and self.Has_Shape:
+            keep &= self._patterns(days)[self.Pick_Pattern]
         return keep
 
     def _listed(self) -> pd.DataFrame:
@@ -317,11 +340,13 @@ class GMM_State(rx.State):
     def _apply(self, result: dict):
         if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
             result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
+        if "upper_body" not in result["days"]:     # hasil tersimpan sebelum rasio candle ada
+            result["days"] = dt.add_candle_ratios(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
         self.Result_TF = result.get("tf", dt.DAY_MIN)
         used = set(result["features"])
         self.Has_Shape, self.Has_Prev, self.Has_Level = (
-            bool(used & set(dt.GROUPS[g])) for g in ("Bentuk candle", "Candle kemarin", "Level delta"))
+            bool(used & set(dt.GROUPS[g])) for g in ("Rasio candle", "Candle kemarin", "Level delta"))
         days, features, k = result["days"], result["features"], result["k"]
         self.Feature_Options = [dt.LABELS[f] for f in features]
         if self.Axis_X not in self.Feature_Options:
@@ -329,7 +354,7 @@ class GMM_State(rx.State):
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
-        self.Pick_From = self.Pick_Prev = self.Pick_Delta = ALL
+        self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = ALL
         self.Page = 1
 
         self._build_table()
@@ -346,14 +371,15 @@ class GMM_State(rx.State):
     def _build_table(self):
         result = self._result
         days, features, k = result["days"], result["features"], result["k"]
-        labels = [dt.LABELS[f] for f in features]
+        labels = [dt.RAW_LABELS.get(f, dt.LABELS[f]) for f in features]
         flags = self._flags(days) if self.Has_Level else {}
         kinds = dt.DELTA_KINDS if self.Has_Level else ()
+        patterns = self._patterns(days) if self.Has_Shape else {}
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         if self.Has_Shape:
-            head.append("% hijau")
+            head += ["% hijau"] + [f"% {name.lower()}" for name in patterns]
         if self.Has_Prev:
             head += [f"% di atas high {before}", f"% dalam range {before}", f"% di bawah low {before}"]
         self.Table_Head = head + [f"% {name.lower()}" for name in kinds] + labels
@@ -367,23 +393,30 @@ class GMM_State(rx.State):
             row = [name, str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}"]
             if self.Has_Shape:
                 row.append(f"{(g['close'] > g['open']).mean():.0%}")
+                row += [f"{f[g.index].mean():.0%}" for f in patterns.values()]
             if self.Has_Prev:
                 row += _prev_shares(g["prev_pos"])
             row += [f"{flags[n][g.index].mean():.0%}" if flags else "-" for n in kinds]
-            row += [f"{g[f].mean():.2%}" if f in dt.GROUPS["Level delta"] else f"{g[f].mean():.2f}"
-                    for f in features]
+            row += [f"{g[f].mean():.2%}" if f in dt.GROUPS["Level delta"]
+                    else f"{g[dt.RAW_RATIO[f]].median():.2f}" if f in dt.RAW_RATIO
+                    else f"{g[f].mean():.2f}" for f in features]
             rows.append(row)
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok (kecil = porsi lebih besar di data latih) dan arah candle-nya: Bullish "
-             "hijau, Bearish merah, Doji oranye (rata-rata body <= batas doji), Campuran abu-abu."],
+             "hijau, Bearish merah, Doji oranye (minimal separuh candle-nya doji), Campuran abu-abu."],
             ["Hari (semua)", "Jumlah hari di kelompok itu, seluruh data."],
             ["Hari latih", "Jumlah hari dari tahun latih."],
             ["Probabilitas", "Rata-rata keyakinan model soal keanggotaan. Bukan peluang harga naik."],
         ]
         if self.Has_Shape:
             self.Guide_Rows.append(["% hijau", "Persen hari dengan close > open. Angka ini cenderung 0% atau 100% "
-                                    "karena bentuk candle ikut dipakai, jadi bukan sinyal prediksi."])
+                                    "karena rasio candle ikut dipakai, jadi bukan sinyal prediksi."])
+            self.Guide_Rows += [
+                ["% doji / momentum", "Persen candle dengan body <= batas doji / >= batas momentum terhadap range."],
+                ["% pin bar bawah / atas", "Persen candle dengan satu sumbu minimal sekian x body dan x sumbu lawan."],
+                ["% engulfing", "Body lebih besar, menelan body sebelumnya, dan warnanya berlawanan."],
+                ["% inside bar", "High dan low berada di dalam range candle sebelumnya."]]
         if self.Has_Prev:
             self.Guide_Rows.append(["% di atas high / dalam range / di bawah low",
                                     "Persen hari yang close-nya berada di posisi itu terhadap candle harian kemarin."])
@@ -391,7 +424,7 @@ class GMM_State(rx.State):
             self.Guide_Rows += [
                 ["% absorpsi bullish", "Persen candle dengan delta hijau di atas VAH tetapi close di bawah VAH."],
                 ["% absorpsi sell", "Persen candle dengan delta merah di bawah VAL tetapi close di atas VAL."]]
-        self.Guide_Rows += [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
+        self.Guide_Rows += [[dt.RAW_LABELS.get(f, dt.LABELS[f]), dt.GUIDE[f]] for f in features]
         if intraday:
             period, ib_min = dt.tf_params(self.Result_TF, 0)
             self.Guide_Rows = [[f"Timeframe {self.Result_TF} menit",
@@ -484,8 +517,9 @@ class GMM_State(rx.State):
         probs = ", ".join(f"K{i + 1} {r[f'p{i}']:.0%}" for i in range(result["k"]) if r[f"p{i}"] >= 0.005)
         kind = dt.prev_kind(row["prev_pos"]).iloc[0]
         against = f" Close {kind.lower()} {'kemarin' if len(self.Picked) <= 10 else 'candle sebelumnya'}." if kind and self.Has_Prev else ""
+        ratios = self._ratio_text(row) if self.Has_Shape else ""
         when = "(mulai 08.00 WITA)" if len(self.Picked) <= 10 else "WITA (awal candle)"
-        return f"{self.Picked} {when}. {probs}.{against}{self._delta_text(row) if self.Has_Level else ''}"
+        return f"{self.Picked} {when}. {probs}.{against}{ratios}{self._delta_text(row) if self.Has_Level else ''}"
 
     async def _show(self, day: str):
         self.Picked = day
@@ -574,7 +608,7 @@ def _settings() -> rx.Component:
         rx.vstack(
             rx.text("Fitur per candle (1440 menit = harian, sesi mulai 08.00 WITA)", weight="bold", size="2"),
             rx.flex(
-                _check("Bentuk candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
+                _check("Rasio candle", "Use_Shape", s.Use_Shape), _check("Range", "Use_Range", s.Use_Range),
                 _check("Volume", "Use_Volume", s.Use_Volume), _check("Delta", "Use_Delta", s.Use_Delta),
                 _check("TPO", "Use_TPO", s.Use_TPO), _check("Volume Profile", "Use_VP", s.Use_VP),
                 _check("Candle kemarin", "Use_Prev", s.Use_Prev),
@@ -585,6 +619,11 @@ def _settings() -> rx.Component:
                 _check("Level delta (VAH/VAL)", "Use_Level", s.Use_Level),
                 wrap="wrap", spacing="4",
             ),
+            rx.cond(s.Use_Shape, rx.flex(
+                _field("Doji maks (% range)", "Doji_Max", s.Doji_Max, "140px"),
+                _field("Momentum min (% range)", "Momentum_Min", s.Momentum_Min, "170px"),
+                _field("Pin bar min (x body)", "Pin_Ratio", s.Pin_Ratio, "140px"),
+                wrap="wrap", spacing="3", align="end")),
             rx.cond(s.Use_Level, rx.flex(
                 _select("VA acuan", "VA_Ref", list(dt.VA_REFS), s.VA_Ref),
                 _select("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES), s.Delta_Src),
@@ -621,7 +660,6 @@ def _view_controls() -> rx.Component:
         _field("Ukuran elips (sigma)", "Sigma", s.Sigma, "110px"),
         _field("Opacity isi", "Fill", s.Fill),
         _field("Probabilitas maks (%)", "Max_Prob", s.Max_Prob, "130px"),
-        _field("Batas doji (% range)", "Doji_Pct", s.Doji_Pct, "130px"),
         rx.button("Sampel acak", variant="soft", on_click=s.random_day),
         wrap="wrap", spacing="3", align="end", width="100%",
     )
@@ -700,6 +738,20 @@ def _delta_filter() -> rx.Component:
     )
 
 
+def _pattern_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(kind: str):
+        return rx.button(kind, size="2", color_scheme="gray",
+                         variant=rx.cond(s.Pick_Pattern == kind, "solid", "soft"),
+                         on_click=s.set_value("Pick_Pattern", kind))
+
+    return rx.flex(
+        rx.text("Pola candle:", size="2"), *[chip(k) for k in (ALL, *dt.PATTERNS)],
+        wrap="wrap", spacing="2", align="center", width="100%",
+    )
+
+
 def _guide() -> rx.Component:
     return rx.card(
         rx.vstack(
@@ -767,6 +819,7 @@ def machine_learning() -> rx.Component:
                 rx.text(s.Info, size="2"),
                 _view_controls(),
                 _cluster_filter(),
+                rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),
                 rx.flex(

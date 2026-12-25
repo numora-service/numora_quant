@@ -206,3 +206,28 @@ def test_arah_kelompok():
     assert kind([-0.6, -0.5, 0.1]) == dt.BEARISH
     assert kind([0.2, -0.2, 0.1]) == dt.DOJI
     assert kind([0.8, -0.8, 0.7, -0.7]) == dt.MIXED     # rata-rata 0 tetapi bukan doji
+
+
+def test_rasio_candle_dan_pola():
+    days = pd.DataFrame({
+        "date": ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-06"],
+        "open": [105.0, 101, 107, 100, 100], "high": [106.0, 108, 108, 101, 100],
+        "low": [100.0, 100, 101, 90, 100], "close": [102.0, 107, 106.9, 100.5, 100],
+        "rel_volume": [0.0] * 5,
+    })
+    days["body"] = ((days.close - days.open) / (days.high - days.low)).fillna(0)
+    days["upper_wick"] = ((days.high - days[["open", "close"]].max(axis=1)) / (days.high - days.low)).fillna(0)
+    days["lower_wick"] = ((days[["open", "close"]].min(axis=1) - days.low) / (days.high - days.low)).fillna(0)
+    out = dt.add_candle_ratios(days)
+    assert np.isclose(out.upper_body[0], 1 / 3) and np.isclose(out.lower_body[0], 2 / 3)
+    assert np.isclose(out.wick_ratio[0], 0.5) and np.isclose(out.body_prev[1], 2)
+    assert out.lower_body[2] == dt.RATIO_CAP                       # 59x body, dibatasi
+    assert pd.isna(out.body_prev[0]) and pd.isna(out.body_prev[4])     # tanpa candle sebelumnya / celah
+    assert np.isfinite(out.log_upper_body).all() and out.wick_ratio[4] == 1    # candle datar
+    flags = dt.pattern_flags(out, 0.10, 0.70, 2)
+    assert flags["Doji"].tolist() == [False, False, True, True, True]
+    assert flags["Momentum"].tolist() == [False, True, False, False, False]
+    assert flags["Pin bar bawah"].tolist() == [False, False, True, True, False]
+    assert not flags["Pin bar atas"].any()
+    assert flags["Engulfing"].tolist() == [False, True, False, False, False]
+    assert flags["Inside bar"].tolist() == [False, False, True, False, False]
