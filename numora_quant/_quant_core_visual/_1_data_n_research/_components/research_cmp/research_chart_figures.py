@@ -146,17 +146,14 @@ def Deep_Chart(
         c_high  = pd.concat([g["_cvd"].max(), c_open], axis=1).max(axis=1)
         c_low   = pd.concat([g["_cvd"].min(), c_open], axis=1).min(axis=1)
         c_x     = t_res.iloc[c_open.index]
-        cvd_colors = TPO_Settings.get("CVD_Colors") or {}
-        cvd_up, cvd_down = cvd_colors.get("up", "#26A69A"), cvd_colors.get("down", "#EF5350")
-        def _rgba(c, a):
-            return f"rgba({int(c[1:3], 16)},{int(c[3:5], 16)},{int(c[5:7], 16)},{a})"
         fig.add_trace(go.Candlestick(
             x=c_x, open=c_open.values, high=c_high.values, low=c_low.values, close=c_close.values,
             name="CVD", showlegend=False,
-            increasing_line_color=cvd_up, decreasing_line_color=cvd_down,
-            increasing_fillcolor=_rgba(cvd_up, 0.55), decreasing_fillcolor=_rgba(cvd_down, 0.55),
+            increasing_line_color="#26A69A", decreasing_line_color="#EF5350",
+            increasing_fillcolor="rgba(38,166,154,0.55)", decreasing_fillcolor="rgba(239,83,80,0.55)",
             hoverinfo="x+y",
         ), row=2, col=1)
+        apply_candle_style(fig, TPO_Settings.get("CVD_Style"), names=("CVD",))
         fig.update_xaxes(matches="x", row=2, col=1, rangeslider_visible=False)
         fig.update_yaxes(tickformat=",.0f", row=2, col=1)
         ax = "3" if show_subplot else "2"   # nomor sumbu baris ke-2
@@ -281,6 +278,7 @@ def Deep_Chart(
         full_window_minutes = window_minutes
         # Banyak jam terpilih: "pisah" = 1 profil per jam terpilih (Session_Minutes=60),
         # "gabung" = 1 profil untuk seluruh jendela (bawaan).
+        block_minutes = float(TPO_Settings.get("Block_Minutes") or 60)
         _ov = TPO_Settings.get("Session_Minutes")
         if _ov and float(_ov) < window_minutes:
             window_minutes = max(float(_ov), segment_minutes)
@@ -372,7 +370,7 @@ def Deep_Chart(
         # 3b) Ringkasan session di subplot kanan: VP / TPO / Delta, tick masing-masing
         def _sub_source(ticks: int, separate: bool) -> list:
             if separate:
-                return _segmented(ticks, 60.0, False)
+                return _segmented(ticks, block_minutes, False)
             if window_minutes != full_window_minutes:
                 # profil per jam aktif -> ringkasan subplot tetap gabungan seluruh jendela
                 return _segmented(ticks, full_window_minutes, False)
@@ -391,7 +389,7 @@ def Deep_Chart(
             panels.append((dict(show_delta=True, source=delta_source, delta_colors=delta_colors), _sub_ticks("Delta_Sub_Ticks")))
 
         if panels:
-            sub_separate = bool(TPO_Settings.get("Sub_Separate")) and full_window_minutes > 60.0
+            sub_separate = bool(TPO_Settings.get("Sub_Separate")) and full_window_minutes > block_minutes
             sources = [_sub_source(t, sub_separate) for _, t in panels]
             if all(sources):
                 sub_anchor = df_1D["datetime"].iloc[0] if len(df_1D) > 0 else sources[0][0]["Anchor_Time"]

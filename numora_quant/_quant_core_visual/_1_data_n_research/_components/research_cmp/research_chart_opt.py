@@ -73,6 +73,20 @@ def build_candle_style(opts: dict):
     }
 
 
+def build_cvd_style(opts: dict):
+    """Sama seperti candle harga, untuk candle CVD. CVD_Up_Color/CVD_Down_Color = warna body."""
+    if not opts.get("CVD_Color_Custom"):
+        return None
+    return {
+        side: {
+            "body":   rgba(opts[f"CVD_{key}_Color"],  opts["CVD_Body_Opacity"]),
+            "border": rgba(opts[f"CVD_{key}_Border"], opts["CVD_Border_Opacity"]),
+            "wick":   rgba(opts[f"CVD_{key}_Wick"],   opts["CVD_Wick_Opacity"]),
+        }
+        for side, key in (("up", "Up"), ("down", "Down"))
+    }
+
+
 def indicator_settings(opts: dict) -> dict:
     """Setting per indikator (tick, delta, warna, garis) untuk Deep_Chart."""
     def colors(flag, **keys):
@@ -94,7 +108,7 @@ def indicator_settings(opts: dict) -> dict:
         VP_Colors           = colors("VP_Color_Custom", bull="VP_Bull_Color", bear="VP_Bear_Color"),
         FP_Colors           = colors("FP_Color_Custom", bull="FP_Bull_Color", bear="FP_Bear_Color", poc="FP_POC_Color"),
         Delta_Colors        = colors("Delta_Color_Custom", bull="Delta_Bull_Color", bear="Delta_Bear_Color"),
-        CVD_Colors          = colors("CVD_Color_Custom", up="CVD_Up_Color", down="CVD_Down_Color"),
+        CVD_Style           = build_cvd_style(opts),
         FP_Text_Size        = opts["FP_Text_Size"],
         Imb_Scope           = opts["Imb_Scope"],
         Candle_Style        = build_candle_style(opts),
@@ -115,6 +129,10 @@ def upgrade_settings(data: dict) -> dict:
         copy("VP_Source", "Delta_Source")
         for k in ("Line_Custom", *[f"{l}_{a}" for l in ("POC", "VAH", "VAL") for a in ("Color", "Opacity", "Width", "Dash")]):
             copy(k, f"VP_{k}")
+        # dulu satu warna CVD dipakai untuk body, border, dan wick
+        for side in ("Up", "Down"):
+            copy(f"CVD_{side}_Color", f"CVD_{side}_Border")
+            copy(f"CVD_{side}_Color", f"CVD_{side}_Wick")
     return out
 
 
@@ -138,6 +156,26 @@ def month_data_key(target_date: str, timeframe: str) -> str:
     start, end = month_window(target_date)
     stamps = [file_stamp(DATA_DIR_BASE, "BTCUSDT", tf, start, end) for tf in ("1d", "1m")]
     return f"{target_date[:7]}|{timeframe}|{stamps}"
+
+
+def drill_block_minutes(hr_tf_min: int) -> int:
+    """Ukuran satu tombol chart per menit = candle chart per jam, minimal 15 agar tidak ratusan tombol."""
+    return max(15, int(hr_tf_min))
+
+
+def drill_blocks(hr_tf_min: int) -> list[dict]:
+    """Daftar tombol: nomor blok dan rentang jamnya (hari mulai 08.00 WITA)."""
+    m = drill_block_minutes(hr_tf_min)
+    def clock(minute: int) -> str:
+        return f"{(8 + minute // 60) % 24:02d}:{minute % 60:02d}"
+    return [{"i": i, "title": f"{clock(i * m)} - {clock(min((i + 1) * m, 1440))}"}
+            for i in range(-(-1440 // m))]
+
+
+def remap_blocks(selected: list[int], old_tf: int, new_tf: int) -> list[int]:
+    """Pindahkan pilihan ke ukuran blok baru tanpa mengubah rentang waktunya."""
+    old, new = drill_block_minutes(old_tf), drill_block_minutes(new_tf)
+    return sorted({j for i in selected for j in range(i * old // new, (min((i + 1) * old, 1440) - 1) // new + 1)})
 
 
 class Chart_State(rx.State):
@@ -257,6 +295,13 @@ class Chart_State(rx.State):
     Day_CVD_Color_Custom : bool  = False
     Day_CVD_Up_Color   : str   = "#26A69A"
     Day_CVD_Down_Color : str   = "#EF5350"
+    Day_CVD_Up_Border      : str   = "#26A69A"
+    Day_CVD_Down_Border    : str   = "#EF5350"
+    Day_CVD_Up_Wick        : str   = "#26A69A"
+    Day_CVD_Down_Wick      : str   = "#EF5350"
+    Day_CVD_Body_Opacity   : float = 0.55
+    Day_CVD_Border_Opacity : float = 1.0
+    Day_CVD_Wick_Opacity   : float = 1.0
     Day_Candle_Custom    : bool  = False
     Day_Candle_Up_Body : str = "#26A69A"
     Day_Candle_Up_Border : str = "#26A69A"
@@ -348,6 +393,13 @@ class Chart_State(rx.State):
     Hr_CVD_Color_Custom : bool  = False
     Hr_CVD_Up_Color    : str   = "#26A69A"
     Hr_CVD_Down_Color  : str   = "#EF5350"
+    Hr_CVD_Up_Border      : str   = "#26A69A"
+    Hr_CVD_Down_Border    : str   = "#EF5350"
+    Hr_CVD_Up_Wick        : str   = "#26A69A"
+    Hr_CVD_Down_Wick      : str   = "#EF5350"
+    Hr_CVD_Body_Opacity   : float = 0.55
+    Hr_CVD_Border_Opacity : float = 1.0
+    Hr_CVD_Wick_Opacity   : float = 1.0
     Hr_Candle_Custom    : bool  = False
     Hr_Candle_Up_Body : str = "#26A69A"
     Hr_Candle_Up_Border : str = "#26A69A"
@@ -439,6 +491,13 @@ class Chart_State(rx.State):
     Mn_CVD_Color_Custom : bool  = False
     Mn_CVD_Up_Color    : str   = "#26A69A"
     Mn_CVD_Down_Color  : str   = "#EF5350"
+    Mn_CVD_Up_Border      : str   = "#26A69A"
+    Mn_CVD_Down_Border    : str   = "#EF5350"
+    Mn_CVD_Up_Wick        : str   = "#26A69A"
+    Mn_CVD_Down_Wick      : str   = "#EF5350"
+    Mn_CVD_Body_Opacity   : float = 0.55
+    Mn_CVD_Border_Opacity : float = 1.0
+    Mn_CVD_Wick_Opacity   : float = 1.0
     Mn_Candle_Custom    : bool  = False
     Mn_Candle_Up_Body : str = "#26A69A"
     Mn_Candle_Up_Border : str = "#26A69A"
@@ -788,7 +847,8 @@ class Chart_State(rx.State):
     # opsional dipotong ke 1 jam (hour) di dalam sesi.
     # ------------------------------------------------------------------
     def _load_drill_window(self, hour=None):
-        """hour: None (seluruh hari) | int (1 jam) | list[int] (beberapa jam, boleh tidak berurutan)."""
+        """hour: None (seluruh hari) | int (1 blok) | list[int] (beberapa blok, boleh tidak berurutan).
+        Ukuran blok mengikuti timeframe chart per jam (drill_block_minutes)."""
         if not self.Selected_Days:
             return None, None
         try:
@@ -798,19 +858,20 @@ class Chart_State(rx.State):
         end_time = start_time + pd.Timedelta(hours=24)
         day_start  = start_time
         hours_sel  = None
+        block      = drill_block_minutes(self.Hr_TF_Min)
         if hour is not None:
-            hours_sel  = sorted({int(h) for h in ([hour] if isinstance(hour, (int, float)) else hour) if 0 <= int(h) <= 23})
+            hours_sel  = sorted({int(h) for h in ([hour] if isinstance(hour, (int, float)) else hour) if 0 <= int(h) * block < 1440})
             if not hours_sel:
                 return None, None
-            start_time = day_start + pd.Timedelta(hours=hours_sel[0])
-            end_time   = day_start + pd.Timedelta(hours=hours_sel[-1] + 1)
+            start_time = day_start + pd.Timedelta(minutes=hours_sel[0] * block)
+            end_time   = day_start + pd.Timedelta(minutes=min((hours_sel[-1] + 1) * block, 1440))
 
         df_full = load_day_1m(DATA_DIR_BASE, day_start)
         if df_full.empty:
             return None, None
         klines  = df_full.loc[(df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)].copy()
         if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1):
-            ofs = ((klines['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)
+            ofs = ((klines['datetime'] - day_start).dt.total_seconds() // (block * 60)).astype(int)
             klines = klines.loc[ofs.isin(hours_sel)]
         if klines.empty:
             return None, None
@@ -822,7 +883,7 @@ class Chart_State(rx.State):
             df_agg = read_aggtrades(agg_path)
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()
             if hours_sel is not None and len(hours_sel) < (hours_sel[-1] - hours_sel[0] + 1) and not agg_df.empty:
-                a_ofs  = ((agg_df['datetime'] - day_start).dt.total_seconds() // 3600).astype(int)
+                a_ofs  = ((agg_df['datetime'] - day_start).dt.total_seconds() // (block * 60)).astype(int)
                 agg_df = agg_df.loc[a_ofs.isin(hours_sel)]
         return klines.sort_values('datetime'), agg_df
 
@@ -908,6 +969,13 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Day_CVD_Color_Custom,
             CVD_Up_Color=self.Day_CVD_Up_Color,
             CVD_Down_Color=self.Day_CVD_Down_Color,
+            CVD_Up_Border=self.Day_CVD_Up_Border,
+            CVD_Down_Border=self.Day_CVD_Down_Border,
+            CVD_Up_Wick=self.Day_CVD_Up_Wick,
+            CVD_Down_Wick=self.Day_CVD_Down_Wick,
+            CVD_Body_Opacity=self.Day_CVD_Body_Opacity,
+            CVD_Border_Opacity=self.Day_CVD_Border_Opacity,
+            CVD_Wick_Opacity=self.Day_CVD_Wick_Opacity,
             Candle_Custom=self.Day_Candle_Custom,
             Candle_Up_Body=self.Day_Candle_Up_Body,
             Candle_Up_Border=self.Day_Candle_Up_Border,
@@ -1002,6 +1070,13 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Hr_CVD_Color_Custom,
             CVD_Up_Color=self.Hr_CVD_Up_Color,
             CVD_Down_Color=self.Hr_CVD_Down_Color,
+            CVD_Up_Border=self.Hr_CVD_Up_Border,
+            CVD_Down_Border=self.Hr_CVD_Down_Border,
+            CVD_Up_Wick=self.Hr_CVD_Up_Wick,
+            CVD_Down_Wick=self.Hr_CVD_Down_Wick,
+            CVD_Body_Opacity=self.Hr_CVD_Body_Opacity,
+            CVD_Border_Opacity=self.Hr_CVD_Border_Opacity,
+            CVD_Wick_Opacity=self.Hr_CVD_Wick_Opacity,
             Candle_Custom=self.Hr_Candle_Custom,
             Candle_Up_Body=self.Hr_Candle_Up_Body,
             Candle_Up_Border=self.Hr_Candle_Up_Border,
@@ -1096,6 +1171,13 @@ class Chart_State(rx.State):
             CVD_Color_Custom=self.Mn_CVD_Color_Custom,
             CVD_Up_Color=self.Mn_CVD_Up_Color,
             CVD_Down_Color=self.Mn_CVD_Down_Color,
+            CVD_Up_Border=self.Mn_CVD_Up_Border,
+            CVD_Down_Border=self.Mn_CVD_Down_Border,
+            CVD_Up_Wick=self.Mn_CVD_Up_Wick,
+            CVD_Down_Wick=self.Mn_CVD_Down_Wick,
+            CVD_Body_Opacity=self.Mn_CVD_Body_Opacity,
+            CVD_Border_Opacity=self.Mn_CVD_Border_Opacity,
+            CVD_Wick_Opacity=self.Mn_CVD_Wick_Opacity,
             Candle_Custom=self.Mn_Candle_Custom,
             Candle_Up_Body=self.Mn_Candle_Up_Body,
             Candle_Up_Border=self.Mn_Candle_Up_Border,
@@ -1120,7 +1202,8 @@ class Chart_State(rx.State):
             timeframe, segment_minutes = ("60min", 60.0) if hour is None else ("1min", 1.0)
         hours_list = list(hour) if isinstance(hour, (list, tuple)) else ([hour] if hour is not None else [])
         df_resampled, df_ori = numora_resampler(klines, timeframe, "8h", True)
-        return Deep_Chart(
+        block = drill_block_minutes(self.Hr_TF_Min)
+        fig = Deep_Chart(
             DataFrame_Resample  = df_resampled,
             DataFrame_Ori       = df_ori,
             DataFrame_AggTrades = agg_df,
@@ -1136,7 +1219,8 @@ class Chart_State(rx.State):
                 FP_Style         = opts.get("FP_Style", "dynamic"),
                 Sub_Separate     = bool(opts.get("Sub_Multi_Mode") == "separate" and hour is not None),
                 Sub_Groups       = (len(hours_list) if hour is not None else 1),
-                Session_Minutes  = (60.0 if (opts.get("Multi_Mode") == "separate" and hour is not None) else None),
+                Block_Minutes    = block,
+                Session_Minutes  = (float(block) if (opts.get("Multi_Mode") == "separate" and hour is not None) else None),
                 Sub_Footprint    = opts.get("Sub_Footprint", True),
                 Sub_TPO          = opts.get("Sub_TPO", False),
                 Sub_VP           = opts.get("Sub_VP", False),
@@ -1166,6 +1250,23 @@ class Chart_State(rx.State):
                 CVD_Scope           = opts["CVD_Scope"],
             ),
         )
+        if hour is None:
+            # posisi bintang tiap blok; digambar di browser (assets/numora_block_star.js)
+            day_start = self._selected_starts()[0]
+            ofs  = ((klines["datetime"] - day_start).dt.total_seconds() // (block * 60)).astype(int)
+            fig.update_layout(meta={"blocks": {
+                str(i): [(day_start + pd.Timedelta(minutes=i * block)).strftime("%Y-%m-%d %H:%M:%S"), float(high)]
+                for i, high in klines.groupby(ofs)["high"].max().items()}})
+        return fig
+
+    @rx.var
+    def Block_Buttons(self) -> list[dict]:
+        return drill_blocks(self.Hr_TF_Min)
+
+    @rx.var
+    def Block_Label(self) -> str:
+        m = drill_block_minutes(self.Hr_TF_Min)
+        return "Jam:" if m == 60 else f"Blok {m} menit:"
 
     @rx.var
     def Hour_Figures(self) -> go.Figure:
@@ -1176,7 +1277,7 @@ class Chart_State(rx.State):
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
         if not self.Drill_Hours:
-            return numora_loading_chart("Klik salah satu jam di chart per jam...")
+            return numora_loading_chart("Klik salah satu nomor atau candle di chart per jam...")
         return self._drill_figure(self.Drill_Hours, f"{self.Mn_TF_Min}min", 1.0, 100, self._opts_Mn())
 
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Show_Delta", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median",
@@ -1187,10 +1288,11 @@ class Chart_State(rx.State):
     _INT_RANGE = {"TF_Min": (1, 1440), "Imb_Pct": (100, 2000), "FP_Text_Size": (7, 18)}
     _FLOAT_OPTS = {f"{p}{k}_{a}": r for p in ("", "VP_") for k in ("POC", "VAH", "VAL")
                    for a, r in (("Opacity", (0.05, 1.0)), ("Width", (0.5, 6.0)))}
-    _FLOAT_OPTS.update({f"Candle_{k}_Opacity": (0.0, 1.0) for k in ("Body", "Border", "Wick")})
+    _FLOAT_OPTS.update({f"{c}_{k}_Opacity": (0.0, 1.0) for c in ("Candle", "CVD") for k in ("Body", "Border", "Wick")})
     _COLOR_OPTS = ("POC_Color", "VAH_Color", "VAL_Color", "VP_POC_Color", "VP_VAH_Color", "VP_VAL_Color",
                    "VP_Bull_Color", "VP_Bear_Color", "FP_Bull_Color", "FP_Bear_Color", "FP_POC_Color",
                    "Delta_Bull_Color", "Delta_Bear_Color", "CVD_Up_Color", "CVD_Down_Color",
+                   *(f"CVD_{k}_{p}" for k in ("Up", "Down") for p in ("Border", "Wick")),
                    *(f"Candle_{k}_{p}" for k in ("Up", "Down") for p in ("Body", "Border", "Wick")))
     _TEXT_OPTS = {"TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
@@ -1230,6 +1332,8 @@ class Chart_State(rx.State):
         else:
             ok = False
         if ok:
+            if name == "Hr_TF_Min" and self.Drill_Hours:
+                self.Drill_Hours = remap_blocks(self.Drill_Hours, self.Hr_TF_Min, value)
             setattr(self, name, value)
         return ok
 
@@ -1263,6 +1367,7 @@ class Chart_State(rx.State):
                 setattr(self, name, fld.default)
         self.Saved_Settings  = ""
         self.Legacy_Settings = ""
+        self.Drill_Hours     = []
         self.Settings_Notice = "Setting dikembalikan ke bawaan"
 
     @rx.event
@@ -1353,7 +1458,8 @@ class Chart_State(rx.State):
     @rx.event
     def set_Drill_Range(self, start: int = 0, end: int = 23):
         """Pilih rentang jam berurutan, mis. 14 sampai 17."""
-        a, b = sorted((max(0, int(start)), min(23, int(end))))
+        last = len(drill_blocks(self.Hr_TF_Min)) - 1
+        a, b = sorted((max(0, min(last, int(start))), max(0, min(last, int(end)))))
         self.Drill_Hours = list(range(a, b + 1))
         self.Drill_Hour  = b
 
@@ -1374,11 +1480,12 @@ class Chart_State(rx.State):
                 start = start.tz_localize(None) if hasattr(start, "tz_localize") else start.replace(tzinfo=None)
             if getattr(x, "tzinfo", None) is not None:
                 x = x.tz_localize(None)
-            # toleransi: ujung kotak Bear footprint berada sedikit sebelum waktu candle
-            hour = int(((x - start).total_seconds() + self.Hr_TF_Min * 60 * 0.4) // 3600) if self.Hr_TF_Min <= 60 else int((x - start).total_seconds() // 3600)
-            if 0 <= hour <= 23:
-                self.Drill_Hour = hour
-                self.Drill_Hours = [hour]
+            # ujung kotak footprint bisa sedikit di luar candle: bulatkan ke candle terdekat
+            candle = round((x - start).total_seconds() / (self.Hr_TF_Min * 60)) * self.Hr_TF_Min
+            block  = int(candle // drill_block_minutes(self.Hr_TF_Min))
+            if 0 <= candle < 1440:
+                self.Drill_Hour = block
+                self.Drill_Hours = [block]
         except Exception as e:
             print(f"[DRILL] klik jam gagal: {e}", flush=True)
 
@@ -1423,14 +1530,19 @@ def Hour_Selector() -> rx.Component:
     """Pilih jam untuk chart per menit. Klik beberapa jam untuk digabung."""
     return rx.vstack(
         rx.flex(
-            rx.text("Jam:", size="2"),
+            rx.text(Chart_State.Block_Label, size="2"),
             rx.foreach(
-                list(range(24)),
-                lambda h: rx.button(
-                    h,
+                Chart_State.Block_Buttons,
+                lambda b: rx.button(
+                    b["i"].to(int),
                     size="1",
-                    variant=rx.cond(Chart_State.Drill_Hours.contains(h), "solid", "soft"),
-                    on_click=Chart_State.toggle_Drill_Hour(h),
+                    variant=rx.cond(Chart_State.Drill_Hours.contains(b["i"].to(int)), "solid", "soft"),
+                    on_click=Chart_State.toggle_Drill_Hour(b["i"].to(int)),
+                    title=b["title"],
+                    custom_attrs={
+                        "data-numora-block": b["i"],
+                        "data-selected": rx.cond(Chart_State.Drill_Hours.contains(b["i"].to(int)), "1", "0"),
+                    },
                 ),
             ),
             spacing="1",
@@ -1439,7 +1551,7 @@ def Hour_Selector() -> rx.Component:
         ),
         rx.flex(
             rx.text("Pilih cepat:", size="1", color_scheme="gray"),
-            rx.button("Semua", size="1", variant="outline", on_click=Chart_State.set_Drill_Range(0, 23)),
+            rx.button("Semua", size="1", variant="outline", on_click=Chart_State.set_Drill_Range(0, 1439)),
             rx.button("Hapus", size="1", variant="outline", color_scheme="gray", on_click=Chart_State.clear_Drill_Hours),
             spacing="1",
             wrap="wrap",
@@ -1459,7 +1571,7 @@ def Drill_Charts() -> rx.Component:
     )
     return rx.fragment(
         rx.box(
-            rx.text("Per jam (timeframe bisa diubah; footprint + VP per candle). Klik jam untuk turun ke per menit.",
+            rx.text("Per jam (timeframe bisa diubah; footprint + VP per candle). Klik candle untuk turun ke per menit.",
                     size="2", padding="10px"),
             Chart_Options("Hr", "chart per jam"),
             rx.plotly(
@@ -1468,10 +1580,12 @@ def Drill_Charts() -> rx.Component:
                 on_click=lambda pts: Chart_State.set_Drill_Hour_from_click(pts),
                 config={"scrollZoom": False, "displaylogo": False},
             ),
+            id="numora-hr-chart",
             **box_style,
         ),
+        rx.script(src="/numora_block_star.js"),
         rx.box(
-            rx.text("Per menit (timeframe bisa diubah; footprint + VP per candle) untuk jam terpilih. Klik beberapa jam untuk digabung.",
+            rx.text("Per menit (timeframe bisa diubah; footprint + VP per candle) untuk nomor terpilih. Ukuran tiap nomor mengikuti candle chart per jam (minimal 15 menit).",
                     size="2", padding="10px"),
             Hour_Selector(),
             Chart_Options("Mn", "chart per menit"),

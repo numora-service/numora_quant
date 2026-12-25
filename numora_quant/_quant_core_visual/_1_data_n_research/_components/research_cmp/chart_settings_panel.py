@@ -136,15 +136,15 @@ def _panel(State, prefix: str) -> rx.Component:
             background="rgba(19, 23, 34, 0.82)", border="1px solid rgba(255,255,255,0.12)", border_radius="10px",
         )
 
-    def candle_rows() -> list:
+    def candle_rows(pre: str = "Candle", body: str = "{side}_Body", choices=("0", "0.2", "0.4", "0.6", "0.8", "1")) -> list:
         head = rx.flex(rx.spacer(), rx.text("Naik", size="1", width="34px", white_space="nowrap"), rx.text("Turun", size="1", width="34px", white_space="nowrap"),
                        rx.text("Opacity", size="1", width="52px"), gap="2", width="100%", align="center")
         return [head] + [
             rx.flex(
                 rx.text(part, size="2", weight="medium"), rx.spacer(),
-                color_input(f"Candle_Up_{part}"), color_input(f"Candle_Down_{part}"),
-                rx.box(native_select(f"Candle_{part}_Opacity", ["0", "0.2", "0.4", "0.6", "0.8", "1"],
-                                     State.set_Opt_Float), width="52px"),
+                *[color_input(f"{pre}_" + (body.format(side=side) if part == "Body" else f"{side}_{part}"))
+                  for side in ("Up", "Down")],
+                rx.box(native_select(f"{pre}_{part}_Opacity", list(choices), State.set_Opt_Float), width="52px"),
                 align="center", gap="2", width="100%",
             )
             for part in ("Body", "Border", "Wick")
@@ -232,15 +232,19 @@ def _panel(State, prefix: str) -> rx.Component:
         switch("Tampilkan CVD", "Show_CVD", "Subplot bawah"),
         segmented("Reset", "CVD_Scope", [("Per session", "session"), ("Per segment", "segment")]),
         section("Styling"),
-        *colors("CVD_Color_Custom", ("Naik", "CVD_Up_Color"), ("Turun", "CVD_Down_Color")),
+        switch("Warna kustom", "CVD_Color_Custom", "Body, border, wick"),
+        rx.cond(get("CVD_Color_Custom"),
+                rx.vstack(*candle_rows("CVD", "{side}_Color", ("0", "0.2", "0.4", "0.55", "0.6", "0.8", "1")),
+                          spacing="2", width="100%"),
+                rx.fragment()),
     )
 
     general = card(
         "Umum", "sliders-horizontal",
         *([section("Timeframe"), number("Candle (menit)", "TF_Min", 1, 1440, "Bebas 1-1440")] if drill else []),
-        *([section("Banyak jam"),
-           segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")]),
-           segmented("Panel session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per jam", "separate")])]
+        *([section("Banyak nomor"),
+           segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")]),
+           segmented("Panel session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")])]
           if prefix == "Mn" else []),
         section("Candle"),
         switch("Warna kustom", "Candle_Custom", "Body, border, wick"),
