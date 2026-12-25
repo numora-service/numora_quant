@@ -150,6 +150,7 @@ app = rx.App(
     
     api_transformer=fast_api,
     head_components=[
+        rx.script(src="/plotly_events_fix.js"),   # tanpa ini klik pada grafik bisa diam
         # rx.script(src=rx.asset("chart.js")), 
         # rx.script(src=rx.asset("lightweight_chart.js")),
         # rx.script(src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"),
