@@ -28,7 +28,7 @@ GROUPS: dict[str, list[str]] = {
     "Developing Volume": ["dev_vp_shift", "dev_vp_travel"],
     "Developing Bullish Volume": ["dev_bull_shift", "dev_bull_travel"],
     "Developing Bearish Volume": ["dev_bear_shift", "dev_bear_travel"],
-    "Level delta": ["delta_sell_pos", "delta_buy_pos"],
+    "Level delta": ["delta_above_vah", "delta_below_val"],
 }
 LABELS = {
     "body": "Body / range", "upper_wick": "Wick atas", "lower_wick": "Wick bawah",
@@ -41,7 +41,7 @@ LABELS = {
     "dev_vp_shift": "Geser dev VPOC", "dev_vp_travel": "Gerak dev VPOC",
     "dev_bull_shift": "Geser dev Bull POC", "dev_bull_travel": "Gerak dev Bull POC",
     "dev_bear_shift": "Geser dev Bear POC", "dev_bear_travel": "Gerak dev Bear POC",
-    "delta_sell_pos": "Posisi level delta jual", "delta_buy_pos": "Posisi level delta beli",
+    "delta_above_vah": "Delta di atas VAH", "delta_below_val": "Delta di bawah VAL",
 }
 # panduan baca tabel rata-rata; harus sejalan dengan rumus di day_features
 GUIDE = {
@@ -65,8 +65,8 @@ GUIDE = {
     **{f"dev_{key}_travel": f"Total perpindahan {name} setelah jam pertama, dibanding range. 0 = diam, besar = sering pindah."
        for key, name in (("tpo", "TPO POC"), ("vp", "VPOC"), ("bull", "POC volume candle hijau"),
                          ("bear", "POC volume candle merah"))},
-    "delta_sell_pos": "Letak level harga dengan delta jual terbesar. 0 = di low, 1 = di high.",
-    "delta_buy_pos": "Letak level harga dengan delta beli terbesar. 0 = di low, 1 = di high.",
+    "delta_above_vah": "Jumlah delta semua level di atas VAH, dibanding volume candle. Positif = hijau.",
+    "delta_below_val": "Jumlah delta semua level di bawah VAL, dibanding volume candle. Negatif = merah.",
 }
 VOLUME_WINDOW = 20      # hari sebelumnya untuk volume relatif
 MIN_BARS = 1400         # hari dengan data 1m kurang dari ini dilewati
@@ -117,8 +117,9 @@ def profiles(df: pd.DataFrame, row_size: int, period_min: int, va_percent: int) 
 def developing(df: pd.DataFrame, row_size: int, period_min: int) -> tuple[dict, dict]:
     """Jalur POC per menit (TPO, volume, volume candle hijau, candle merah) dan delta per level harga.
 
-    Aturan POC sama dengan ``Ultra_TPO(dev_split=True)``. Delta tiap candle 1m (taker beli - taker jual)
-    dibagi rata ke level harga yang dilewatinya, jadi ini perkiraan, bukan data per transaksi.
+    Aturan POC sama dengan ``Ultra_TPO(dev_split=True)``. Delta per level ada dua versi, dibagi rata ke
+    level harga yang dilewati tiap candle 1m: "candle" (volume menurut arah candle, sama dengan chart)
+    dan "taker" (taker beli - taker jual).
     """
     bracket = df["datetime"].dt.floor(f"{int(period_min)}min")
     upper = (np.ceil(df["high"].to_numpy() / row_size) * row_size).astype(np.int64)
@@ -131,7 +132,7 @@ def developing(df: pd.DataFrame, row_size: int, period_min: int) -> tuple[dict, 
     vp: dict[int, float] = defaultdict(float)
     sides = {True: defaultdict(float), False: defaultdict(float)}
     best = {True: (0.0, np.nan), False: (0.0, np.nan)}
-    deltas: dict[int, float] = defaultdict(float)
+    deltas = {"candle": defaultdict(float), "taker": defaultdict(float)}
     visited: set = set()
     current, top, ties, vp_max, vp_poc = None, 0, [], 0.0, 0
     lo_key = hi_key = None
@@ -159,13 +160,14 @@ def developing(df: pd.DataFrame, row_size: int, period_min: int) -> tuple[dict, 
             side[x] += share
             if side[x] > best[is_bull][0]:
                 best[is_bull] = (side[x], x)
-            deltas[x] += d / n
+            deltas["taker"][x] += d / n
+            deltas["candle"][x] += share if is_bull else -share
         mid = (hi_key + lo_key) / 2
         paths["tpo"].append(min(ties, key=lambda x: (abs(x - mid), x)))
         paths["vp"].append(vp_poc if vp_max else np.nan)   # menit awal tanpa transaksi
         paths["bull"].append(best[True][1])
         paths["bear"].append(best[False][1])
-    return {k: np.array(v, dtype=float) for k, v in paths.items()}, dict(deltas)
+    return {k: np.array(v, dtype=float) for k, v in paths.items()}, {k: dict(v) for k, v in deltas.items()}
 
 
 def path_features(path: np.ndarray, start: int, rng: float) -> tuple[float, float]:
@@ -200,9 +202,15 @@ def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: 
     extra = {}
     for key, path in paths.items():
         extra[f"dev_{key}_shift"], extra[f"dev_{key}_travel"] = path_features(path, start, rng)
-    # tanpa level negatif / positif, level paling ekstrem yang ada tetap dipakai
-    extra["delta_sell_pos"] = position(min(deltas, key=deltas.get))
-    extra["delta_buy_pos"] = position(max(deltas, key=deltas.get))
+    # delta di luar value area; garis chart: VAH = vah, VAL = val - tinggi baris
+    for va in ("tpo", "vp"):
+        vah, val = p[f"{va}_vah"], p[f"{va}_val"]
+        extra[f"vah_{va}"], extra[f"val_{va}"] = float(vah), float(val - row)
+        for src, levels in deltas.items():
+            above = sum(d for price, d in levels.items() if price > vah)
+            below = sum(d for price, d in levels.items() if price < val)
+            extra[f"above_{va}_{src}"] = float(above / volume) if volume else 0.0
+            extra[f"below_{va}_{src}"] = float(below / volume) if volume else 0.0
     return {
         **extra,
         "open": o, "high": high, "low": low, "close": c, "volume": volume,
@@ -255,22 +263,25 @@ def prev_kind(pos: pd.Series) -> pd.Series:
     return pd.Series(kind, index=pos.index)
 
 
-SELL_LOW, BUY_HIGH = "Delta jual dekat low", "Delta beli dekat high"
-ABSORB_SELL, ABSORB_BUY = "Absorpsi jual", "Absorpsi beli"
-DELTA_KINDS = (SELL_LOW, BUY_HIGH, ABSORB_SELL, ABSORB_BUY)
+ABSORB_BULL, ABSORB_SELL = "Absorpsi bullish", "Absorpsi sell"
+DELTA_KINDS = (ABSORB_BULL, ABSORB_SELL)
+VA_REFS = {"TPO": "tpo", "Volume": "vp"}                     # pilihan di layar -> akhiran kolom
+DELTA_SOURCES = {"Arah candle": "candle", "Aggressor": "taker"}
 
 
-def delta_flags(days: pd.DataFrame, near: float) -> dict[str, pd.Series]:
-    """Hari yang level delta terbesarnya dekat low / high (``near`` = porsi range, 0-0,5).
+def select_delta(days: pd.DataFrame, va: str, src: str) -> pd.DataFrame:
+    """Isi kolom fitur "Level delta" sesuai VA acuan dan sumber delta yang dipilih."""
+    return days.assign(delta_above_vah=days[f"above_{va}_{src}"], delta_below_val=days[f"below_{va}_{src}"])
 
-    Kandidat absorpsi jual: jual agresif terkumpul dekat low tetapi close di separuh atas.
-    Kandidat absorpsi beli: beli agresif terkumpul dekat high tetapi close di separuh bawah.
+
+def delta_flags(days: pd.DataFrame, va: str, src: str, minimum: float = 0.0) -> dict[str, pd.Series]:
+    """Absorpsi bullish: delta hijau di atas VAH tetapi close di bawah VAH.
+    Absorpsi sell: delta merah di bawah VAL tetapi close di atas VAL.
+
+    ``minimum`` = besar delta di luar VA yang harus dilewati, sebagai porsi volume candle.
     """
-    close_pos = (days["close"] - days["low"]) / (days["high"] - days["low"])
-    sell_low = days["delta_sell_pos"] <= near
-    buy_high = days["delta_buy_pos"] >= 1 - near
-    return {SELL_LOW: sell_low, BUY_HIGH: buy_high,
-            ABSORB_SELL: sell_low & (close_pos > 0.5), ABSORB_BUY: buy_high & (close_pos < 0.5)}
+    return {ABSORB_BULL: (days[f"above_{va}_{src}"] > minimum) & (days["close"] < days[f"vah_{va}"]),
+            ABSORB_SELL: (days[f"below_{va}_{src}"] < -minimum) & (days["close"] > days[f"val_{va}"])}
 
 
 BULLISH, BEARISH, DOJI, MIXED = "Bullish", "Bearish", "Doji", "Campuran"

@@ -93,7 +93,9 @@ class GMM_State(rx.State):
     Pick_From   : str = ALL
     Pick_Prev   : str = ALL       # filter letak close terhadap candle kemarin
     Pick_Delta  : str = ALL       # filter level delta / kandidat absorpsi
-    Near_Pct    : str = "20"      # "dekat" low / high = sekian % range
+    VA_Ref      : str = "TPO"     # value area acuan absorpsi
+    Delta_Src   : str = "Arah candle"   # sama dengan sumber bawaan chart
+    Min_Abs     : str = "0"       # delta di luar VA minimal sekian % volume
     Doji_Pct    : str = "25"      # doji: rata-rata body kelompok <= sekian % range
 
     Running     : bool = False
@@ -117,7 +119,7 @@ class GMM_State(rx.State):
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
     _SAVE_KEYS = ("Use_Shape", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
-                  "Use_Dev_Bear", "Use_Level", "Near_Pct", "Doji_Pct", "Timeframe", "Clusters",
+                  "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Pct", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
 
@@ -142,7 +144,7 @@ class GMM_State(rx.State):
         self.Saved = store.read_json(DATA_DIR_BASE, "saved_days.json", [])
         if not self.Running:
             result = store.load_result(DATA_DIR_BASE)
-            if result:
+            if result and all(f in dt.LABELS for f in result["features"]):   # buang hasil fitur lama
                 self._apply(result)
         return Chart_State.load_Settings       # setting chart tersimpan (tick TPO dll)
 
@@ -152,7 +154,7 @@ class GMM_State(rx.State):
             setattr(self, name, value)
             self.Page = 1
             self._persist()
-            if name in ("Near_Pct", "Doji_Pct") and self._result:
+            if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Pct") and self._result:
                 self._paint()
                 self._build_table()
                 self.Version += 1
@@ -175,19 +177,36 @@ class GMM_State(rx.State):
         self.Cluster_Chips = [[ALL, ALL, "#787b86"]] + [
             [str(i + 1), f"K{i + 1} {kinds[i]}", colors[i]] for i in range(k)]
 
-    def _near(self) -> float:
+    def _flags(self, days: pd.DataFrame) -> dict:
+        """Tanda absorpsi; kosong bila hasil tersimpan belum punya kolomnya."""
+        va, src = dt.VA_REFS.get(self.VA_Ref, "tpo"), dt.DELTA_SOURCES.get(self.Delta_Src, "candle")
+        if f"above_{va}_{src}" not in days:
+            return {}
         try:
-            return min(max(float(self.Near_Pct), 0.0), 50.0) / 100
+            minimum = max(float(self.Min_Abs), 0.0) / 100
         except ValueError:
-            return 0.2
+            minimum = 0.0
+        return dt.delta_flags(days, va, src, minimum)
+
+    def _delta_text(self, row: pd.DataFrame) -> str:
+        flags = self._flags(row)
+        if not flags:
+            return ""
+        va, src = dt.VA_REFS.get(self.VA_Ref, "tpo"), dt.DELTA_SOURCES.get(self.Delta_Src, "candle")
+        r = row.iloc[0]
+        hit = [name for name, f in flags.items() if f.iloc[0]]
+        return (f" VAH {r[f'vah_{va}']:,.0f}, delta di atasnya {r[f'above_{va}_{src}']:+.2%} volume. "
+                f"VAL {r[f'val_{va}']:,.0f}, delta di bawahnya {r[f'below_{va}_{src}']:+.2%}. "
+                f"Close {r['close']:,.0f}. {', '.join(hit) if hit else 'Tidak ada absorpsi'}.")
 
     def _match(self, days: pd.DataFrame) -> pd.Series:
         """Hari yang lolos filter close-vs-kemarin dan level delta."""
         keep = pd.Series(True, index=days.index)
         if self.Pick_Prev != ALL:
             keep &= dt.prev_kind(days["prev_pos"]) == self.Pick_Prev
-        if self.Pick_Delta != ALL and "delta_sell_pos" in days:
-            keep &= dt.delta_flags(days, self._near())[self.Pick_Delta]
+        flags = self._flags(days) if self.Pick_Delta != ALL else {}
+        if flags:
+            keep &= flags[self.Pick_Delta]
         return keep
 
     def _listed(self) -> pd.DataFrame:
@@ -260,6 +279,7 @@ class GMM_State(rx.State):
             return
         features = self._features()
         chart = await self.get_state(Chart_State)
+        va, src = dt.VA_REFS.get(self.VA_Ref, "tpo"), dt.DELTA_SOURCES.get(self.Delta_Src, "candle")
         ticks = int(chart.Day_TPO_Ticks if tf >= dt.DAY_MIN else chart.Hr_TPO_Ticks)   # intraday: baris lebih halus
         self.Running, self.Status = True, "Menyiapkan fitur..."
         yield
@@ -272,6 +292,8 @@ class GMM_State(rx.State):
                 if days is None:
                     self.Status = f"Menghitung fitur {done}/{total} file hari (hanya sekali per timeframe dan setting)..."
                     yield
+            if not days.empty:
+                days = dt.select_delta(days, va, src)
             if days.empty:
                 self.Status = "Data 1 menit lokal belum ada."
             else:
@@ -317,8 +339,7 @@ class GMM_State(rx.State):
         result = self._result
         days, features, k = result["days"], result["features"], result["k"]
         labels = [dt.LABELS[f] for f in features]
-        has_delta = "delta_sell_pos" in days
-        flags = dt.delta_flags(days, self._near()) if has_delta else {}
+        flags = self._flags(days)
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
         self.Table_Head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas", "% hijau",
@@ -333,8 +354,9 @@ class GMM_State(rx.State):
             rows.append([f"{i + 1} {self._kinds[i]}", str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}",
                          f"{(g['close'] > g['open']).mean():.0%}"]
                         + _prev_shares(g["prev_pos"])
-                        + [f"{flags[n][g.index].mean():.0%}" if has_delta else "-" for n in dt.DELTA_KINDS]
-                        + [f"{g[f].mean():.2f}" for f in features])
+                        + [f"{flags[n][g.index].mean():.0%}" if flags else "-" for n in dt.DELTA_KINDS]
+                        + [f"{g[f].mean():.2%}" if f in ("delta_above_vah", "delta_below_val")
+                           else f"{g[f].mean():.2f}" for f in features])
         self.Table_Rows = dt.mark_largest(rows)
         self.Guide_Rows = [
             ["Kelompok", "Nomor kelompok (kecil = porsi lebih besar di data latih) dan arah candle-nya: Bullish "
@@ -346,10 +368,8 @@ class GMM_State(rx.State):
                         "cenderung 0% atau 100% dan bukan sinyal prediksi."],
             ["% di atas high / dalam range / di bawah low", "Persen hari yang close-nya berada di posisi itu "
              "terhadap candle harian kemarin."],
-            ["% delta jual dekat low / beli dekat high", "Persen hari yang level delta terbesarnya berada dalam "
-             "batas dekat dari low / high."],
-            ["% absorpsi jual", "Delta jual terbesar dekat low, tetapi close di separuh atas range. Baru kandidat."],
-            ["% absorpsi beli", "Delta beli terbesar dekat high, tetapi close di separuh bawah range. Baru kandidat."],
+            ["% absorpsi bullish", "Persen candle dengan delta hijau di atas VAH tetapi close di bawah VAH."],
+            ["% absorpsi sell", "Persen candle dengan delta merah di bawah VAL tetapi close di atas VAL."],
         ] + [[dt.LABELS[f], dt.GUIDE[f]] for f in features]
         if intraday:
             period, ib_min = dt.tf_params(self.Result_TF, 0)
@@ -444,7 +464,7 @@ class GMM_State(rx.State):
         kind = dt.prev_kind(row["prev_pos"]).iloc[0]
         against = f" Close {kind.lower()} {'kemarin' if len(self.Picked) <= 10 else 'candle sebelumnya'}." if kind else ""
         when = "(mulai 08.00 WITA)" if len(self.Picked) <= 10 else "WITA (awal candle)"
-        return f"{self.Picked} {when}. {probs}.{against}"
+        return f"{self.Picked} {when}. {probs}.{against}{self._delta_text(row)}"
 
     async def _show(self, day: str):
         self.Picked = day
@@ -541,7 +561,7 @@ def _settings() -> rx.Component:
                 _check("Developing Volume", "Use_Dev_VP", s.Use_Dev_VP),
                 _check("Developing Bullish Volume", "Use_Dev_Bull", s.Use_Dev_Bull),
                 _check("Developing Bearish Volume", "Use_Dev_Bear", s.Use_Dev_Bear),
-                _check("Level delta (low/high)", "Use_Level", s.Use_Level),
+                _check("Level delta (VAH/VAL)", "Use_Level", s.Use_Level),
                 wrap="wrap", spacing="4",
             ),
             rx.flex(
@@ -649,8 +669,10 @@ def _delta_filter() -> rx.Component:
                          on_click=s.set_value("Pick_Delta", kind))
 
     return rx.flex(
-        rx.text("Level delta:", size="2"), *[chip(k) for k in (ALL, *dt.DELTA_KINDS)],
-        _field("Dekat = % range", "Near_Pct", s.Near_Pct, "110px"),
+        rx.text("Absorpsi:", size="2"), *[chip(k) for k in (ALL, *dt.DELTA_KINDS)],
+        _select("VA acuan", "VA_Ref", list(dt.VA_REFS), s.VA_Ref),
+        _select("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES), s.Delta_Src),
+        _field("Delta minimal (% volume)", "Min_Abs", s.Min_Abs, "160px"),
         wrap="wrap", spacing="2", align="center", width="100%",
     )
 

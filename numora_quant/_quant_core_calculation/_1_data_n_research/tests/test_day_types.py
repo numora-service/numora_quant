@@ -133,7 +133,7 @@ def test_jalur_developing_sama_dengan_ultra_tpo(ticks, period):
         for key, col in cols.items():
             np.testing.assert_array_equal(paths[key], ref["tpo_developing"][col].to_numpy(), err_msg=key)
         total = (2 * df["taker_buy_base_asset_volume"] - df["volume"]).sum()
-        assert np.isclose(sum(deltas.values()), total)
+        assert np.isclose(sum(deltas["taker"].values()), total)
 
 
 def test_geser_dan_gerak_poc():
@@ -142,14 +142,27 @@ def test_geser_dan_gerak_poc():
     assert dt.path_features(np.array([np.nan] * 5), 2, 100) == (0.0, 0.0)
 
 
-def test_level_delta_dan_kandidat_absorpsi():
-    days = pd.DataFrame({"high": [110.0] * 3, "low": [100.0] * 3, "close": [108.0, 102, 105],
-                         "delta_sell_pos": [0.1, 0.1, 0.5], "delta_buy_pos": [0.5, 0.9, 0.5]})
-    flags = dt.delta_flags(days, 0.2)
-    assert flags[dt.SELL_LOW].tolist() == [True, True, False]
-    assert flags[dt.BUY_HIGH].tolist() == [False, True, False]
-    assert flags[dt.ABSORB_SELL].tolist() == [True, False, False]
-    assert flags[dt.ABSORB_BUY].tolist() == [False, True, False]
+def test_absorpsi_delta_di_luar_value_area():
+    days = pd.DataFrame({"close": [99.0, 111, 99], "vah_tpo": [110.0] * 3, "val_tpo": [90.0] * 3,
+                         "above_tpo_candle": [0.02, 0.02, -0.02], "below_tpo_candle": [-0.03, -0.03, 0.03]})
+    flags = dt.delta_flags(days, "tpo", "candle")
+    assert flags[dt.ABSORB_BULL].tolist() == [True, False, False]     # hijau di atas VAH, close di bawah VAH
+    assert flags[dt.ABSORB_SELL].tolist() == [True, True, False]      # merah di bawah VAL, close di atas VAL
+    assert not dt.delta_flags(days, "tpo", "candle", 0.025)[dt.ABSORB_BULL].any()
+    assert dt.select_delta(days, "tpo", "candle")["delta_above_vah"].tolist() == [0.02, 0.02, -0.02]
+
+
+def test_delta_arah_candle_sama_dengan_chart():
+    df = make_day(3)
+    ref = Ultra_TPO(df, "BTCUSDT", "30min", 1000, 70)
+    _, deltas = dt.developing(df, ref["row_size"], 30)
+    for price, delta in deltas["candle"].items():
+        chart = ref["VP_Values_Bull"].get(price, 0) - ref["VP_Values_Bear"].get(price, 0)
+        assert np.isclose(delta, chart), price
+    f = dt.day_features(df, "BTCUSDT", 1000, 30, 70)
+    above = sum(d for price, d in deltas["candle"].items() if price > ref["tpo_vah"])
+    assert np.isclose(f["above_tpo_candle"], above / df["volume"].sum())
+    assert f["vah_tpo"] == ref["tpo_vah"] and f["val_tpo"] == ref["tpo_val"] - ref["row_size"]
 
 
 def test_fitur_intraday_dan_cache_terpisah(tmp_path):
