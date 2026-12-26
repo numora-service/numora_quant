@@ -293,3 +293,9 @@ def test_rentang_letak_cvd():
     out = dt.cvd_range(pd.Series([0.0, 0.25, 0.2501, 0.75, 1.0, np.nan]), 25)
     assert out.tolist()[:5] == ["0-25%", "0-25%", "26-50%", "51-75%", "76-100%"] and pd.isna(out.iloc[5])
     assert dt.cvd_ranges(33)[-1] == "100%"
+
+
+def test_posisi_poc_di_bagian_candle():
+    days = pd.DataFrame({"open": [100.0] * 4, "close": [110.0] * 4, "high": [120.0] * 4, "low": [90.0] * 4,
+                         "tpo_poc_pos": [0.9, 0.5, 0.1, 2 / 3]})
+    assert dt.poc_zone(days, "tpo").tolist() == ["Wick atas", "Body", "Wick bawah", "Body"]

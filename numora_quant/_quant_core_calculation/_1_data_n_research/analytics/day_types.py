@@ -429,6 +429,22 @@ def cvd_range(position: pd.Series, step: int) -> pd.Series:
     return pd.Series(labels[index], index=position.index).where(position.notna())
 
 
+POC_ZONES = ["Wick atas", "Body", "Wick bawah"]
+
+
+def poc_zone(days: pd.DataFrame, kind: str) -> pd.Series:
+    """Bagian candle tempat POC (``kind`` = "tpo" / "vp") berada; tepi body dihitung body.
+
+    Dipakai pusat baris POC, dipulihkan dari ``*_poc_pos`` (0 = low, 1 = high).
+    """
+    price = days["low"] + days[f"{kind}_poc_pos"] * (days["high"] - days["low"])
+    tol = days["high"] * 1e-9                      # sisa pembulatan float
+    above = price > days[["open", "close"]].max(axis=1) + tol
+    below = price < days[["open", "close"]].min(axis=1) - tol
+    zone = np.select([above, below], [POC_ZONES[0], POC_ZONES[2]], POC_ZONES[1])
+    return pd.Series(zone, index=days.index).where(days[f"{kind}_poc_pos"].notna())
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 

@@ -144,6 +144,10 @@ class GMM_State(rx.State):
     Use_CVD_Range: bool = False    # kolom + filter saja, bukan fitur model; lepas dari Letak CVD
     CVD_Step    : str = "25"       # lebar rentang letak CVD, %
     Pick_CVD    : str = ALL
+    Use_POC_TPO : bool = False     # posisi POC: kolom + filter saja, bukan fitur model
+    Use_POC_VP  : bool = False
+    Pick_POC_TPO: str = ALL
+    Pick_POC_VP : str = ALL
 
     Running     : bool = False
     Status      : str = ""
@@ -165,7 +169,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -237,7 +241,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Pick_POC_TPO", "Pick_POC_VP", "Search"):
             setattr(self, name, value)
             self.Page = 1
             if not name.startswith("Ind_"):
@@ -323,7 +327,13 @@ class GMM_State(rx.State):
             keep &= dt.return_flags(days)[self.Pick_Return]
         if self.Pick_CVD != ALL and self.Use_CVD_Range:
             keep &= dt.cvd_range(days["cvd_close"], self._cvd_step()) == self.Pick_CVD
+        for kind, use, pick in self._poc_views():
+            if use and pick != ALL:
+                keep &= dt.poc_zone(days, kind) == pick
         return keep
+
+    def _poc_views(self) -> tuple:
+        return (("tpo", self.Use_POC_TPO, self.Pick_POC_TPO), ("vp", self.Use_POC_VP, self.Pick_POC_VP))
 
     def _cvd_step(self) -> int:
         return int(min(max(self._number(self.CVD_Step, 25), 5), 50))
@@ -451,10 +461,11 @@ class GMM_State(rx.State):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
-            if name == "Use_CVD_Range":
-                self.Pick_CVD = ALL
+            views = ("Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP")
+            if name in views:
+                setattr(self, name.replace("Use_CVD_Range", "Pick_CVD").replace("Use_", "Pick_"), ALL)
                 self.Page = self.Shape_Page = 1
-            if name.startswith(("Ind_", "Use_Next_")) or name == "Use_CVD_Range":      # tanpa latih ulang
+            if name.startswith(("Ind_", "Use_Next_")) or name in views:      # tanpa latih ulang
                 if not name.startswith("Ind_") and self._result:
                     self._build_table()
                 self.Version += 1
@@ -527,6 +538,7 @@ class GMM_State(rx.State):
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
         self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = self.Pick_CVD = ALL
+        self.Pick_POC_TPO = self.Pick_POC_VP = ALL
         self.Page = self.Shape_Page = 1
 
         self._build_table()
@@ -557,11 +569,14 @@ class GMM_State(rx.State):
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
         ranges = dt.cvd_ranges(self._cvd_step()) if self.Use_CVD_Range else []
         ranged = dt.cvd_range(days["cvd_close"], self._cvd_step()) if ranges else None
+        pocs = {name: dt.poc_zone(days, kind) for (kind, use, _), name
+                in zip(self._poc_views(), ("TPO POC", "VPOC")) if use}
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
         if cvd is not None:
             head += ["% CVD +", "% CVD -"]
         head += [f"% CVD {label}" for label in ranges]
+        head += [f"% {name} {zone.lower()}" for name in pocs for zone in dt.POC_ZONES]
         if self.Use_Next_Sign:
             head += ["% session berikutnya +", "% session berikutnya -"]
         if self.Use_Next_Pct:
@@ -584,6 +599,7 @@ class GMM_State(rx.State):
             if cvd is not None:
                 row += [f"{(cvd[g.index] > 0).mean():.0%}", f"{(cvd[g.index] < 0).mean():.0%}"]
             row += [f"{(ranged[g.index] == label).mean():.0%}" for label in ranges]
+            row += [f"{(zones[g.index] == zone).mean():.0%}" for zones in pocs.values() for zone in dt.POC_ZONES]
             if ahead is not None:
                 after = ahead[g.index].dropna()
                 if self.Use_Next_Sign:
@@ -619,6 +635,10 @@ class GMM_State(rx.State):
             self.Guide_Rows.append(["% CVD " + ", ".join(ranges),
                                     "Persen candle menurut letak CVD penutupan di rentang CVD session: 0% = di dasar, "
                                     "100% = di puncak. Kelipatannya diatur di kartu Volume & Delta, bagian CVD."])
+        if pocs:
+            self.Guide_Rows.append([f"% {' / '.join(pocs)} wick atas, body, wick bawah",
+                                    "Persen candle yang POC-nya berada di bagian itu. TPO POC = harga paling lama "
+                                    "ditransaksikan, VPOC = harga dengan volume terbesar. Dilihat dari pusat baris POC."])
         if self.Use_Next_Sign:
             self.Guide_Rows.append(["% session berikutnya + / -",
                                     "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
@@ -824,7 +844,8 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 # fitur -> nama state; dipakai badge ringkasan
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
                   ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
-                  ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Posisi TPO POC", "Use_POC_TPO"),
+                  ("Posisi VPOC", "Use_POC_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
                   ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
@@ -931,6 +952,8 @@ def _panel() -> rx.Component:
         _section("Fitur"),
         _switch("TPO", "Use_TPO", "POC, lebar VA, IB"),
         _switch("Developing TPO", "Use_Dev_TPO", "Geser dan gerak POC"),
+        _section("Posisi POC (wick atas, body, wick bawah)"),
+        _switch("Posisi TPO POC", "Use_POC_TPO", "Kolom dan filter, langsung berlaku"),
         _section("Opsi"),
         _number_row("Periode TPO", "TPO_Period", "Menit, chart harian"),
     )
@@ -938,6 +961,8 @@ def _panel() -> rx.Component:
         "Volume Profile", "bar-chart-horizontal",
         _section("Fitur"),
         _switch("Volume Profile", "Use_VP", "VPOC, lebar VA"),
+        _section("Posisi POC (wick atas, body, wick bawah)"),
+        _switch("Posisi VPOC", "Use_POC_VP", "Kolom dan filter, langsung berlaku"),
         _section("Developing"),
         _switch("Developing Volume", "Use_Dev_VP"),
         _switch("Developing Bullish", "Use_Dev_Bull"),
@@ -1172,6 +1197,17 @@ def _cvd_filter() -> rx.Component:
                    wrap="wrap", spacing="2", align="center", width="100%")
 
 
+def _poc_filter(title: str, name: str) -> rx.Component:
+    s = GMM_State
+
+    def chip(kind: str):
+        return rx.button(kind, size="2", color_scheme="gray",
+                         variant=rx.cond(getattr(s, name) == kind, "solid", "soft"), on_click=s.set_value(name, kind))
+
+    return rx.flex(rx.text(title, size="2"), *[chip(k) for k in (ALL, *dt.POC_ZONES)],
+                   wrap="wrap", spacing="2", align="center", width="100%")
+
+
 def _shapes() -> rx.Component:
     """Candle yang lolos filter, berjajar dengan open di 0."""
     s = GMM_State
@@ -1273,6 +1309,8 @@ def machine_learning() -> rx.Component:
                 _cluster_filter(),
                 rx.cond(s.Has_Return, _return_filter()),
                 rx.cond(s.Use_CVD_Range, _cvd_filter()),
+                rx.cond(s.Use_POC_TPO, _poc_filter("Posisi TPO POC:", "Pick_POC_TPO")),
+                rx.cond(s.Use_POC_VP, _poc_filter("Posisi VPOC:", "Pick_POC_VP")),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),
