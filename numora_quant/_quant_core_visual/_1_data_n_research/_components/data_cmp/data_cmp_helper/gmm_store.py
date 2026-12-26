@@ -16,7 +16,7 @@ import pandas as pd
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
 
-VERSION = 3             # naikkan bila rumus fitur berubah
+VERSION = 4             # naikkan bila rumus fitur berubah
 _COLS = ["datetime", "open", "high", "low", "close", "volume", "taker_buy_base_asset_volume"]
 
 

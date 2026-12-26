@@ -230,6 +230,10 @@ def day_features(df: pd.DataFrame, symbol: str, ticks_per_row: int, period_min: 
             below = sum(d for price, d in levels.items() if price < val)
             extra[f"above_{va}_{src}"] = float(above / volume) if volume else 0.0
             extra[f"below_{va}_{src}"] = float(below / volume) if volume else 0.0
+    # delta di baris POC itu sendiri, dibanding volume candle
+    for kind in ("tpo", "vp"):
+        for src, levels in deltas.items():
+            extra[f"poc_delta_{kind}_{src}"] = float(levels.get(p[f"{kind}_poc"], 0.0) / volume) if volume else 0.0
     return {
         **extra,
         "open": o, "high": high, "low": low, "close": c, "volume": volume,
@@ -443,6 +447,17 @@ def poc_zone(days: pd.DataFrame, kind: str) -> pd.Series:
     below = price < days[["open", "close"]].min(axis=1) - tol
     zone = np.select([above, below], [POC_ZONES[0], POC_ZONES[2]], POC_ZONES[1])
     return pd.Series(zone, index=days.index).where(days[f"{kind}_poc_pos"].notna())
+
+
+POC_DELTAS = ["Delta +", "Delta -"]
+
+
+def poc_delta(days: pd.DataFrame, kind: str, src: str) -> pd.Series:
+    """Tanda delta di baris POC (``kind`` = "tpo" / "vp", ``src`` = "taker" / "candle"); 0 atau belum ada = NaN."""
+    column = f"poc_delta_{kind}_{src}"
+    value = days[column] if column in days else pd.Series(np.nan, index=days.index)
+    sign = np.select([value > 0, value < 0], POC_DELTAS, "")
+    return pd.Series(sign, index=days.index).where(value.notna() & (value != 0))
 
 
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:

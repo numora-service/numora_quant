@@ -299,3 +299,19 @@ def test_posisi_poc_di_bagian_candle():
     days = pd.DataFrame({"open": [100.0] * 4, "close": [110.0] * 4, "high": [120.0] * 4, "low": [90.0] * 4,
                          "tpo_poc_pos": [0.9, 0.5, 0.1, 2 / 3]})
     assert dt.poc_zone(days, "tpo").tolist() == ["Wick atas", "Body", "Wick bawah", "Body"]
+
+
+def test_delta_di_baris_poc():
+    days = pd.DataFrame({"poc_delta_vp_taker": [0.2, -0.1, 0.0, np.nan]})
+    got = dt.poc_delta(days, "vp", "taker")
+    assert got.iloc[:2].tolist() == ["Delta +", "Delta -"] and got.iloc[2:].isna().all()
+    assert dt.poc_delta(days, "tpo", "taker").isna().all()      # hasil lama tanpa kolom
+
+
+def test_day_features_menyimpan_delta_poc():
+    n = 60
+    df = pd.DataFrame({"datetime": pd.date_range("2024-01-01 08:00", periods=n, freq="1min", tz="Asia/Makassar"),
+                       "open": 50010.0, "high": 50010.0, "low": 50010.0, "close": 50010.0,
+                       "volume": 10.0, "taker_buy_base_asset_volume": 8.0})
+    row = dt.day_features(df, "BTCUSDT", 100, 30, 70)
+    assert row["poc_delta_tpo_taker"] == pytest.approx(0.6) == row["poc_delta_vp_taker"]

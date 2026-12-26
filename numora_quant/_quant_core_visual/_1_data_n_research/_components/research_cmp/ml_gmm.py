@@ -148,6 +148,10 @@ class GMM_State(rx.State):
     Use_POC_VP  : bool = False
     Pick_POC_TPO: str = ALL
     Pick_POC_VP : str = ALL
+    Use_POCD_TPO : bool = False    # delta di baris POC: kolom + filter saja
+    Use_POCD_VP  : bool = False
+    Pick_POCD_TPO: str = ALL
+    Pick_POCD_VP : str = ALL
 
     Running     : bool = False
     Status      : str = ""
@@ -169,7 +173,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -241,7 +245,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Pick_POC_TPO", "Pick_POC_VP", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Pick_POC_TPO", "Pick_POC_VP", "Pick_POCD_TPO", "Pick_POCD_VP", "Search"):
             setattr(self, name, value)
             self.Page = 1
             if not name.startswith("Ind_"):
@@ -330,10 +334,19 @@ class GMM_State(rx.State):
         for kind, use, pick in self._poc_views():
             if use and pick != ALL:
                 keep &= dt.poc_zone(days, kind) == pick
+        for kind, use, pick in self._pocd_views():
+            if use and pick != ALL:
+                keep &= dt.poc_delta(days, kind, self._pocd_src()) == pick
         return keep
 
     def _poc_views(self) -> tuple:
         return (("tpo", self.Use_POC_TPO, self.Pick_POC_TPO), ("vp", self.Use_POC_VP, self.Pick_POC_VP))
+
+    def _pocd_views(self) -> tuple:
+        return (("tpo", self.Use_POCD_TPO, self.Pick_POCD_TPO), ("vp", self.Use_POCD_VP, self.Pick_POCD_VP))
+
+    def _pocd_src(self) -> str:
+        return dt.DELTA_SOURCES.get(self.Delta_Src, "taker")
 
     def _cvd_step(self) -> int:
         return int(min(max(self._number(self.CVD_Step, 25), 5), 50))
@@ -461,7 +474,7 @@ class GMM_State(rx.State):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
-            views = ("Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP")
+            views = ("Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP")
             if name in views:
                 setattr(self, name.replace("Use_CVD_Range", "Pick_CVD").replace("Use_", "Pick_"), ALL)
                 self.Page = self.Shape_Page = 1
@@ -538,7 +551,7 @@ class GMM_State(rx.State):
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
         self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = self.Pick_CVD = ALL
-        self.Pick_POC_TPO = self.Pick_POC_VP = ALL
+        self.Pick_POC_TPO = self.Pick_POC_VP = self.Pick_POCD_TPO = self.Pick_POCD_VP = ALL
         self.Page = self.Shape_Page = 1
 
         self._build_table()
@@ -571,12 +584,15 @@ class GMM_State(rx.State):
         ranged = dt.cvd_range(days["cvd_close"], self._cvd_step()) if ranges else None
         pocs = {name: dt.poc_zone(days, kind) for (kind, use, _), name
                 in zip(self._poc_views(), ("TPO POC", "VPOC")) if use}
+        signs = {name: dt.poc_delta(days, kind, self._pocd_src()) for (kind, use, _), name
+                 in zip(self._pocd_views(), ("TPO POC", "VPOC")) if use}
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
         if cvd is not None:
             head += ["% CVD +", "% CVD -"]
         head += [f"% CVD {label}" for label in ranges]
         head += [f"% {name} {zone.lower()}" for name in pocs for zone in dt.POC_ZONES]
+        head += [f"% {name} {kind.lower()}" for name in signs for kind in dt.POC_DELTAS]
         if self.Use_Next_Sign:
             head += ["% session berikutnya +", "% session berikutnya -"]
         if self.Use_Next_Pct:
@@ -600,6 +616,8 @@ class GMM_State(rx.State):
                 row += [f"{(cvd[g.index] > 0).mean():.0%}", f"{(cvd[g.index] < 0).mean():.0%}"]
             row += [f"{(ranged[g.index] == label).mean():.0%}" for label in ranges]
             row += [f"{(zones[g.index] == zone).mean():.0%}" for zones in pocs.values() for zone in dt.POC_ZONES]
+            row += [f"{(sign[g.index] == kind).mean():.0%}" if sign[g.index].notna().any() else "-"
+                    for sign in signs.values() for kind in dt.POC_DELTAS]
             if ahead is not None:
                 after = ahead[g.index].dropna()
                 if self.Use_Next_Sign:
@@ -639,6 +657,10 @@ class GMM_State(rx.State):
             self.Guide_Rows.append([f"% {' / '.join(pocs)} wick atas, body, wick bawah",
                                     "Persen candle yang POC-nya berada di bagian itu. TPO POC = harga paling lama "
                                     "ditransaksikan, VPOC = harga dengan volume terbesar. Dilihat dari pusat baris POC."])
+        if signs:
+            self.Guide_Rows.append([f"% {' / '.join(signs)} delta + / -",
+                                    "Persen candle yang delta di baris POC-nya positif (beli lebih banyak) atau negatif. "
+                                    f"Sumber delta: {self.Delta_Src}. Tanda - berarti belum dihitung: klik Jalankan."])
         if self.Use_Next_Sign:
             self.Guide_Rows.append(["% session berikutnya + / -",
                                     "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
@@ -845,7 +867,8 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
                   ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
                   ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Posisi TPO POC", "Use_POC_TPO"),
-                  ("Posisi VPOC", "Use_POC_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("Posisi VPOC", "Use_POC_VP"), ("Delta TPO POC", "Use_POCD_TPO"),
+                  ("Delta VPOC", "Use_POCD_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
                   ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
@@ -954,6 +977,8 @@ def _panel() -> rx.Component:
         _switch("Developing TPO", "Use_Dev_TPO", "Geser dan gerak POC"),
         _section("Posisi POC (wick atas, body, wick bawah)"),
         _switch("Posisi TPO POC", "Use_POC_TPO", "Kolom dan filter, langsung berlaku"),
+        _section("Delta di POC (+ / -)"),
+        _switch("Delta TPO POC", "Use_POCD_TPO", "Kolom dan filter"),
         _section("Opsi"),
         _number_row("Periode TPO", "TPO_Period", "Menit, chart harian"),
     )
@@ -963,6 +988,8 @@ def _panel() -> rx.Component:
         _switch("Volume Profile", "Use_VP", "VPOC, lebar VA"),
         _section("Posisi POC (wick atas, body, wick bawah)"),
         _switch("Posisi VPOC", "Use_POC_VP", "Kolom dan filter, langsung berlaku"),
+        _section("Delta di POC (+ / -)"),
+        _switch("Delta VPOC", "Use_POCD_VP", "Kolom dan filter"),
         _section("Developing"),
         _switch("Developing Volume", "Use_Dev_VP"),
         _switch("Developing Bullish", "Use_Dev_Bull"),
@@ -1197,14 +1224,14 @@ def _cvd_filter() -> rx.Component:
                    wrap="wrap", spacing="2", align="center", width="100%")
 
 
-def _poc_filter(title: str, name: str) -> rx.Component:
+def _poc_filter(title: str, name: str, kinds: list = dt.POC_ZONES) -> rx.Component:
     s = GMM_State
 
     def chip(kind: str):
         return rx.button(kind, size="2", color_scheme="gray",
                          variant=rx.cond(getattr(s, name) == kind, "solid", "soft"), on_click=s.set_value(name, kind))
 
-    return rx.flex(rx.text(title, size="2"), *[chip(k) for k in (ALL, *dt.POC_ZONES)],
+    return rx.flex(rx.text(title, size="2"), *[chip(k) for k in (ALL, *kinds)],
                    wrap="wrap", spacing="2", align="center", width="100%")
 
 
@@ -1311,6 +1338,8 @@ def machine_learning() -> rx.Component:
                 rx.cond(s.Use_CVD_Range, _cvd_filter()),
                 rx.cond(s.Use_POC_TPO, _poc_filter("Posisi TPO POC:", "Pick_POC_TPO")),
                 rx.cond(s.Use_POC_VP, _poc_filter("Posisi VPOC:", "Pick_POC_VP")),
+                rx.cond(s.Use_POCD_TPO, _poc_filter("Delta TPO POC:", "Pick_POCD_TPO", dt.POC_DELTAS)),
+                rx.cond(s.Use_POCD_VP, _poc_filter("Delta VPOC:", "Pick_POCD_VP", dt.POC_DELTAS)),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),
