@@ -618,7 +618,7 @@ class GMM_State(rx.State):
         if ranges:
             self.Guide_Rows.append(["% CVD " + ", ".join(ranges),
                                     "Persen candle menurut letak CVD penutupan di rentang CVD session: 0% = di dasar, "
-                                    "100% = di puncak. Kelipatannya diatur di kartu CVD Rentang."])
+                                    "100% = di puncak. Kelipatannya diatur di kartu Volume & Delta, bagian CVD."])
         if self.Use_Next_Sign:
             self.Guide_Rows.append(["% session berikutnya + / -",
                                     "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
@@ -912,6 +912,12 @@ def _panel() -> rx.Component:
         _section("CVD"),
         _switch("Letak CVD", "Use_CVD_Pos", "0 - 1 di rentang CVD"),
         _switch("CVD + / -", "Use_CVD_Sign", "Tanpa melihat angka"),
+        _switch("CVD rentang", "Use_CVD_Range", "Kolom dan filter, langsung berlaku"),
+        rx.cond(s.Use_CVD_Range, rx.vstack(
+            _number_row("Lebar rentang", "CVD_Step", "%, 5-50"),
+            rx.flex(rx.foreach(s.CVD_Chips[1:], lambda label: rx.badge(label, color_scheme="gray")),
+                    wrap="wrap", spacing="1"),
+            spacing="2", width="100%")),
         _section("Absorpsi"),
         _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
         rx.cond(s.Use_Level, rx.vstack(
@@ -919,15 +925,6 @@ def _panel() -> rx.Component:
             _segmented("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES)),
             _number_row("Delta minimal", "Min_Abs", "% volume"),
             spacing="2", width="100%")),
-    )
-    cvd_range = _card(
-        "CVD Rentang", "ruler",
-        _section("Tampil"),
-        _switch("CVD rentang", "Use_CVD_Range", "Kolom dan filter, langsung berlaku"),
-        _section("Kelipatan"),
-        _number_row("Lebar rentang", "CVD_Step", "%, 5-50"),
-        rx.flex(rx.foreach(s.CVD_Chips[1:], lambda label: rx.badge(label, color_scheme="gray")),
-                wrap="wrap", spacing="1"),
     )
     tpo = _card(
         "TPO", "layers",
@@ -968,7 +965,7 @@ def _panel() -> rx.Component:
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
         rx.cond(s.Status != "", rx.text(s.Status, size="1", color_scheme="amber")),
-        rx.flex(candle, returns, delta, cvd_range, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(candle, returns, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )
