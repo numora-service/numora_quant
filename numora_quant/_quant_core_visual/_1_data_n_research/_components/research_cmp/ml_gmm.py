@@ -453,6 +453,59 @@ class GMM_State(rx.State):
 
         return f"Session berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
 
+    def _conditions(self) -> list[tuple[str, pd.Series]]:
+        """Baris tabel latih-uji: hanya fitur yang aktif, ditambah hasil filter di atas."""
+        days = self._result["days"]
+        every = pd.Series(True, index=days.index)
+        out = [("Semua candle", every)]
+        listed = self._listed()
+        if len(listed) < len(days):
+            out.append(("Sesuai filter di atas", pd.Series(days.index.isin(listed.index), index=days.index)))
+        out += [(f"Kelompok {i + 1} {self._kinds[i]}", days["cluster"] == i) for i in range(self._result["k"])]
+        if self.Has_Return:
+            out += [(name, flag) for name, flag in dt.return_flags(days).items()
+                    if name != dt.RETURN_ZERO or self.Has_Zero]
+        if "cvd_sign" in self._result["features"]:
+            out += [("CVD +", days["cvd_sign"] > 0), ("CVD -", days["cvd_sign"] < 0)]
+        if self.Use_CVD_Range:
+            ranged = dt.cvd_range(days["cvd_close"], self._cvd_step())
+            out += [(f"CVD {label}", ranged == label) for label in dt.cvd_ranges(self._cvd_step())]
+        for (kind, use, _), name in zip(self._poc_views(), ("TPO POC", "VPOC")):
+            if use:
+                zones = dt.poc_zone(days, kind)
+                out += [(f"{name} {zone.lower()}", zones == zone) for zone in dt.POC_ZONES]
+        for (kind, use, _), name in zip(self._pocd_views(), ("TPO POC", "VPOC")):
+            if use:
+                signs = dt.poc_delta(days, kind, self._pocd_src())
+                out += [(f"{name} {sign.lower()}", signs == sign) for sign in dt.POC_DELTAS]
+        return out
+
+    def _train_test(self) -> tuple[list, list]:
+        if not self._result or not (self.Use_Next_Sign or self.Use_Next_Pct):
+            return [], []
+        days = self._result["days"]
+        return dt.train_test(dt.next_return(days, self.Result_TF), days["train"], self._conditions(),
+                             self.Use_Next_Sign, self.Use_Next_Pct)
+
+    @rx.var
+    def Test_Head(self) -> list[str]:
+        _ = self.Version
+        return self._train_test()[0]
+
+    @rx.var
+    def Test_Rows(self) -> list[list[str]]:
+        _ = self.Version
+        return self._train_test()[1]
+
+    @rx.event
+    def view_group(self, label: str):
+        """Ikon mata di tabel: saring ke kelompok itu (klik lagi = semua), lalu gulir ke bentuk candle."""
+        number = label.split()[0]
+        self.Pick_From = ALL if self.Pick_From == number else number
+        self.Page = self.Shape_Page = 1
+        return rx.call_script("setTimeout(() => document.getElementById('gmm-shapes')"
+                              "?.scrollIntoView({behavior: 'smooth'}), 300)")
+
     @rx.event
     def turn_shape(self, step: int):
         pages = max(1, -(-len(self._listed()) // self._shape_size()))
@@ -1311,13 +1364,48 @@ def _table() -> rx.Component:
             color=rx.cond(top & (s.Mark_Level > 0.55), "#131722", "inherit"),              # tetap terbaca
         )
 
+    def group(c):
+        active = s.Pick_From == c[0].split(" ")[0]
+        return rx.table.cell(rx.flex(
+            rx.icon_button(rx.icon("eye", size=14), size="1", variant=rx.cond(active, "solid", "ghost"),
+                           on_click=s.view_group(c[0]), title="Lihat bentuk candle kelompok ini"),
+            rx.text(c[0], white_space="nowrap"), spacing="3", align="center",
+        ))
+
+    def line(r):
+        return rx.table.row(rx.foreach(r, lambda c, i: rx.cond(i == 0, group(c), cell(c))))
+
     return rx.box(
         rx.table.root(
             rx.table.header(rx.table.row(rx.foreach(s.Table_Head, lambda h: rx.table.column_header_cell(h)))),
-            rx.table.body(rx.foreach(s.Table_Rows, lambda r: rx.table.row(rx.foreach(r, cell)))),
+            rx.table.body(rx.foreach(s.Table_Rows, line)),
             size="1", variant="surface",
         ),
         overflow_x="auto", width="100%",
+    )
+
+
+def _train_test_table() -> rx.Component:
+    s = GMM_State
+    return rx.cond(
+        s.Test_Rows.length() > 0,
+        rx.vstack(
+            rx.text("Latih -> uji: candle berikutnya", size="2", weight="bold"),
+            rx.text("Latih = tahun latih di kartu Model, uji = candle di luar tahun itu. Latih + / Uji + = persen candle "
+                    "berikutnya yang hijau; bandingkan dengan baris Semua candle. Konsisten = latih dan uji searah "
+                    "dan besarnya mirip. Return = rata-rata (close - open) candle berikutnya, belum dipotong biaya. "
+                    "Candle sedikit = angka mudah berubah.", size="1", color_scheme="gray"),
+            rx.box(
+                rx.table.root(
+                    rx.table.header(rx.table.row(rx.foreach(s.Test_Head, lambda h: rx.table.column_header_cell(h)))),
+                    rx.table.body(rx.foreach(s.Test_Rows, lambda r: rx.table.row(
+                        rx.foreach(r, lambda c: rx.table.cell(c, white_space="nowrap"))))),
+                    size="1", variant="surface",
+                ),
+                overflow_x="auto", width="100%",
+            ),
+            spacing="2", width="100%", align="start",
+        ),
     )
 
 
@@ -1354,7 +1442,6 @@ def machine_learning() -> rx.Component:
                     _day_list(),
                     spacing="3", width="100%", align="start",
                 ),
-                _shapes(),
                 rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
                 _guide(),
                 rx.flex(
@@ -1362,6 +1449,8 @@ def machine_learning() -> rx.Component:
                     spacing="3", align="end",
                 ),
                 _table(),
+                rx.box(_shapes(), id="gmm-shapes", width="100%"),
+                _train_test_table(),
                 _saved_days(),
                 width="100%", spacing="3", align="start",
             ),

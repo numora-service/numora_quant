@@ -460,6 +460,31 @@ def poc_delta(days: pd.DataFrame, kind: str, src: str) -> pd.Series:
     return pd.Series(sign, index=days.index).where(value.notna() & (value != 0))
 
 
+def train_test(ahead: pd.Series, train: pd.Series, conditions: list[tuple[str, pd.Series]],
+               sign: bool = True, pct: bool = True) -> tuple[list[str], list[list[str]]]:
+    """Return candle BERIKUTNYA tiap kondisi, dipisah tahun latih dan sesudahnya (uji).
+
+    ``ahead`` = return berikutnya (candle terakhir NaN, tidak dihitung). ``sign`` / ``pct`` memilih
+    kolom persen hijau dan rata-rata return.
+    """
+    head = ["Kondisi", "Candle latih", "Candle uji"]
+    head += ["Latih +", "Uji +", "Selisih uji - latih"] if sign else []
+    head += ["Return latih", "Return uji"] if pct else []
+    train = train.astype(bool)
+    rows = []
+    for name, mask in conditions:
+        parts = [ahead[mask & train].dropna(), ahead[mask & ~train].dropna()]
+        row = [name, *(str(len(p)) for p in parts)]
+        if sign:
+            up = [(p > 0).mean() * 100 if len(p) else None for p in parts]
+            row += [f"{v:.1f}%" if v is not None else "-" for v in up]
+            row.append(f"{up[1] - up[0]:+.1f}" if None not in up else "-")
+        if pct:
+            row += [f"{p.mean():+.2%}" if len(p) else "-" for p in parts]
+        rows.append(row)
+    return head, rows
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 

@@ -315,3 +315,13 @@ def test_day_features_menyimpan_delta_poc():
                        "volume": 10.0, "taker_buy_base_asset_volume": 8.0})
     row = dt.day_features(df, "BTCUSDT", 100, 30, 70)
     assert row["poc_delta_tpo_taker"] == pytest.approx(0.6) == row["poc_delta_vp_taker"]
+
+
+def test_latih_uji_dipisah():
+    ahead = pd.Series([0.01, -0.01, 0.02, 0.03, np.nan])
+    train = pd.Series([True, True, False, False, False])
+    head, rows = dt.train_test(ahead, train, [("Semua", pd.Series(True, index=ahead.index))])
+    assert rows == [["Semua", "2", "2", "50.0%", "100.0%", "+50.0", "+0.00%", "+2.50%"]]
+    assert len(head) == len(rows[0])
+    head, rows = dt.train_test(ahead, train, [("Kosong", ahead > 1)], pct=False)
+    assert rows == [["Kosong", "0", "0", "-", "-", "-"]] and len(head) == 6
