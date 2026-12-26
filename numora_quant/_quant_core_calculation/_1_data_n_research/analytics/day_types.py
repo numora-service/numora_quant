@@ -417,7 +417,8 @@ def next_return(days: pd.DataFrame, tf: int) -> pd.Series:
 def cvd_ranges(step: int) -> list[str]:
     """Label rentang letak CVD: 0-25%, 26-50%, ... sesuai kelipatan (rentang akhir boleh lebih pendek)."""
     edges = [*range(0, 100, step), 100]
-    return [f"{low + 1 if low else 0}-{high}%" for low, high in zip(edges, edges[1:])]
+    return [f"{high}%" if low and low + 1 == high else f"{low + 1 if low else 0}-{high}%"
+            for low, high in zip(edges, edges[1:])]
 
 
 def cvd_range(position: pd.Series, step: int) -> pd.Series:

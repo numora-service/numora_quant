@@ -292,3 +292,4 @@ def test_rentang_letak_cvd():
     assert dt.cvd_ranges(30) == ["0-30%", "31-60%", "61-90%", "91-100%"]
     out = dt.cvd_range(pd.Series([0.0, 0.25, 0.2501, 0.75, 1.0, np.nan]), 25)
     assert out.tolist()[:5] == ["0-25%", "0-25%", "26-50%", "51-75%", "76-100%"] and pd.isna(out.iloc[5])
+    assert dt.cvd_ranges(33)[-1] == "100%"

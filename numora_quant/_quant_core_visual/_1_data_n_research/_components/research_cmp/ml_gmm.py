@@ -141,7 +141,7 @@ class GMM_State(rx.State):
     _chart_ticks: dict = {}
     Has_Zero    : bool = False     # ada candle dengan close = open
     Pick_Return : str = ALL
-    Has_CVD_Pos : bool = False
+    Use_CVD_Range: bool = False    # kolom + filter saja, bukan fitur model; lepas dari Letak CVD
     CVD_Step    : str = "25"       # lebar rentang letak CVD, %
     Pick_CVD    : str = ALL
 
@@ -165,7 +165,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -321,7 +321,7 @@ class GMM_State(rx.State):
             keep &= self._patterns(days)[self.Pick_Pattern]
         if self.Pick_Return != ALL and self.Has_Return:
             keep &= dt.return_flags(days)[self.Pick_Return]
-        if self.Pick_CVD != ALL and self.Has_CVD_Pos:
+        if self.Pick_CVD != ALL and self.Use_CVD_Range:
             keep &= dt.cvd_range(days["cvd_close"], self._cvd_step()) == self.Pick_CVD
         return keep
 
@@ -451,8 +451,11 @@ class GMM_State(rx.State):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
-            if name.startswith(("Ind_", "Use_Next_")):      # langsung berlaku, tanpa latih ulang
-                if name.startswith("Use_Next_") and self._result:
+            if name == "Use_CVD_Range":
+                self.Pick_CVD = ALL
+                self.Page = self.Shape_Page = 1
+            if name.startswith(("Ind_", "Use_Next_")) or name == "Use_CVD_Range":      # tanpa latih ulang
+                if not name.startswith("Ind_") and self._result:
                     self._build_table()
                 self.Version += 1
 
@@ -514,7 +517,6 @@ class GMM_State(rx.State):
         self.Has_Return = bool({"return_pct", "return_sign"} & set(result["features"]))
         self.Has_Zero = bool(dt.return_flags(result["days"])[dt.RETURN_ZERO].any())
         used = set(result["features"])
-        self.Has_CVD_Pos = "cvd_close" in used
         self.Has_Shape, self.Has_Prev, self.Has_Level = (
             bool(used & set(dt.GROUPS[g])) for g in ("Rasio candle", "Candle kemarin", "Level delta"))
         days, features, k = result["days"], result["features"], result["k"]
@@ -553,7 +555,7 @@ class GMM_State(rx.State):
         patterns = self._patterns(days) if self.Has_Shape else {}
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
-        ranges = dt.cvd_ranges(self._cvd_step()) if self.Has_CVD_Pos else []
+        ranges = dt.cvd_ranges(self._cvd_step()) if self.Use_CVD_Range else []
         ranged = dt.cvd_range(days["cvd_close"], self._cvd_step()) if ranges else None
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
@@ -616,7 +618,7 @@ class GMM_State(rx.State):
         if ranges:
             self.Guide_Rows.append(["% CVD " + ", ".join(ranges),
                                     "Persen candle menurut letak CVD penutupan di rentang CVD session: 0% = di dasar, "
-                                    "100% = di puncak. Kelipatannya diatur di kartu Volume & Delta."])
+                                    "100% = di puncak. Kelipatannya diatur di kartu CVD Rentang."])
         if self.Use_Next_Sign:
             self.Guide_Rows.append(["% session berikutnya + / -",
                                     "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
@@ -822,7 +824,7 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 # fitur -> nama state; dipakai badge ringkasan
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
                   ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
-                  ("CVD + / -", "Use_CVD_Sign"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
                   ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
@@ -909,7 +911,6 @@ def _panel() -> rx.Component:
         _switch("Delta", "Use_Delta", "Delta / volume"),
         _section("CVD"),
         _switch("Letak CVD", "Use_CVD_Pos", "0 - 1 di rentang CVD"),
-        rx.cond(s.Use_CVD_Pos, _number_row("Rentang CVD", "CVD_Step", "Kelipatan %, 5-50")),
         _switch("CVD + / -", "Use_CVD_Sign", "Tanpa melihat angka"),
         _section("Absorpsi"),
         _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
@@ -918,6 +919,15 @@ def _panel() -> rx.Component:
             _segmented("Sumber delta", "Delta_Src", list(dt.DELTA_SOURCES)),
             _number_row("Delta minimal", "Min_Abs", "% volume"),
             spacing="2", width="100%")),
+    )
+    cvd_range = _card(
+        "CVD Rentang", "ruler",
+        _section("Tampil"),
+        _switch("CVD rentang", "Use_CVD_Range", "Kolom dan filter, langsung berlaku"),
+        _section("Kelipatan"),
+        _number_row("Lebar rentang", "CVD_Step", "%, 5-50"),
+        rx.flex(rx.foreach(s.CVD_Chips[1:], lambda label: rx.badge(label, color_scheme="gray")),
+                wrap="wrap", spacing="1"),
     )
     tpo = _card(
         "TPO", "layers",
@@ -958,7 +968,7 @@ def _panel() -> rx.Component:
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
         rx.cond(s.Status != "", rx.text(s.Status, size="1", color_scheme="amber")),
-        rx.flex(candle, returns, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(candle, returns, delta, cvd_range, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )
@@ -1265,7 +1275,7 @@ def machine_learning() -> rx.Component:
                 _view_controls(),
                 _cluster_filter(),
                 rx.cond(s.Has_Return, _return_filter()),
-                rx.cond(s.Has_CVD_Pos, _cvd_filter()),
+                rx.cond(s.Use_CVD_Range, _cvd_filter()),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),
