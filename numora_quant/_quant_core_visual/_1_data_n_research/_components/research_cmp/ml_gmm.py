@@ -112,7 +112,7 @@ class GMM_State(rx.State):
     Has_Level   : bool = False
     Has_Return  : bool = False
     Shape_Size  : str = "10"       # candle per halaman di grafik bentuk kelompok
-    Shape_Page  : int = 1          # 1 = candle paling awal
+    Shape_Page  : int = 1          # 1 = candle paling baru
     Shape_Panel : bool = False
     # indikator sesi di grafik bentuk candle; tick "0" = ikut setting session chart Research
     Ind_TPO     : bool = False
@@ -365,7 +365,7 @@ class GMM_State(rx.State):
         if listed.empty:
             return go.Figure(layout=dict(height=360, paper_bgcolor=BG, plot_bgcolor=BG))
         days = self._result["days"]
-        candles = dt.from_open(days.loc[listed.index])
+        candles = dt.from_open(days.loc[listed.index]).iloc[::-1]   # terbaru dulu, seperti daftar
         size = self._shape_size()
         page = min(max(self.Shape_Page, 1), max(1, -(-len(candles) // size)))
         start = (page - 1) * size
@@ -1059,7 +1059,7 @@ def _shapes() -> rx.Component:
         rx.flex(
             rx.vstack(
                 rx.text("Bentuk candle (open disejajarkan di 0)", size="2", weight="bold"),
-                rx.text("Ikut filter di atas; pilih satu kelompok untuk membandingkan. Urut dari yang paling lama.",
+                rx.text("Ikut filter di atas; pilih satu kelompok untuk membandingkan. Urut dari yang terbaru ke terlama.",
                         size="1", color_scheme="gray"),
                 spacing="1",
             ),
