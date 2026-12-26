@@ -141,6 +141,9 @@ class GMM_State(rx.State):
     _chart_ticks: dict = {}
     Has_Zero    : bool = False     # ada candle dengan close = open
     Pick_Return : str = ALL
+    Has_CVD_Pos : bool = False
+    CVD_Step    : str = "25"       # lebar rentang letak CVD, %
+    Pick_CVD    : str = ALL
 
     Running     : bool = False
     Status      : str = ""
@@ -170,7 +173,7 @@ class GMM_State(rx.State):
                   "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
                   "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
-                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit")
+                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit", "CVD_Step")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_CVD_Pos, self.Use_CVD_Sign, self.Use_TPO, self.Use_VP,
@@ -234,7 +237,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Search"):
             setattr(self, name, value)
             self.Page = 1
             if not name.startswith("Ind_"):
@@ -242,7 +245,9 @@ class GMM_State(rx.State):
             else:
                 self.Version += 1
             self._persist()
-            if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
+            if name == "CVD_Step":
+                self.Pick_CVD = ALL          # label rentang lama tidak berlaku lagi
+            if name in ("CVD_Step", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
                 self._paint()
                 self._build_table()
                 self.Version += 1
@@ -316,7 +321,16 @@ class GMM_State(rx.State):
             keep &= self._patterns(days)[self.Pick_Pattern]
         if self.Pick_Return != ALL and self.Has_Return:
             keep &= dt.return_flags(days)[self.Pick_Return]
+        if self.Pick_CVD != ALL and self.Has_CVD_Pos:
+            keep &= dt.cvd_range(days["cvd_close"], self._cvd_step()) == self.Pick_CVD
         return keep
+
+    def _cvd_step(self) -> int:
+        return int(min(max(self._number(self.CVD_Step, 25), 5), 50))
+
+    @rx.var
+    def CVD_Chips(self) -> list[str]:
+        return [ALL, *dt.cvd_ranges(self._cvd_step())]
 
     def _listed(self) -> pd.DataFrame:
         """Hari di daftar samping: ikut pilihan kelompok, batas probabilitas, dan pencarian."""
@@ -500,6 +514,7 @@ class GMM_State(rx.State):
         self.Has_Return = bool({"return_pct", "return_sign"} & set(result["features"]))
         self.Has_Zero = bool(dt.return_flags(result["days"])[dt.RETURN_ZERO].any())
         used = set(result["features"])
+        self.Has_CVD_Pos = "cvd_close" in used
         self.Has_Shape, self.Has_Prev, self.Has_Level = (
             bool(used & set(dt.GROUPS[g])) for g in ("Rasio candle", "Candle kemarin", "Level delta"))
         days, features, k = result["days"], result["features"], result["k"]
@@ -509,7 +524,7 @@ class GMM_State(rx.State):
         if self.Axis_Y not in self.Feature_Options:
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
-        self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = ALL
+        self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = self.Pick_CVD = ALL
         self.Page = self.Shape_Page = 1
 
         self._build_table()
@@ -538,10 +553,13 @@ class GMM_State(rx.State):
         patterns = self._patterns(days) if self.Has_Shape else {}
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
+        ranges = dt.cvd_ranges(self._cvd_step()) if self.Has_CVD_Pos else []
+        ranged = dt.cvd_range(days["cvd_close"], self._cvd_step()) if ranges else None
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
         if cvd is not None:
             head += ["% CVD +", "% CVD -"]
+        head += [f"% CVD {label}" for label in ranges]
         if self.Use_Next_Sign:
             head += ["% session berikutnya +", "% session berikutnya -"]
         if self.Use_Next_Pct:
@@ -563,6 +581,7 @@ class GMM_State(rx.State):
                     for n, f in returns.items()]
             if cvd is not None:
                 row += [f"{(cvd[g.index] > 0).mean():.0%}", f"{(cvd[g.index] < 0).mean():.0%}"]
+            row += [f"{(ranged[g.index] == label).mean():.0%}" for label in ranges]
             if ahead is not None:
                 after = ahead[g.index].dropna()
                 if self.Use_Next_Sign:
@@ -594,6 +613,10 @@ class GMM_State(rx.State):
                                     "Besar geraknya tidak dihitung. Kolom 0 hanya muncul bila ada."])
         if cvd is not None:
             self.Guide_Rows.append(["% CVD + / -", dt.GUIDE["cvd_sign"]])
+        if ranges:
+            self.Guide_Rows.append(["% CVD " + ", ".join(ranges),
+                                    "Persen candle menurut letak CVD penutupan di rentang CVD session: 0% = di dasar, "
+                                    "100% = di puncak. Kelipatannya diatur di kartu Volume & Delta."])
         if self.Use_Next_Sign:
             self.Guide_Rows.append(["% session berikutnya + / -",
                                     "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
@@ -886,6 +909,7 @@ def _panel() -> rx.Component:
         _switch("Delta", "Use_Delta", "Delta / volume"),
         _section("CVD"),
         _switch("Letak CVD", "Use_CVD_Pos", "0 - 1 di rentang CVD"),
+        rx.cond(s.Use_CVD_Pos, _number_row("Rentang CVD", "CVD_Step", "Kelipatan %, 5-50")),
         _switch("CVD + / -", "Use_CVD_Sign", "Tanpa melihat angka"),
         _section("Absorpsi"),
         _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
@@ -1130,6 +1154,17 @@ def _return_filter() -> rx.Component:
     )
 
 
+def _cvd_filter() -> rx.Component:
+    s = GMM_State
+
+    def chip(kind):
+        return rx.button(kind, size="2", color_scheme="gray", variant=rx.cond(s.Pick_CVD == kind, "solid", "soft"),
+                         on_click=s.set_value("Pick_CVD", kind))
+
+    return rx.flex(rx.text("Letak CVD:", size="2"), rx.foreach(s.CVD_Chips, chip),
+                   wrap="wrap", spacing="2", align="center", width="100%")
+
+
 def _shapes() -> rx.Component:
     """Candle yang lolos filter, berjajar dengan open di 0."""
     s = GMM_State
@@ -1230,6 +1265,7 @@ def machine_learning() -> rx.Component:
                 _view_controls(),
                 _cluster_filter(),
                 rx.cond(s.Has_Return, _return_filter()),
+                rx.cond(s.Has_CVD_Pos, _cvd_filter()),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),

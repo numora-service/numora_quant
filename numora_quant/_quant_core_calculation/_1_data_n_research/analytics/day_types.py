@@ -414,6 +414,20 @@ def next_return(days: pd.DataFrame, tf: int) -> pd.Series:
     return value.where(follows).reindex(days.index)
 
 
+def cvd_ranges(step: int) -> list[str]:
+    """Label rentang letak CVD: 0-25%, 26-50%, ... sesuai kelipatan (rentang akhir boleh lebih pendek)."""
+    edges = [*range(0, 100, step), 100]
+    return [f"{low + 1 if low else 0}-{high}%" for low, high in zip(edges, edges[1:])]
+
+
+def cvd_range(position: pd.Series, step: int) -> pd.Series:
+    """Rentang tiap candle dari ``cvd_close`` (0..1). Batas atas ikut rentang bawah: 25% masuk 0-25%."""
+    labels = np.array(cvd_ranges(step))
+    percent = (position.astype(float) * 100).round(6)
+    index = np.ceil(percent / step).clip(1, len(labels)).fillna(1).astype(int) - 1
+    return pd.Series(labels[index], index=position.index).where(position.notna())
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 
