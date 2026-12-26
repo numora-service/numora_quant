@@ -403,7 +403,7 @@ class GMM_State(rx.State):
                 parts.append(f"0 {(values == 0).mean():.1%}")
             return f"{' / '.join(parts)} dari {len(values)} candle"
 
-        return f"Candle berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
+        return f"Session berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
 
     @rx.event
     def turn_shape(self, step: int):
@@ -928,8 +928,8 @@ def _indicator_panel() -> rx.Component:
                 _segmented("Satuan", "Ind_CVD_Unit", ["% volume", "BTC"])),
     )
     ahead = _card(
-        "Return esok", "arrow-right",
-        _section("Tampil"), _switch("Return + / -", "Ind_Next", "Candle berikutnya, di bawah tiap candle"),
+        "Return session berikutnya", "arrow-right",
+        _section("Tampil"), _switch("Return + / -", "Ind_Next", "Di bawah tiap candle"),
     )
     return rx.box(
         rx.flex(

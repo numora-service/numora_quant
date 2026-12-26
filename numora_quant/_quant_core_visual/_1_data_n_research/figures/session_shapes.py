@@ -94,7 +94,7 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
         x = n + offset
         body[color].append((x, c, f"{date}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%"
                                    f"<br>probabilitas {p:.0%}"
-                                   + (f"<br>candle berikutnya {marks[n - first][0]}" if marks else "")))
+                                   + (f"<br>session berikutnya {marks[n - first][0]}" if marks else "")))
         wick_x[color] += [x, x, None]
         wick_y[color] += [l, h, None]
         where = locate(data_dir, date, tf) if (panels or show_cvd) else None
@@ -208,6 +208,6 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                  ticktext=[f"{i}<br>{p:.0%}" + (f"<br><span style='color:{marks[k][1]}'><b>{marks[k][0]}</b></span>"
                                               if marks else "")
                            for k, (i, p) in enumerate(zip(number, prob))]) if not crowded else {}
-    fig.update_xaxes(title="nomor urut, probabilitas" + (", candle berikutnya" if marks else ""), showticklabels=True, row=2 if show_cvd else 1, col=1,
+    fig.update_xaxes(title="nomor urut, probabilitas" + (", session berikutnya" if marks else ""), showticklabels=True, row=2 if show_cvd else 1, col=1,
                      **ticks)
     return fig
