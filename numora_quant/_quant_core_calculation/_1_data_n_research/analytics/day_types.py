@@ -411,11 +411,23 @@ def next_return(days: pd.DataFrame, tf: int) -> pd.Series:
 
     Hanya untuk dibaca setelah pengelompokan, tidak pernah menjadi fitur model (itu bocoran masa depan).
     """
-    ordered = days.sort_values("date")
-    when = pd.to_datetime(ordered["date"])
+    return _following((days["close"] - days["open"]) / days["open"], days["date"], tf)
+
+
+def _following(values: pd.Series, date: pd.Series, tf: int) -> pd.Series:
+    """Nilai milik candle berikutnya; NaN bila candle sesudahnya bukan tepat ``tf`` menit kemudian."""
+    order = date.sort_values().index
+    when = pd.to_datetime(date.loc[order])
     follows = when.shift(-1) - when == pd.Timedelta(minutes=tf)
-    value = ((ordered["close"] - ordered["open"]) / ordered["open"]).shift(-1)
-    return value.where(follows).reindex(days.index)
+    return values.loc[order].shift(-1).where(follows).reindex(values.index)
+
+
+def next_break(days: pd.DataFrame, side: str, tf: int) -> pd.Series:
+    """1 bila candle berikutnya menembus ``side`` candle ini ("low" = lebih rendah, "high" = lebih tinggi),
+    0 bila tidak, NaN bila belum ada. Hasil masa depan: tidak pernah menjadi fitur model."""
+    after = _following(days[side], days["date"], tf)
+    broke = after < days[side] if side == "low" else after > days[side]
+    return broke.astype(float).where(after.notna())
 
 
 def cvd_ranges(step: int) -> list[str]:
@@ -461,15 +473,17 @@ def poc_delta(days: pd.DataFrame, kind: str, src: str) -> pd.Series:
 
 
 def train_test(ahead: pd.Series, train: pd.Series, conditions: list[tuple[str, pd.Series]],
-               sign: bool = True, pct: bool = True) -> tuple[list[str], list[list[str]]]:
+               sign: bool = True, pct: bool = True,
+               breaks: list[tuple[str, pd.Series]] = ()) -> tuple[list[str], list[list[str]]]:
     """Return candle BERIKUTNYA tiap kondisi, dipisah tahun latih dan sesudahnya (uji).
 
     ``ahead`` = return berikutnya (candle terakhir NaN, tidak dihitung). ``sign`` / ``pct`` memilih
-    kolom persen hijau dan rata-rata return.
+    kolom persen hijau dan rata-rata return; ``breaks`` = (label, hasil ``next_break``) tambahan.
     """
     head = ["Kondisi", "Candle latih", "Candle uji"]
     head += ["Latih +", "Uji +", "Selisih uji - latih"] if sign else []
     head += ["Return latih", "Return uji"] if pct else []
+    head += [f"{part} {label}" for label, _ in breaks for part in ("Latih", "Uji")]
     train = train.astype(bool)
     rows = []
     for name, mask in conditions:
@@ -481,6 +495,9 @@ def train_test(ahead: pd.Series, train: pd.Series, conditions: list[tuple[str, p
             row.append(f"{up[1] - up[0]:+.1f}" if None not in up else "-")
         if pct:
             row += [f"{p.mean():+.2%}" if len(p) else "-" for p in parts]
+        for _, broke in breaks:
+            for side in (broke[mask & train].dropna(), broke[mask & ~train].dropna()):
+                row.append(f"{side.mean():.1%}" if len(side) else "-")
         rows.append(row)
     return head, rows
 

@@ -325,3 +325,23 @@ def test_latih_uji_dipisah():
     assert len(head) == len(rows[0])
     head, rows = dt.train_test(ahead, train, [("Kosong", ahead > 1)], pct=False)
     assert rows == [["Kosong", "0", "0", "-", "-", "-"]] and len(head) == 6
+
+
+def test_tembus_low_high_berikutnya():
+    days = pd.DataFrame({"date": ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-05"],
+                         "low": [10.0, 9.0, 9.0, 1.0], "high": [20.0, 21.0, 21.0, 30.0]})
+    low, high = dt.next_break(days, "low", 1440), dt.next_break(days, "high", 1440)
+    assert low.iloc[:2].tolist() == [1.0, 0.0] and high.iloc[:2].tolist() == [1.0, 0.0]
+    assert low.iloc[2:].isna().all()          # tanggal 4 bolong, candle terakhir belum punya lanjutan
+    head, rows = dt.train_test(low, pd.Series([True, False, True, True]),
+                               [("Semua", pd.Series(True, index=days.index))], False, False, [("low", low)])
+    assert head[-2:] == ["Latih low", "Uji low"] and rows[0][-2:] == ["100.0%", "0.0%"]
+
+
+def test_preset_setting_bernama(tmp_path):
+    from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store
+    assert gmm_store.write_preset(tmp_path, "fitur", "a", {"Use_VP": True}) == ["a"]
+    assert gmm_store.write_preset(tmp_path, "chart", "a", {"Ind_VP": True}) == ["a"]
+    assert gmm_store.read_presets(tmp_path, "fitur") == {"a": {"Use_VP": True}}
+    assert gmm_store.write_preset(tmp_path, "fitur", "a", None) == []
+    assert gmm_store.read_presets(tmp_path, "chart") == {"a": {"Ind_VP": True}}

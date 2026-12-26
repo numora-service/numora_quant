@@ -44,6 +44,23 @@ def write_json(data_dir, name: str, value, symbol: str = "BTCUSDT") -> None:
     path.write_text(json.dumps(value))
 
 
+def read_presets(data_dir, kind: str, symbol: str = "BTCUSDT") -> dict:
+    """Susunan setting bernama. ``kind`` = "fitur" atau "chart"."""
+    return read_json(data_dir, "presets.json", {}, symbol).get(kind, {})
+
+
+def write_preset(data_dir, kind: str, name: str, values: dict | None, symbol: str = "BTCUSDT") -> list[str]:
+    """Simpan (``values``) atau hapus (None) satu preset; kembalikan nama yang tersisa."""
+    every = read_json(data_dir, "presets.json", {}, symbol)
+    presets = every.setdefault(kind, {})
+    if values is None:
+        presets.pop(name, None)
+    else:
+        presets[name] = values
+    write_json(data_dir, "presets.json", every, symbol)
+    return list(presets)
+
+
 _ARRAYS = ("mean", "std", "center", "axes", "means", "covs")
 
 

@@ -75,6 +75,12 @@ class GMM_State(rx.State):
     # hanya ditampilkan di tabel dan grafik; tidak pernah jadi fitur model (bocoran masa depan)
     Use_Next_Sign: bool = False
     Use_Next_Pct : bool = False
+    Use_Next_Low : bool = False    # hasil saja: low berikutnya < low ini
+    Use_Next_High: bool = False    # hasil saja: high berikutnya > high ini
+    Preset_Name_Fitur: str = ""
+    Preset_Name_Chart: str = ""
+    Presets_Fitur: list[str] = []
+    Presets_Chart: list[str] = []
     Use_TPO     : bool = False
     Use_VP      : bool = False
     Use_Prev    : bool = False
@@ -173,7 +179,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_Next_Low", "Use_Next_High", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -195,6 +201,54 @@ class GMM_State(rx.State):
         except OSError as e:
             print(f"[gmm] gagal menyimpan setting: {e}")
 
+    def _preset_keys(self, kind: str) -> list[str]:
+        chart = [k for k in self._SAVE_KEYS if k.startswith("Ind_") or k == "Shape_Size"]
+        return chart if kind == "chart" else [k for k in self._SAVE_KEYS if k not in chart]
+
+    @rx.event
+    def set_preset_name(self, kind: str, name: str):
+        setattr(self, f"Preset_Name_{kind.title()}", name)
+
+    @rx.event
+    def save_preset(self, kind: str):
+        """Nama sama = ditimpa."""
+        name = getattr(self, f"Preset_Name_{kind.title()}").strip()
+        if not name:
+            return rx.toast.warning("Isi nama susunan dulu.")
+        values = {k: getattr(self, k) for k in self._preset_keys(kind)}
+        try:
+            names = store.write_preset(DATA_DIR_BASE, kind, name, values)
+        except OSError as e:
+            return rx.toast.error(f"Gagal menyimpan: {e}")
+        setattr(self, f"Presets_{kind.title()}", names)
+        return rx.toast.success(f"Setting '{name}' tersimpan.")
+
+    @rx.event
+    def delete_preset(self, kind: str, name: str):
+        setattr(self, f"Presets_{kind.title()}", store.write_preset(DATA_DIR_BASE, kind, name, None))
+
+    @rx.event
+    def load_preset(self, kind: str, name: str):
+        values = store.read_presets(DATA_DIR_BASE, kind).get(name)
+        if values is None:
+            return rx.toast.error(f"Setting '{name}' tidak ditemukan.")
+        for k in self._preset_keys(kind):
+            if k in values and isinstance(values[k], type(getattr(self, k))):
+                setattr(self, k, values[k])
+        setattr(self, f"Preset_Name_{kind.title()}", name)
+        self._persist()
+        self.Page = self.Shape_Page = 1
+        if kind == "fitur":
+            self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = ALL
+            self.Pick_Return = self.Pick_CVD = ALL
+            self.Pick_POC_TPO = self.Pick_POC_VP = self.Pick_POCD_TPO = self.Pick_POCD_VP = ALL
+            if self._result:
+                self._paint()
+                self._build_table()
+        self.Version += 1
+        note = " Klik Jalankan bila fitur model atau timeframe berubah." if kind == "fitur" else ""
+        return rx.toast.success(f"Setting '{name}' dimuat.{note}")
+
     @rx.event
     def load(self):
         data = store.read_json(DATA_DIR_BASE, "settings.json", {})
@@ -204,6 +258,8 @@ class GMM_State(rx.State):
         if "Use_CVD_Pos" not in data:          # setting lama: saklar Delta juga memuat posisi CVD
             self.Use_CVD_Pos = self.Use_Delta
         self.Saved = store.read_json(DATA_DIR_BASE, "saved_days.json", [])
+        self.Presets_Fitur = list(store.read_presets(DATA_DIR_BASE, "fitur"))
+        self.Presets_Chart = list(store.read_presets(DATA_DIR_BASE, "chart"))
         if not self.Running:
             result = store.load_result(DATA_DIR_BASE)
             if result and all(f in dt.LABELS for f in result["features"]):   # buang hasil fitur lama
@@ -434,9 +490,10 @@ class GMM_State(rx.State):
         """Hitungan +/- candle berikutnya untuk seluruh candle terfilter, dibanding semua candle."""
         _ = self.Version
         listed = self._listed()
-        if not (self.Use_Next_Sign or self.Use_Next_Pct) or listed.empty:
+        if not self._wants_next() or listed.empty:
             return ""
         every = dt.next_return(self._result["days"], self.Result_TF)
+        breaks = self._breaks()
 
         def share(values: pd.Series) -> str:
             values = values.dropna()
@@ -449,9 +506,19 @@ class GMM_State(rx.State):
                     parts.append(f"0 {(values == 0).mean():.1%}")
             if self.Use_Next_Pct:
                 parts.append(f"rata-rata {values.mean():+.2%}")
+            parts += [f"{label} {broke.loc[values.index].mean():.1%}" for _, label, broke in breaks]
             return f"{' / '.join(parts)} dari {len(values)} candle"
 
         return f"Session berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
+
+    def _breaks(self) -> list[tuple[str, str, pd.Series]]:
+        """(sisi, label, hasil) untuk low / high berikutnya yang dinyalakan."""
+        wanted = (("low", "low < low ini", self.Use_Next_Low), ("high", "high > high ini", self.Use_Next_High))
+        return [(side, label, dt.next_break(self._result["days"], side, self.Result_TF))
+                for side, label, use in wanted if use]
+
+    def _wants_next(self) -> bool:
+        return self.Use_Next_Sign or self.Use_Next_Pct or self.Use_Next_Low or self.Use_Next_High
 
     def _conditions(self) -> list[tuple[str, pd.Series]]:
         """Baris tabel latih-uji: hanya fitur yang aktif, ditambah hasil filter di atas."""
@@ -481,11 +548,12 @@ class GMM_State(rx.State):
         return out
 
     def _train_test(self) -> tuple[list, list]:
-        if not self._result or not (self.Use_Next_Sign or self.Use_Next_Pct):
+        if not self._result or not self._wants_next():
             return [], []
         days = self._result["days"]
         return dt.train_test(dt.next_return(days, self.Result_TF), days["train"], self._conditions(),
-                             self.Use_Next_Sign, self.Use_Next_Pct)
+                             self.Use_Next_Sign, self.Use_Next_Pct,
+                             [(label, broke) for _, label, broke in self._breaks()])
 
     @rx.var
     def Test_Head(self) -> list[str]:
@@ -650,6 +718,9 @@ class GMM_State(rx.State):
             head += ["% session berikutnya +", "% session berikutnya -"]
         if self.Use_Next_Pct:
             head += ["Return session berikutnya (rata-rata)"]
+        breaks = self._breaks()
+        for side, label, _ in breaks:
+            head += [f"% {side} berikutnya {'<' if side == 'low' else '>'} {side} ini", f"% {side} berikutnya tidak"]
         if self.Has_Shape:
             head += ([] if returns else ["% hijau"]) + [f"% {name.lower()}" for name in patterns]
         if self.Has_Prev:
@@ -677,6 +748,9 @@ class GMM_State(rx.State):
                     row += [f"{(after > 0).mean():.1%}", f"{(after < 0).mean():.1%}"] if len(after) else ["-", "-"]
                 if self.Use_Next_Pct:
                     row.append(f"{after.mean():+.2%}" if len(after) else "-")
+            for _, _, broke in breaks:
+                share = broke[g.index].dropna()
+                row += [f"{share.mean():.1%}", f"{1 - share.mean():.1%}"] if len(share) else ["-", "-"]
             if self.Has_Shape:
                 if not returns:
                     row.append(f"{(g['close'] > g['open']).mean():.0%}")
@@ -722,6 +796,11 @@ class GMM_State(rx.State):
             self.Guide_Rows.append(["Return session berikutnya",
                                     "Rata-rata (close - open) / open candle sesudahnya. Tidak dipakai untuk "
                                     "mengelompokkan."])
+        if breaks:
+            self.Guide_Rows.append(["% " + " / ".join(side for side, _, _ in breaks) + " berikutnya",
+                                    "Persen candle yang candle SESUDAHNYA menembus low ke bawah / high ke atas. "
+                                    "'Tidak' = tidak menembus. Baru diketahui setelah candle berikutnya, jadi tidak "
+                                    "dipakai untuk mengelompokkan."])
         if self.Has_Shape:
             if not self.Has_Return:
                 self.Guide_Rows.append(["% hijau", "Persen candle dengan close > open. Angka ini cenderung 0% atau "
@@ -922,6 +1001,7 @@ _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Ran
                   ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Posisi TPO POC", "Use_POC_TPO"),
                   ("Posisi VPOC", "Use_POC_VP"), ("Delta TPO POC", "Use_POCD_TPO"),
                   ("Delta VPOC", "Use_POCD_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("Low berikutnya", "Use_Next_Low"), ("High berikutnya", "Use_Next_High"),
                   ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
@@ -977,6 +1057,27 @@ def _card(title: str, icon: str, *children) -> rx.Component:
     )
 
 
+def _preset_bar(kind: str) -> rx.Component:
+    """Simpan / muat susunan setting bernama."""
+    s = GMM_State
+
+    def chip(name):
+        return rx.flex(
+            rx.button(name, size="1", variant="soft", on_click=s.load_preset(kind, name)),
+            rx.icon_button(rx.icon("x", size=12), size="1", variant="ghost", title="Hapus",
+                           on_click=s.delete_preset(kind, name)),
+            align="center", spacing="2",
+        )
+
+    return rx.flex(
+        rx.input(value=getattr(s, f"Preset_Name_{kind.title()}"), placeholder="Nama setting", size="1",
+                 width="160px", on_change=lambda v: GMM_State.set_preset_name(kind, v)),
+        rx.button(rx.icon("save", size=13), "Simpan", size="1", on_click=s.save_preset(kind)),
+        rx.foreach(getattr(s, f"Presets_{kind.title()}"), chip),
+        align="center", spacing="3", wrap="wrap", width="100%", flex_shrink="0",
+    )
+
+
 def _panel() -> rx.Component:
     s = GMM_State
     candle = _card(
@@ -991,6 +1092,9 @@ def _panel() -> rx.Component:
         _section("Harga"),
         _switch("Range", "Use_Range", "High - low"),
         _switch("Candle kemarin", "Use_Prev", "Letak close"),
+        _section("Session berikutnya"),
+        _switch("Low berikutnya < low ini", "Use_Next_Low", "Hasil saja, bukan fitur model"),
+        _switch("High berikutnya > high ini", "Use_Next_High", "Hasil saja, bukan fitur model"),
     )
     returns = _card(
         "Return", "percent",
@@ -1070,6 +1174,7 @@ def _panel() -> rx.Component:
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
         rx.cond(s.Status != "", rx.text(s.Status, size="1", color_scheme="amber")),
+        _preset_bar("fitur"),
         rx.flex(candle, returns, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
@@ -1121,6 +1226,7 @@ def _indicator_panel() -> rx.Component:
             rx.icon_button(rx.icon("x", size=14), size="1", variant="ghost", on_click=s.toggle_shape_panel),
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
+        _preset_bar("chart"),
         rx.flex(tpo, volume, delta, cvd, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
