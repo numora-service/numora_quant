@@ -386,6 +386,15 @@ def cluster_kind(body: pd.Series, doji_max: float) -> str:
     return MIXED
 
 
+def from_open(days: pd.DataFrame) -> pd.DataFrame:
+    """Candle digeser agar open = 0; high, low, close dalam persen dari open, urut waktu."""
+    days = days.sort_values("date")
+    out = pd.DataFrame({"date": days["date"], "open": 0.0}, index=days.index)
+    for k in ("high", "low", "close"):
+        out[k] = (days[k] / days["open"] - 1) * 100
+    return out
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 

@@ -110,6 +110,8 @@ class GMM_State(rx.State):
     Has_Prev    : bool = False
     Has_Level   : bool = False
     Has_Return  : bool = False
+    Shape_Size  : str = "10"       # candle per halaman di grafik bentuk kelompok
+    Shape_Page  : int = 1          # 1 = candle paling awal
     Has_Zero    : bool = False     # ada candle dengan close = open
     Pick_Return : str = ALL
 
@@ -137,7 +139,7 @@ class GMM_State(rx.State):
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
-                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha")
+                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha", "Shape_Size")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
@@ -168,7 +170,7 @@ class GMM_State(rx.State):
     def set_value(self, name: str, value: str):
         if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Search"):
             setattr(self, name, value)
-            self.Page = 1
+            self.Page = self.Shape_Page = 1
             self._persist()
             if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
                 self._paint()
@@ -287,6 +289,55 @@ class GMM_State(rx.State):
         return [[d, str(c + 1), f"{p:.0%}", self._colors[c]]
                 for d, c, p in zip(part["date"], part["cluster"].astype(int), part["prob"])]
 
+    def _shape_size(self) -> int:
+        return int(min(max(self._number(self.Shape_Size, 10), 1), 500))
+
+    @rx.var
+    def Shape_Pages(self) -> int:
+        _ = self.Version
+        return max(1, -(-len(self._listed()) // self._shape_size()))
+
+    @rx.var
+    def Shape_Figure(self) -> go.Figure:
+        _ = self.Version
+        fig = go.Figure()
+        fig.update_layout(height=360, margin=dict(l=50, r=10, t=10, b=30), paper_bgcolor=BG, plot_bgcolor=BG,
+                          font=dict(color="#d1d4dc", size=12), showlegend=False)
+        listed = self._listed()
+        if listed.empty:
+            return fig
+        candles = dt.from_open(self._result["days"].loc[listed.index])
+        size = self._shape_size()
+        page = min(max(self.Shape_Page, 1), max(1, -(-len(candles) // size)))
+        start = (page - 1) * size
+        end = min(start + size, len(candles))
+        part = candles.iloc[start:end]
+        prob = self._result["days"].loc[part.index, "prob"]
+        number = list(range(start + 1, end + 1))
+        fig.add_trace(go.Candlestick(
+            x=number, open=part["open"].tolist(), high=part["high"].tolist(),
+            low=part["low"].tolist(), close=part["close"].tolist(), increasing_line_color="#26A69A",
+            decreasing_line_color="#EF5350",
+            text=[f"{d}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%<br>probabilitas {p:.0%}"
+                  for d, h, l, c, p in zip(part["date"], part["high"], part["low"], part["close"], prob)],
+            hoverinfo="text"))
+        # skala sama di semua halaman; 1% candle paling ekstrem tidak ikut menentukan skala
+        limit = float(max(candles["high"].quantile(0.99), -candles["low"].quantile(0.01), 0.1)) * 1.1
+        fig.update_yaxes(range=[-limit, limit], ticksuffix="%", showgrid=False, zeroline=True,
+                         zerolinecolor="#787b86")
+        if size <= 30:      # lebih rapat dari ini tulisannya bertumpuk; probabilitas tetap ada di hover
+            fig.update_xaxes(tickmode="array", tickvals=number, tickangle=0,
+                             ticktext=[f"{i}<br>{p:.0%}" for i, p in zip(number, prob)])
+        fig.update_xaxes(title="nomor urut dan probabilitas",
+                         range=[start + 0.4, start + size + 0.6], showgrid=False, rangeslider_visible=False)
+        return fig
+
+    @rx.event
+    def turn_shape(self, step: int):
+        pages = max(1, -(-len(self._listed()) // self._shape_size()))
+        self.Shape_Page = min(max(self.Shape_Page + step, 1), pages)
+        self.Version += 1
+
     @rx.event
     def turn_page(self, step: int):
         pages = max(1, -(-len(self._listed()) // LIST_ROWS))
@@ -370,7 +421,7 @@ class GMM_State(rx.State):
             self.Axis_Y = self.Feature_Options[1]
         self._paint()
         self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = ALL
-        self.Page = 1
+        self.Page = self.Shape_Page = 1
 
         self._build_table()
         auto = "otomatis, BIC terendah" if len(result["bic"]) > 1 else "manual"
@@ -901,6 +952,31 @@ def _return_filter() -> rx.Component:
     )
 
 
+def _shapes() -> rx.Component:
+    """Candle yang lolos filter, berjajar dengan open di 0."""
+    s = GMM_State
+    return rx.vstack(
+        rx.flex(
+            rx.vstack(
+                rx.text("Bentuk candle (open disejajarkan di 0)", size="2", weight="bold"),
+                rx.text("Ikut filter di atas; pilih satu kelompok untuk membandingkan. Urut dari yang paling lama.",
+                        size="1", color_scheme="gray"),
+                spacing="1",
+            ),
+            rx.spacer(),
+            _field("Candle per halaman", "Shape_Size", s.Shape_Size, "130px"),
+            rx.button("Sebelumnya", size="2", variant="soft", on_click=s.turn_shape(-1)),
+            rx.text(s.Shape_Page, " / ", s.Shape_Pages, size="2"),
+            rx.button("Berikutnya", size="2", variant="soft", on_click=s.turn_shape(1)),
+            spacing="3", align="end", wrap="wrap", width="100%",
+        ),
+        rx.box(rx.plotly(data=s.Shape_Figure, width="100%", height="360px",
+                         config={"displaylogo": False, "scrollZoom": False}),
+               width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden"),
+        spacing="2", width="100%",
+    )
+
+
 def _guide() -> rx.Component:
     return rx.card(
         rx.vstack(
@@ -983,6 +1059,7 @@ def machine_learning() -> rx.Component:
                     _day_list(),
                     spacing="3", width="100%", align="start",
                 ),
+                _shapes(),
                 rx.text("Rata-rata fitur per kelompok (nilai asli, seluruh hari)", size="2", weight="bold"),
                 _guide(),
                 rx.flex(

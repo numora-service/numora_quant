@@ -240,3 +240,11 @@ def test_arah_return_tanpa_melihat_besarnya():
     assert flags[dt.RETURN_UP].tolist() == [True, False, False]
     assert flags[dt.RETURN_DOWN].tolist() == [False, True, False]
     assert flags[dt.RETURN_ZERO].tolist() == [False, False, True]
+
+
+def test_candle_disejajarkan_dari_open():
+    days = pd.DataFrame({"date": ["2024-01-02", "2024-01-01"], "open": [200.0, 100], "high": [220.0, 101],
+                         "low": [190.0, 98], "close": [210.0, 99]})
+    out = dt.from_open(days)
+    assert out["date"].tolist() == ["2024-01-01", "2024-01-02"] and out["open"].tolist() == [0, 0]
+    np.testing.assert_allclose(out[["high", "low", "close"]], [[1, -2, -1], [10, -5, 5]])
