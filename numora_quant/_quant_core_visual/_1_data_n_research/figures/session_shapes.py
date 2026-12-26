@@ -73,10 +73,17 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                       plot_bgcolor=BG, font=dict(color="#d1d4dc", size=12), showlegend=False,
                       barmode="overlay", hovermode="closest")
     number = list(range(first, first + len(candles)))
-    ahead = opts.get("next")          # arah candle berikutnya: 1, -1, 0, NaN
-    marks = [] if ahead is None else [
-        ("?", "#787b86") if v != v else ("+", UP) if v > 0 else ("-", DOWN) if v < 0 else ("0", "#787b86")
-        for v in ahead]
+    ahead = opts.get("next")          # return candle berikutnya (pecahan), NaN bila belum ada
+    marks = []                        # (teks, warna) di bawah tiap candle
+    for v in ahead if ahead is not None else []:
+        if v != v:
+            marks.append(("?", "#787b86"))
+            continue
+        sign = "+" if v > 0 else "-" if v < 0 else "0"
+        text = " ".join(([sign] if opts.get("next_sign", True) else [])
+                        + ([f"{(abs(v) if opts.get('next_sign', True) else v) * 100:{'' if opts.get('next_sign', True) else '+'}.2f}%"]
+                           if opts.get("next_pct") else []))
+        marks.append((text, UP if v > 0 else DOWN if v < 0 else "#787b86"))
     wide = 0.6 if not panels else 0.1
     offset = 0.0 if not panels else -0.38
     step = 0.78 / max(len(panels), 1)
@@ -186,7 +193,10 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
     for n, date, path in cvd_values:
         color = UP if path[-1] >= 0 else DOWN
         hover = f"{date}<br>CVD akhir {path[-1]:,.2f}{unit} | maks {path.max():,.2f}{unit} | min {path.min():,.2f}{unit}"
-        if opts["cvd_line"]:
+        if opts.get("cvd_sign"):          # hanya arah CVD penutupan, semua batang sama tinggi
+            fig.add_trace(go.Bar(x=[n], y=[float(np.sign(path[-1]))], width=0.4, marker=dict(color=color),
+                                 hovertext=[hover], hoverinfo="text"), row=2, col=1)
+        elif opts["cvd_line"]:
             every = max(len(path) // CVD_POINTS, 1)
             part = np.append(path[::every], path[-1])
             fig.add_trace(go.Scatter(x=np.linspace(n - 0.4, n + 0.4, len(part)).tolist(), y=part.tolist(),
@@ -202,7 +212,11 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
     fig.update_yaxes(showgrid=False, zeroline=True, zerolinecolor="#787b86")
     fig.update_yaxes(range=[-limit, limit], ticksuffix="%", row=1, col=1)
     if show_cvd:
-        fig.update_yaxes(title="CVD" + (" (% volume)" if opts["cvd_percent"] else " (BTC)"), row=2, col=1)
+        if opts.get("cvd_sign"):
+            fig.update_yaxes(title="CVD + / -", range=[-1.3, 1.3], tickmode="array", tickvals=[-1, 0, 1],
+                             ticktext=["-", "0", "+"], row=2, col=1)
+        else:
+            fig.update_yaxes(title="CVD" + (" (% volume)" if opts["cvd_percent"] else " (BTC)"), row=2, col=1)
     fig.update_xaxes(showgrid=False, zeroline=False, range=[first - 0.6, first + size - 0.4])
     ticks = dict(tickmode="array", tickvals=number, tickangle=0,
                  ticktext=[f"{i}<br>{p:.0%}" + (f"<br><span style='color:{marks[k][1]}'><b>{marks[k][0]}</b></span>"

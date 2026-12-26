@@ -23,7 +23,9 @@ GROUPS: dict[str, list[str]] = {
     "Arah return": ["return_sign"],
     "Range": ["log_range"],
     "Volume": ["rel_volume"],
-    "Delta": ["delta_ratio", "cvd_close"],
+    "Delta": ["delta_ratio"],
+    "Posisi CVD": ["cvd_close"],
+    "Arah CVD": ["cvd_sign"],
     "TPO": ["tpo_poc_pos", "tpo_va_width", "ib_ratio"],
     "Volume Profile": ["vp_poc_pos", "vp_va_width"],
     "Candle kemarin": ["prev_pos"],
@@ -40,6 +42,7 @@ LABELS = {
     "log_vol_body": "Volume / body (log)",
     "return_pct": "Return (close - open)", "return_sign": "Arah return (+ / 0 / -)", "log_range": "Range (log)", "rel_volume": "Volume relatif (log)",
     "delta_ratio": "Delta / volume", "cvd_close": "Posisi CVD akhir",
+    "cvd_sign": "Arah CVD (+ / -)",
     "tpo_poc_pos": "Posisi TPO POC", "tpo_va_width": "Lebar VA TPO", "ib_ratio": "Initial balance",
     "vp_poc_pos": "Posisi VPOC", "vp_va_width": "Lebar VA volume",
     "prev_pos": "Close vs candle kemarin",
@@ -66,6 +69,8 @@ GUIDE = {
     "rel_volume": "ln(volume / median 20 hari sebelumnya). 0 = normal, +0,7 sekitar 2x, -0,7 sekitar separuh.",
     "delta_ratio": "(taker beli - taker jual) / volume. 0,03 = beli agresif lebih banyak 3% dari volume.",
     "cvd_close": "Letak CVD penutupan di rentang CVD hari itu. 1 = ditutup di puncak, 0 = di dasar.",
+    "cvd_sign": "Hanya tanda CVD penutupan (sama dengan tanda delta session): +1 beli agresif lebih banyak, "
+                "-1 jual lebih banyak. Besarnya diabaikan.",
     "tpo_poc_pos": "Letak TPO POC di range harga. 0 = di low, 0,5 = tengah, 1 = di high.",
     "tpo_va_width": "Lebar value area TPO 70% dibanding range. Kecil = waktu menumpuk di area sempit.",
     "ib_ratio": "Range 1 jam pertama (08.00-09.00 WITA) / range hari. Kecil = ekstensi jauh dari IB.",
@@ -280,6 +285,8 @@ def add_candle_ratios(days: pd.DataFrame, tf: int = DAY_MIN) -> pd.DataFrame:
 
     days["return_pct"] = (c - o) / o
     days["return_sign"] = np.sign(c - o)
+    if "delta_ratio" in days:
+        days["cvd_sign"] = np.sign(days["delta_ratio"])
     days["upper_body"], days["lower_body"] = ratio(upper, body), ratio(lower, body)
     days["wick_ratio"] = ratio(upper, lower).where((upper > 0) | (lower > 0), 1.0)
     days["body_prev"] = ratio(body, body.shift(1)).where(follows)
@@ -395,16 +402,16 @@ def from_open(days: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def next_direction(days: pd.DataFrame, tf: int) -> pd.Series:
-    """Arah return (close - open) candle berikutnya: 1, -1, 0, atau NaN bila belum ada / datanya bolong.
+def next_return(days: pd.DataFrame, tf: int) -> pd.Series:
+    """Return (close - open) / open candle berikutnya; NaN bila belum ada / datanya bolong.
 
     Hanya untuk dibaca setelah pengelompokan, tidak pernah menjadi fitur model (itu bocoran masa depan).
     """
     ordered = days.sort_values("date")
     when = pd.to_datetime(ordered["date"])
     follows = when.shift(-1) - when == pd.Timedelta(minutes=tf)
-    sign = np.sign(ordered["close"] - ordered["open"]).shift(-1)
-    return sign.where(follows).reindex(days.index)
+    value = ((ordered["close"] - ordered["open"]) / ordered["open"]).shift(-1)
+    return value.where(follows).reindex(days.index)
 
 
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:

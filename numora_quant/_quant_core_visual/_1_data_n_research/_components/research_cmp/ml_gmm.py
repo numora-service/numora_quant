@@ -70,6 +70,11 @@ class GMM_State(rx.State):
     Use_Range   : bool = True
     Use_Volume  : bool = True
     Use_Delta   : bool = True
+    Use_CVD_Pos : bool = True
+    Use_CVD_Sign: bool = False
+    # hanya ditampilkan di tabel dan grafik; tidak pernah jadi fitur model (bocoran masa depan)
+    Use_Next_Sign: bool = False
+    Use_Next_Pct : bool = False
     Use_TPO     : bool = False
     Use_VP      : bool = False
     Use_Prev    : bool = False
@@ -130,7 +135,6 @@ class GMM_State(rx.State):
     Ind_Delta_Ticks : str = "0"
     Ind_Delta_Source : str = "Candle"
     Ind_Delta_Style : str = "Besar"
-    Ind_Next    : bool = False
     Ind_CVD     : bool = False
     Ind_CVD_Style : str = "Candle"
     Ind_CVD_Unit : str = "% volume"
@@ -158,7 +162,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -166,10 +170,10 @@ class GMM_State(rx.State):
                   "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
                   "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
-                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit", "Ind_Next")
+                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit")
 
     def _features(self) -> list[str]:
-        used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
+        used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_CVD_Pos, self.Use_CVD_Sign, self.Use_TPO, self.Use_VP,
                 self.Use_Prev, self.Use_Dev_TPO, self.Use_Dev_VP, self.Use_Dev_Bull, self.Use_Dev_Bear,
                 self.Use_Level)
         return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
@@ -186,6 +190,8 @@ class GMM_State(rx.State):
         for k in self._SAVE_KEYS:
             if k in data and isinstance(data[k], type(getattr(self, k))):
                 setattr(self, k, data[k])
+        if "Use_CVD_Pos" not in data:          # setting lama: saklar Delta juga memuat posisi CVD
+            self.Use_CVD_Pos = self.Use_Delta
         self.Saved = store.read_json(DATA_DIR_BASE, "saved_days.json", [])
         if not self.Running:
             result = store.load_result(DATA_DIR_BASE)
@@ -223,7 +229,7 @@ class GMM_State(rx.State):
             delta=self.Ind_Delta, delta_ticks=ticks("delta", self.Ind_Delta_Ticks),
             delta_source=self.Ind_Delta_Source.lower(), delta_dev=False,
             delta_sign=self.Ind_Delta_Style == "+ / -",
-            cvd=self.Ind_CVD, cvd_line=self.Ind_CVD_Style == "Garis", cvd_percent=self.Ind_CVD_Unit == "% volume",
+            cvd=self.Ind_CVD, cvd_line=self.Ind_CVD_Style == "Garis", cvd_sign=self.Ind_CVD_Style == "+ / -", cvd_percent=self.Ind_CVD_Unit == "% volume",
         )
 
     @rx.event
@@ -379,8 +385,9 @@ class GMM_State(rx.State):
             # profil butuh tinggi: skala mengikuti candle di halaman ini
             limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
         opts = self._indicator_opts()
-        if self.Ind_Next:
-            opts["next"] = dt.next_direction(days, self.Result_TF).loc[part.index].tolist()
+        if self.Use_Next_Sign or self.Use_Next_Pct:
+            opts["next"] = dt.next_return(days, self.Result_TF).loc[part.index].tolist()
+            opts["next_sign"], opts["next_pct"] = self.Use_Next_Sign, self.Use_Next_Pct
         return session_shapes.figure(DATA_DIR_BASE, part, days.loc[part.index, "open"].tolist(),
                                      days.loc[part.index, "prob"].tolist(), start + 1, size, self.Result_TF,
                                      limit, opts)
@@ -390,17 +397,21 @@ class GMM_State(rx.State):
         """Hitungan +/- candle berikutnya untuk seluruh candle terfilter, dibanding semua candle."""
         _ = self.Version
         listed = self._listed()
-        if not self.Ind_Next or listed.empty:
+        if not (self.Use_Next_Sign or self.Use_Next_Pct) or listed.empty:
             return ""
-        every = dt.next_direction(self._result["days"], self.Result_TF)
+        every = dt.next_return(self._result["days"], self.Result_TF)
 
         def share(values: pd.Series) -> str:
             values = values.dropna()
             if values.empty:
                 return "belum ada"
-            parts = [f"+ {(values > 0).mean():.1%}", f"- {(values < 0).mean():.1%}"]
-            if (values == 0).any():
-                parts.append(f"0 {(values == 0).mean():.1%}")
+            parts = []
+            if self.Use_Next_Sign:
+                parts += [f"+ {(values > 0).mean():.1%}", f"- {(values < 0).mean():.1%}"]
+                if (values == 0).any():
+                    parts.append(f"0 {(values == 0).mean():.1%}")
+            if self.Use_Next_Pct:
+                parts.append(f"rata-rata {values.mean():+.2%}")
             return f"{' / '.join(parts)} dari {len(values)} candle"
 
         return f"Session berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
@@ -426,7 +437,9 @@ class GMM_State(rx.State):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
-            if name.startswith("Ind_"):
+            if name.startswith(("Ind_", "Use_Next_")):      # langsung berlaku, tanpa latih ulang
+                if name.startswith("Use_Next_") and self._result:
+                    self._build_table()
                 self.Version += 1
 
     @rx.event
@@ -480,7 +493,7 @@ class GMM_State(rx.State):
     def _apply(self, result: dict):
         if "prev_pos" not in result["days"]:       # hasil tersimpan sebelum fitur ini ada
             result["days"] = dt.add_prev_candle(result["days"], result.get("tf", dt.DAY_MIN))
-        if "return_sign" not in result["days"]:    # hasil tersimpan sebelum rasio candle / return ada
+        if "cvd_sign" not in result["days"]:       # hasil tersimpan sebelum kolom ini ada
             result["days"] = dt.add_candle_ratios(result["days"], result.get("tf", dt.DAY_MIN))
         self._result = result
         self.Result_TF = result.get("tf", dt.DAY_MIN)
@@ -513,18 +526,26 @@ class GMM_State(rx.State):
     def _build_table(self):
         result = self._result
         days, features, k = result["days"], result["features"], result["k"]
-        features = [f for f in features if f != "return_sign"]     # sudah diwakili kolom % return
+        features = [f for f in features if f not in ("return_sign", "cvd_sign")]   # diwakili kolom persen
         labels = [dt.RAW_LABELS.get(f, dt.LABELS[f]) for f in features]
         returns = dt.return_flags(days) if self.Has_Return else {}
         if not self.Has_Zero:
             returns.pop(dt.RETURN_ZERO, None)
         flags = self._flags(days) if self.Has_Level else {}
         kinds = dt.DELTA_KINDS if self.Has_Level else ()
+        cvd = days["cvd_sign"] if "cvd_sign" in result["features"] else None
+        ahead = dt.next_return(days, self.Result_TF) if self.Use_Next_Sign or self.Use_Next_Pct else None
         patterns = self._patterns(days) if self.Has_Shape else {}
         intraday = self.Result_TF < dt.DAY_MIN
         unit, before = ("Candle", "sebelumnya") if intraday else ("Hari", "kemarin")
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
+        if cvd is not None:
+            head += ["% CVD +", "% CVD -"]
+        if self.Use_Next_Sign:
+            head += ["% session berikutnya +", "% session berikutnya -"]
+        if self.Use_Next_Pct:
+            head += ["Return session berikutnya (rata-rata)"]
         if self.Has_Shape:
             head += ([] if returns else ["% hijau"]) + [f"% {name.lower()}" for name in patterns]
         if self.Has_Prev:
@@ -540,6 +561,14 @@ class GMM_State(rx.State):
             row = [name, str(len(g)), str(int(g["train"].sum())), f"{g['prob'].mean():.0%}"]
             row += [f"{f[g.index].mean():.1%}" if n == dt.RETURN_ZERO else f"{f[g.index].mean():.0%}"
                     for n, f in returns.items()]
+            if cvd is not None:
+                row += [f"{(cvd[g.index] > 0).mean():.0%}", f"{(cvd[g.index] < 0).mean():.0%}"]
+            if ahead is not None:
+                after = ahead[g.index].dropna()
+                if self.Use_Next_Sign:
+                    row += [f"{(after > 0).mean():.1%}", f"{(after < 0).mean():.1%}"] if len(after) else ["-", "-"]
+                if self.Use_Next_Pct:
+                    row.append(f"{after.mean():+.2%}" if len(after) else "-")
             if self.Has_Shape:
                 if not returns:
                     row.append(f"{(g['close'] > g['open']).mean():.0%}")
@@ -563,6 +592,16 @@ class GMM_State(rx.State):
             self.Guide_Rows.append(["% return + / - / 0",
                                     "Persen candle yang hijau (close > open), merah (close < open), atau close = open. "
                                     "Besar geraknya tidak dihitung. Kolom 0 hanya muncul bila ada."])
+        if cvd is not None:
+            self.Guide_Rows.append(["% CVD + / -", dt.GUIDE["cvd_sign"]])
+        if self.Use_Next_Sign:
+            self.Guide_Rows.append(["% session berikutnya + / -",
+                                    "Dari candle di kelompok ini, berapa persen candle SESUDAHNYA hijau / merah. "
+                                    "Tidak dipakai untuk mengelompokkan."])
+        if self.Use_Next_Pct:
+            self.Guide_Rows.append(["Return session berikutnya",
+                                    "Rata-rata (close - open) / open candle sesudahnya. Tidak dipakai untuk "
+                                    "mengelompokkan."])
         if self.Has_Shape:
             if not self.Has_Return:
                 self.Guide_Rows.append(["% hijau", "Persen candle dengan close > open. Angka ini cenderung 0% atau "
@@ -759,7 +798,9 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 
 # fitur -> nama state; dipakai badge ringkasan
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
-                  ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("TPO", "Use_TPO"),
+                  ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
+                  ("CVD + / -", "Use_CVD_Sign"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
                   ("Dev Volume", "Use_Dev_VP"), ("Dev Bullish", "Use_Dev_Bull"), ("Dev Bearish", "Use_Dev_Bear"),
                   ("Level delta", "Use_Level"))
@@ -826,16 +867,26 @@ def _panel() -> rx.Component:
             _number_row("Pin bar min", "Pin_Ratio", "x body"),
             spacing="2", width="100%")),
         _section("Harga"),
-        _switch("Return", "Use_Return", "Rata-rata close - open, %"),
-        _switch("Arah return", "Use_Sign", "Hijau / merah / nol saja"),
         _switch("Range", "Use_Range", "High - low"),
         _switch("Candle kemarin", "Use_Prev", "Letak close"),
+    )
+    returns = _card(
+        "Return", "percent",
+        _section("Session ini"),
+        _switch("Return rata-rata", "Use_Return", "Close - open, %"),
+        _switch("Return + / -", "Use_Sign", "Hijau / merah / nol saja"),
+        _section("Session berikutnya"),
+        _switch("Berikutnya + / -", "Use_Next_Sign", "Hasil saja, bukan fitur model"),
+        _switch("Berikutnya %", "Use_Next_Pct", "Hasil saja, bukan fitur model"),
     )
     delta = _card(
         "Volume & Delta", "diff",
         _section("Volume"),
         _switch("Volume", "Use_Volume", "Dibanding median 20 hari"),
-        _switch("Delta", "Use_Delta", "Delta dan CVD"),
+        _switch("Delta", "Use_Delta", "Delta / volume"),
+        _section("CVD"),
+        _switch("Letak CVD", "Use_CVD_Pos", "0 - 1 di rentang CVD"),
+        _switch("CVD + / -", "Use_CVD_Sign", "Tanpa melihat angka"),
         _section("Absorpsi"),
         _switch("Level delta", "Use_Level", "Di luar VAH / VAL"),
         rx.cond(s.Use_Level, rx.vstack(
@@ -883,7 +934,7 @@ def _panel() -> rx.Component:
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
         rx.cond(s.Status != "", rx.text(s.Status, size="1", color_scheme="amber")),
-        rx.flex(candle, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(candle, returns, delta, tpo, volume, model, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )
@@ -924,12 +975,8 @@ def _indicator_panel() -> rx.Component:
         "CVD", "activity",
         _section("Tampil"), _switch("Tampilkan CVD", "Ind_CVD", "Di bawah tiap candle"),
         options(s.Ind_CVD,
-                _section("Opsi"), _segmented("Bentuk", "Ind_CVD_Style", ["Candle", "Garis"]),
+                _section("Opsi"), _segmented("Bentuk", "Ind_CVD_Style", ["Candle", "Garis", "+ / -"]),
                 _segmented("Satuan", "Ind_CVD_Unit", ["% volume", "BTC"])),
-    )
-    ahead = _card(
-        "Return session berikutnya", "arrow-right",
-        _section("Tampil"), _switch("Return + / -", "Ind_Next", "Di bawah tiap candle"),
     )
     return rx.box(
         rx.flex(
@@ -938,7 +985,7 @@ def _indicator_panel() -> rx.Component:
             rx.icon_button(rx.icon("x", size=14), size="1", variant="ghost", on_click=s.toggle_shape_panel),
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
-        rx.flex(tpo, volume, delta, cvd, ahead, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(tpo, volume, delta, cvd, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )

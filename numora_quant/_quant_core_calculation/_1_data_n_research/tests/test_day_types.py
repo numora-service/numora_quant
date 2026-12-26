@@ -272,6 +272,10 @@ def test_indikator_session_di_grafik_bentuk(tmp_path):
     only = {**opts, "tpo": False, "vp": False, "cvd": False, "delta_sign": True}
     bars = ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, only).data[0]
     assert len({round(abs(v), 9) for v in bars.x if v}) == 1     # hanya arah, panjang sama
+    signs = {**opts, "tpo": False, "vp": False, "delta": False, "cvd_sign": True,
+             "next": [-0.0123], "next_sign": True, "next_pct": True}
+    drawn = ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, signs)
+    assert abs(drawn.data[-1].y[0]) == 1 and "- 1.23%" in drawn.layout.xaxis2.ticktext[0]
     off = {**opts, "tpo": False, "vp": False, "delta": False, "cvd": False}
     assert len(ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, off).data) == 2
 
@@ -279,5 +283,5 @@ def test_indikator_session_di_grafik_bentuk(tmp_path):
 def test_arah_candle_berikutnya():
     days = pd.DataFrame({"date": ["2024-01-04", "2024-01-02", "2024-01-01"],     # 3 Januari bolong
                          "open": [10.0, 10.0, 10.0], "close": [12.0, 9.0, 11.0]})
-    out = dt.next_direction(days, 1440)
-    assert out.iloc[2] == -1 and np.isnan(out.iloc[1]) and np.isnan(out.iloc[0])
+    out = dt.next_return(days, 1440)
+    assert np.isclose(out.iloc[2], -0.1) and np.isnan(out.iloc[1]) and np.isnan(out.iloc[0])
