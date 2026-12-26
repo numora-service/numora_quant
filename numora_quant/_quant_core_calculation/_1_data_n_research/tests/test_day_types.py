@@ -248,3 +248,26 @@ def test_candle_disejajarkan_dari_open():
     out = dt.from_open(days)
     assert out["date"].tolist() == ["2024-01-01", "2024-01-02"] and out["open"].tolist() == [0, 0]
     np.testing.assert_allclose(out[["high", "low", "close"]], [[1, -2, -1], [10, -5, 5]])
+
+
+def test_indikator_session_di_grafik_bentuk(tmp_path):
+    from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes as ss
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    df = make_day(2)
+    df.to_parquet(folder / "2024-01-01.parquet")
+    candles = dt.from_open(pd.DataFrame({"date": ["2024-01-01"], "open": [40000.0], "high": [df.high.max()],
+                                         "low": [df.low.min()], "close": [df.close.iloc[-1]]}))
+    opts = dict(period=30, cvd=True, cvd_line=False, cvd_percent=False)
+    for name in ("tpo", "vp", "delta"):
+        opts.update({name: True, f"{name}_ticks": 1000, f"{name}_dev": name != "delta", f"{name}_lines": True,
+                     f"{name}_source": "aggressor"})
+    opts.update(tpo_median=True, vp_split=True)
+    fig = ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, opts)
+    assert any(getattr(t, "orientation", None) == "h" for t in fig.data) and fig.layout.yaxis2.title.text
+    total = (2 * df.taker_buy_base_asset_volume - df.volume).sum()
+    assert np.isclose(ss.cvd_path(df, False)[-1], total)
+    assert np.isclose(ss.cvd_path(df, True)[-1], total / df.volume.sum() * 100)
+    assert ss.locate(tmp_path, "2024-01-02 04:00", 240)[2] == "2024-01-02 04:00"     # sesi 1 Januari
+    off = {**opts, "tpo": False, "vp": False, "delta": False, "cvd": False}
+    assert len(ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, off).data) == 2

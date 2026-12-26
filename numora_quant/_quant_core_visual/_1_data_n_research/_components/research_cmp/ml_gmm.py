@@ -14,6 +14,7 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper import gmm_store as store
+from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import _DOCK_STYLE
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
     DATA_DIR_BASE,
@@ -112,6 +113,26 @@ class GMM_State(rx.State):
     Has_Return  : bool = False
     Shape_Size  : str = "10"       # candle per halaman di grafik bentuk kelompok
     Shape_Page  : int = 1          # 1 = candle paling awal
+    Shape_Panel : bool = False
+    # indikator sesi di grafik bentuk candle; tick "0" = ikut setting session chart Research
+    Ind_TPO     : bool = False
+    Ind_TPO_Ticks : str = "0"
+    Ind_TPO_Lines : bool = True
+    Ind_TPO_Median: bool = False
+    Ind_TPO_Dev : bool = False
+    Ind_VP      : bool = False
+    Ind_VP_Ticks : str = "0"
+    Ind_VP_Mode : str = "Biasa"
+    Ind_VP_Source : str = "Candle"
+    Ind_VP_Lines : bool = True
+    Ind_VP_Dev  : bool = False
+    Ind_Delta   : bool = False
+    Ind_Delta_Ticks : str = "0"
+    Ind_Delta_Source : str = "Candle"
+    Ind_CVD     : bool = False
+    Ind_CVD_Style : str = "Candle"
+    Ind_CVD_Unit : str = "% volume"
+    _chart_ticks: dict = {}
     Has_Zero    : bool = False     # ada candle dengan close = open
     Pick_Return : str = ALL
 
@@ -139,7 +160,11 @@ class GMM_State(rx.State):
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
-                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha", "Shape_Size")
+                  "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha", "Shape_Size",
+                  "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
+                  "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
+                  "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source",
+                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
@@ -164,13 +189,49 @@ class GMM_State(rx.State):
             result = store.load_result(DATA_DIR_BASE)
             if result and all(f in dt.LABELS for f in result["features"]):   # buang hasil fitur lama
                 self._apply(result)
-        return Chart_State.load_Settings       # setting chart tersimpan (tick TPO dll)
+        return [Chart_State.load_Settings, GMM_State.sync_chart]      # setting chart tersimpan (tick TPO dll)
+
+    @rx.event
+    async def sync_chart(self):
+        """Tick session chart Research, dipakai indikator bila input tick = 0."""
+        chart = await self.get_state(Chart_State)
+        prefix = "Day" if self.Result_TF >= dt.DAY_MIN else "Hr"
+        self._chart_ticks = {k: int(getattr(chart, f"{prefix}_{v}_Sub_Ticks"))
+                             for k, v in (("tpo", "TPO"), ("vp", "VP"), ("delta", "Delta"))}
+        self.Version += 1
+
+    @rx.event
+    def toggle_shape_panel(self):
+        self.Shape_Panel = not self.Shape_Panel
+        self.Panel_Open = False
+        return GMM_State.sync_chart
+
+    def _indicator_opts(self) -> dict:
+        def ticks(name: str, text: str) -> int:
+            return int(self._number(text, 0)) or self._chart_ticks.get(name, 1000)
+        period = int(min(max(self._number(self.TPO_Period, 30), 1), 240))
+        if self.Result_TF < dt.DAY_MIN:
+            period = dt.tf_params(self.Result_TF, period)[0]
+        return dict(
+            period=period,
+            tpo=self.Ind_TPO, tpo_ticks=ticks("tpo", self.Ind_TPO_Ticks), tpo_lines=self.Ind_TPO_Lines,
+            tpo_median=self.Ind_TPO_Median, tpo_dev=self.Ind_TPO_Dev,
+            vp=self.Ind_VP, vp_ticks=ticks("vp", self.Ind_VP_Ticks), vp_split=self.Ind_VP_Mode == "Bull/Bear",
+            vp_source=self.Ind_VP_Source.lower(), vp_lines=self.Ind_VP_Lines, vp_dev=self.Ind_VP_Dev,
+            delta=self.Ind_Delta, delta_ticks=ticks("delta", self.Ind_Delta_Ticks),
+            delta_source=self.Ind_Delta_Source.lower(), delta_dev=False,
+            cvd=self.Ind_CVD, cvd_line=self.Ind_CVD_Style == "Garis", cvd_percent=self.Ind_CVD_Unit == "% volume",
+        )
 
     @rx.event
     def set_value(self, name: str, value: str):
         if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Search"):
             setattr(self, name, value)
-            self.Page = self.Shape_Page = 1
+            self.Page = 1
+            if not name.startswith("Ind_"):
+                self.Shape_Page = 1          # ganti indikator tidak memindahkan halaman
+            else:
+                self.Version += 1
             self._persist()
             if name in ("VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
                 self._paint()
@@ -300,37 +361,23 @@ class GMM_State(rx.State):
     @rx.var
     def Shape_Figure(self) -> go.Figure:
         _ = self.Version
-        fig = go.Figure()
-        fig.update_layout(height=360, margin=dict(l=50, r=10, t=10, b=30), paper_bgcolor=BG, plot_bgcolor=BG,
-                          font=dict(color="#d1d4dc", size=12), showlegend=False)
         listed = self._listed()
         if listed.empty:
-            return fig
-        candles = dt.from_open(self._result["days"].loc[listed.index])
+            return go.Figure(layout=dict(height=360, paper_bgcolor=BG, plot_bgcolor=BG))
+        days = self._result["days"]
+        candles = dt.from_open(days.loc[listed.index])
         size = self._shape_size()
         page = min(max(self.Shape_Page, 1), max(1, -(-len(candles) // size)))
         start = (page - 1) * size
-        end = min(start + size, len(candles))
-        part = candles.iloc[start:end]
-        prob = self._result["days"].loc[part.index, "prob"]
-        number = list(range(start + 1, end + 1))
-        fig.add_trace(go.Candlestick(
-            x=number, open=part["open"].tolist(), high=part["high"].tolist(),
-            low=part["low"].tolist(), close=part["close"].tolist(), increasing_line_color="#26A69A",
-            decreasing_line_color="#EF5350",
-            text=[f"{d}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%<br>probabilitas {p:.0%}"
-                  for d, h, l, c, p in zip(part["date"], part["high"], part["low"], part["close"], prob)],
-            hoverinfo="text"))
+        part = candles.iloc[start:start + size]
         # skala sama di semua halaman; 1% candle paling ekstrem tidak ikut menentukan skala
         limit = float(max(candles["high"].quantile(0.99), -candles["low"].quantile(0.01), 0.1)) * 1.1
-        fig.update_yaxes(range=[-limit, limit], ticksuffix="%", showgrid=False, zeroline=True,
-                         zerolinecolor="#787b86")
-        if size <= 30:      # lebih rapat dari ini tulisannya bertumpuk; probabilitas tetap ada di hover
-            fig.update_xaxes(tickmode="array", tickvals=number, tickangle=0,
-                             ticktext=[f"{i}<br>{p:.0%}" for i, p in zip(number, prob)])
-        fig.update_xaxes(title="nomor urut dan probabilitas",
-                         range=[start + 0.4, start + size + 0.6], showgrid=False, rangeslider_visible=False)
-        return fig
+        if (self.Ind_TPO or self.Ind_VP or self.Ind_Delta) and size <= session_shapes.MAX_SLOTS:
+            # profil butuh tinggi: skala mengikuti candle di halaman ini
+            limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
+        return session_shapes.figure(DATA_DIR_BASE, part, days.loc[part.index, "open"].tolist(),
+                                     days.loc[part.index, "prob"].tolist(), start + 1, size, self.Result_TF,
+                                     limit, self._indicator_opts())
 
     @rx.event
     def turn_shape(self, step: int):
@@ -346,12 +393,15 @@ class GMM_State(rx.State):
     @rx.event
     def toggle_panel(self):
         self.Panel_Open = not self.Panel_Open
+        self.Shape_Panel = False
 
     @rx.event
     def set_flag(self, name: str, value: bool):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
+            if name.startswith("Ind_"):
+                self.Version += 1
 
     @rx.event
     async def run(self):
@@ -813,6 +863,56 @@ def _panel() -> rx.Component:
     )
 
 
+def _indicator_panel() -> rx.Component:
+    s = GMM_State
+
+    def options(flag, *children):
+        return rx.cond(flag, rx.vstack(*children, spacing="2", width="100%"))
+
+    tpo = _card(
+        "TPO", "layers",
+        _section("Tampil"), _switch("Show Session", "Ind_TPO", "Di samping tiap candle"),
+        options(s.Ind_TPO,
+                _section("Tick per baris"), _number_row("Session", "Ind_TPO_Ticks", "0 = ikut Research"),
+                _section("Opsi"), _switch("Garis POC / VA", "Ind_TPO_Lines"),
+                _switch("Median", "Ind_TPO_Median"), _switch("Developing POC", "Ind_TPO_Dev")),
+    )
+    volume = _card(
+        "Volume Profile", "bar-chart-horizontal",
+        _section("Tampil"), _switch("Show Session", "Ind_VP", "Di samping tiap candle"),
+        options(s.Ind_VP,
+                _section("Tick per baris"), _number_row("Session", "Ind_VP_Ticks", "0 = ikut Research"),
+                _section("Opsi"), _segmented("Versi", "Ind_VP_Mode", ["Biasa", "Bull/Bear"]),
+                _segmented("Sumber volume", "Ind_VP_Source", ["Candle", "Aggressor"]),
+                _switch("Garis POC / VA", "Ind_VP_Lines"), _switch("Developing POC", "Ind_VP_Dev")),
+    )
+    delta = _card(
+        "Volume Delta", "diff",
+        _section("Tampil"), _switch("Show Session", "Ind_Delta", "Di samping tiap candle"),
+        options(s.Ind_Delta,
+                _section("Tick per baris"), _number_row("Session", "Ind_Delta_Ticks", "0 = ikut Research"),
+                _section("Opsi"), _segmented("Sumber volume", "Ind_Delta_Source", ["Candle", "Aggressor"])),
+    )
+    cvd = _card(
+        "CVD", "activity",
+        _section("Tampil"), _switch("Tampilkan CVD", "Ind_CVD", "Di bawah tiap candle"),
+        options(s.Ind_CVD,
+                _section("Opsi"), _segmented("Bentuk", "Ind_CVD_Style", ["Candle", "Garis"]),
+                _segmented("Satuan", "Ind_CVD_Unit", ["% volume", "BTC"])),
+    )
+    return rx.box(
+        rx.flex(
+            rx.text("Setting indikator session", size="3", weight="bold"),
+            rx.spacer(),
+            rx.icon_button(rx.icon("x", size=14), size="1", variant="ghost", on_click=s.toggle_shape_panel),
+            align="center", gap="3", width="100%", flex_shrink="0",
+        ),
+        rx.flex(tpo, volume, delta, cvd, direction="row", gap="8px", flex="1", min_height="0",
+                width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
+        **_DOCK_STYLE,
+    )
+
+
 def _settings() -> rx.Component:
     """Tombol pembuka panel + badge fitur aktif, seperti baris Setting di tab Research."""
     s = GMM_State
@@ -964,13 +1064,19 @@ def _shapes() -> rx.Component:
                 spacing="1",
             ),
             rx.spacer(),
+            rx.button(rx.icon("settings-2", size=14), "Setting indikator", size="2",
+                      variant=rx.cond(s.Shape_Panel, "solid", "surface"), on_click=s.toggle_shape_panel),
             _field("Candle per halaman", "Shape_Size", s.Shape_Size, "130px"),
             rx.button("Sebelumnya", size="2", variant="soft", on_click=s.turn_shape(-1)),
             rx.text(s.Shape_Page, " / ", s.Shape_Pages, size="2"),
             rx.button("Berikutnya", size="2", variant="soft", on_click=s.turn_shape(1)),
             spacing="3", align="end", wrap="wrap", width="100%",
         ),
-        rx.box(rx.plotly(data=s.Shape_Figure, width="100%", height="360px",
+        rx.cond((s.Ind_TPO | s.Ind_VP | s.Ind_Delta | s.Ind_CVD) & (s.Shape_Size.to(int) > session_shapes.MAX_SLOTS),
+                rx.text(f"Indikator tampil bila candle per halaman paling banyak {session_shapes.MAX_SLOTS}.",
+                        size="1", color_scheme="amber")),
+        rx.cond(s.Shape_Panel, _indicator_panel()),
+        rx.box(rx.plotly(data=s.Shape_Figure, width="100%",
                          config={"displaylogo": False, "scrollZoom": False}),
                width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden"),
         spacing="2", width="100%",
