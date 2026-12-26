@@ -129,6 +129,8 @@ class GMM_State(rx.State):
     Ind_Delta   : bool = False
     Ind_Delta_Ticks : str = "0"
     Ind_Delta_Source : str = "Candle"
+    Ind_Delta_Style : str = "Besar"
+    Ind_Next    : bool = False
     Ind_CVD     : bool = False
     Ind_CVD_Style : str = "Candle"
     Ind_CVD_Unit : str = "% volume"
@@ -163,8 +165,8 @@ class GMM_State(rx.State):
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha", "Shape_Size",
                   "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
-                  "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source",
-                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit")
+                  "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
+                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit", "Ind_Next")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_TPO, self.Use_VP,
@@ -220,6 +222,7 @@ class GMM_State(rx.State):
             vp_source=self.Ind_VP_Source.lower(), vp_lines=self.Ind_VP_Lines, vp_dev=self.Ind_VP_Dev,
             delta=self.Ind_Delta, delta_ticks=ticks("delta", self.Ind_Delta_Ticks),
             delta_source=self.Ind_Delta_Source.lower(), delta_dev=False,
+            delta_sign=self.Ind_Delta_Style == "+ / -",
             cvd=self.Ind_CVD, cvd_line=self.Ind_CVD_Style == "Garis", cvd_percent=self.Ind_CVD_Unit == "% volume",
         )
 
@@ -375,9 +378,32 @@ class GMM_State(rx.State):
         if (self.Ind_TPO or self.Ind_VP or self.Ind_Delta) and size <= session_shapes.MAX_SLOTS:
             # profil butuh tinggi: skala mengikuti candle di halaman ini
             limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
+        opts = self._indicator_opts()
+        if self.Ind_Next:
+            opts["next"] = dt.next_direction(days, self.Result_TF).loc[part.index].tolist()
         return session_shapes.figure(DATA_DIR_BASE, part, days.loc[part.index, "open"].tolist(),
                                      days.loc[part.index, "prob"].tolist(), start + 1, size, self.Result_TF,
-                                     limit, self._indicator_opts())
+                                     limit, opts)
+
+    @rx.var
+    def Next_Summary(self) -> str:
+        """Hitungan +/- candle berikutnya untuk seluruh candle terfilter, dibanding semua candle."""
+        _ = self.Version
+        listed = self._listed()
+        if not self.Ind_Next or listed.empty:
+            return ""
+        every = dt.next_direction(self._result["days"], self.Result_TF)
+
+        def share(values: pd.Series) -> str:
+            values = values.dropna()
+            if values.empty:
+                return "belum ada"
+            parts = [f"+ {(values > 0).mean():.1%}", f"- {(values < 0).mean():.1%}"]
+            if (values == 0).any():
+                parts.append(f"0 {(values == 0).mean():.1%}")
+            return f"{' / '.join(parts)} dari {len(values)} candle"
+
+        return f"Candle berikutnya, terfilter: {share(every.loc[listed.index])}. Semua data: {share(every)}."
 
     @rx.event
     def turn_shape(self, step: int):
@@ -891,7 +917,8 @@ def _indicator_panel() -> rx.Component:
         _section("Tampil"), _switch("Show Session", "Ind_Delta", "Di samping tiap candle"),
         options(s.Ind_Delta,
                 _section("Tick per baris"), _number_row("Session", "Ind_Delta_Ticks", "0 = ikut Research"),
-                _section("Opsi"), _segmented("Sumber volume", "Ind_Delta_Source", ["Candle", "Aggressor"])),
+                _section("Opsi"), _segmented("Bentuk", "Ind_Delta_Style", ["Besar", "+ / -"]),
+                _segmented("Sumber volume", "Ind_Delta_Source", ["Candle", "Aggressor"])),
     )
     cvd = _card(
         "CVD", "activity",
@@ -900,6 +927,10 @@ def _indicator_panel() -> rx.Component:
                 _section("Opsi"), _segmented("Bentuk", "Ind_CVD_Style", ["Candle", "Garis"]),
                 _segmented("Satuan", "Ind_CVD_Unit", ["% volume", "BTC"])),
     )
+    ahead = _card(
+        "Return esok", "arrow-right",
+        _section("Tampil"), _switch("Return + / -", "Ind_Next", "Candle berikutnya, di bawah tiap candle"),
+    )
     return rx.box(
         rx.flex(
             rx.text("Setting indikator session", size="3", weight="bold"),
@@ -907,7 +938,7 @@ def _indicator_panel() -> rx.Component:
             rx.icon_button(rx.icon("x", size=14), size="1", variant="ghost", on_click=s.toggle_shape_panel),
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
-        rx.flex(tpo, volume, delta, cvd, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(tpo, volume, delta, cvd, ahead, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )
@@ -1076,6 +1107,7 @@ def _shapes() -> rx.Component:
                 rx.text(f"Indikator tampil bila candle per halaman paling banyak {session_shapes.MAX_SLOTS}.",
                         size="1", color_scheme="amber")),
         rx.cond(s.Shape_Panel, _indicator_panel()),
+        rx.cond(s.Next_Summary != "", rx.text(s.Next_Summary, size="2")),
         rx.box(rx.plotly(data=s.Shape_Figure, width="100%",
                          config={"displaylogo": False, "scrollZoom": False}),
                width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden"),

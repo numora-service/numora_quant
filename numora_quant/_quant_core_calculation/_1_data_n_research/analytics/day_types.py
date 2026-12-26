@@ -395,6 +395,18 @@ def from_open(days: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def next_direction(days: pd.DataFrame, tf: int) -> pd.Series:
+    """Arah return (close - open) candle berikutnya: 1, -1, 0, atau NaN bila belum ada / datanya bolong.
+
+    Hanya untuk dibaca setelah pengelompokan, tidak pernah menjadi fitur model (itu bocoran masa depan).
+    """
+    ordered = days.sort_values("date")
+    when = pd.to_datetime(ordered["date"])
+    follows = when.shift(-1) - when == pd.Timedelta(minutes=tf)
+    sign = np.sign(ordered["close"] - ordered["open"]).shift(-1)
+    return sign.where(follows).reindex(days.index)
+
+
 def mark_largest(rows: list[list[str]]) -> list[list[list[str]]]:
     """Tiap sel jadi [teks, "1" bila terbesar di kolomnya]. Kolom pertama (nomor) dilewati.
 

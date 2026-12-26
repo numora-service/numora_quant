@@ -73,6 +73,10 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                       plot_bgcolor=BG, font=dict(color="#d1d4dc", size=12), showlegend=False,
                       barmode="overlay", hovermode="closest")
     number = list(range(first, first + len(candles)))
+    ahead = opts.get("next")          # arah candle berikutnya: 1, -1, 0, NaN
+    marks = [] if ahead is None else [
+        ("?", "#787b86") if v != v else ("+", UP) if v > 0 else ("-", DOWN) if v < 0 else ("0", "#787b86")
+        for v in ahead]
     wide = 0.6 if not panels else 0.1
     offset = 0.0 if not panels else -0.38
     step = 0.78 / max(len(panels), 1)
@@ -89,7 +93,8 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
         color = UP if c >= 0 else DOWN
         x = n + offset
         body[color].append((x, c, f"{date}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%"
-                                   f"<br>probabilitas {p:.0%}"))
+                                   f"<br>probabilitas {p:.0%}"
+                                   + (f"<br>candle berikutnya {marks[n - first][0]}" if marks else "")))
         wick_x[color] += [x, x, None]
         wick_y[color] += [l, h, None]
         where = locate(data_dir, date, tf) if (panels or show_cvd) else None
@@ -129,7 +134,9 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
             if name == "delta":
                 peak = max((abs(d) for d in delta), default=0) or 1.0
                 middle = left + room / 2
-                bar([d / peak * room / 2 for d in delta], [middle] * len(y),
+                # "+ / -": hanya arah, semua batang sama panjang
+                lengths = [float(np.sign(d)) if opts.get("delta_sign") else d / peak for d in delta]
+                bar([v * room / 2 for v in lengths], [middle] * len(y),
                     [UP if d >= 0 else DOWN for d in delta],
                     [f"{date}<br>harga {v:,.0f}<br>delta {d:,.1f}" for v, d in zip(levels, delta)])
                 shapes.append(dict(type="line", xref="x", yref="y", x0=middle, x1=middle, y0=y[0], y1=y[-1],
@@ -198,7 +205,9 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
         fig.update_yaxes(title="CVD" + (" (% volume)" if opts["cvd_percent"] else " (BTC)"), row=2, col=1)
     fig.update_xaxes(showgrid=False, zeroline=False, range=[first - 0.6, first + size - 0.4])
     ticks = dict(tickmode="array", tickvals=number, tickangle=0,
-                 ticktext=[f"{i}<br>{p:.0%}" for i, p in zip(number, prob)]) if not crowded else {}
-    fig.update_xaxes(title="nomor urut dan probabilitas", showticklabels=True, row=2 if show_cvd else 1, col=1,
+                 ticktext=[f"{i}<br>{p:.0%}" + (f"<br><span style='color:{marks[k][1]}'><b>{marks[k][0]}</b></span>"
+                                              if marks else "")
+                           for k, (i, p) in enumerate(zip(number, prob))]) if not crowded else {}
+    fig.update_xaxes(title="nomor urut, probabilitas" + (", candle berikutnya" if marks else ""), showticklabels=True, row=2 if show_cvd else 1, col=1,
                      **ticks)
     return fig

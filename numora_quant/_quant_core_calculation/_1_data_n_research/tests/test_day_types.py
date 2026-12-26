@@ -269,5 +269,15 @@ def test_indikator_session_di_grafik_bentuk(tmp_path):
     assert np.isclose(ss.cvd_path(df, False)[-1], total)
     assert np.isclose(ss.cvd_path(df, True)[-1], total / df.volume.sum() * 100)
     assert ss.locate(tmp_path, "2024-01-02 04:00", 240)[2] == "2024-01-02 04:00"     # sesi 1 Januari
+    only = {**opts, "tpo": False, "vp": False, "cvd": False, "delta_sign": True}
+    bars = ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, only).data[0]
+    assert len({round(abs(v), 9) for v in bars.x if v}) == 1     # hanya arah, panjang sama
     off = {**opts, "tpo": False, "vp": False, "delta": False, "cvd": False}
     assert len(ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, off).data) == 2
+
+
+def test_arah_candle_berikutnya():
+    days = pd.DataFrame({"date": ["2024-01-04", "2024-01-02", "2024-01-01"],     # 3 Januari bolong
+                         "open": [10.0, 10.0, 10.0], "close": [12.0, 9.0, 11.0]})
+    out = dt.next_direction(days, 1440)
+    assert out.iloc[2] == -1 and np.isnan(out.iloc[1]) and np.isnan(out.iloc[0])
