@@ -182,6 +182,7 @@ def _panel(State, prefix: str) -> rx.Component:
         number("Session", "TPO_Sub_Ticks"),
         section("Opsi"),
         segmented("Bentuk segment", "TPO_Scope", [("Per segment", "segment"), ("Digabung", "session")]),
+        segmented("Bentuk TPO", "TPO_Shape", [("Histogram", "bars"), ("Kotak TPO", "boxes")]),
         switch("TPO + Volume", "Combine", "Angka Bear|Bull"),
         switch("Developing", "Dev_TPO"),
         switch("Median", "Show_Median"),
@@ -246,6 +247,9 @@ def _panel(State, prefix: str) -> rx.Component:
            segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")]),
            segmented("Panel session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")])]
           if prefix == "Mn" else []),
+        section("Tata letak"),
+        switch("Jarak dari candle", "Gap_Candle", "VP dan delta di kiri, TPO di kanan"),
+        switch("Gabung VP + Delta", "Merge_VD", "Show Segment keduanya harus aktif"),
         section("Candle"),
         switch("Warna kustom", "Candle_Custom", "Body, border, wick"),
         rx.cond(get("Candle_Custom"), rx.vstack(*candle_rows(), spacing="2", width="100%"), rx.fragment()),

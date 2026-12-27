@@ -9,7 +9,8 @@ import pandas as pd
 from numora_quant._quant_core_calculation._1_data_n_research.resampler import (
     numora_resampler,  # noqa: F401  (re-exported untuk backward-compat)
 )
-from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import apply_candle_style
+from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import apply_candle_style, footprint_candle_shapes
+from numora_quant._quant_core_visual._1_data_n_research.figures import profile_layout
 
 
 def Deep_Chart( 
@@ -320,6 +321,22 @@ def Deep_Chart(
         else:
             vp_seg_results, vp_session_results = tpo_results, session_results
 
+        # Tata letak berjarak: VP + Delta di kiri candle, TPO di kanan (figures/profile_layout.py)
+        gap_on  = bool(TPO_Settings.get("Gap_Candle", False))
+        boxes   = TPO_Settings.get("TPO_Shape", "bars") == "boxes"
+        merge   = bool(TPO_Settings.get("Merge_VD", False)) and show_vp and show_delta
+        panels_on = [name for name, on in (("tpo", show_tpo), ("vp", show_vp), ("delta", show_delta)) if on]
+        times = pd.to_datetime(DataFrame_Resample["datetime"])
+        candle_minutes = (times.diff().median().total_seconds() / 60.0) if len(times) > 1 else segment_minutes
+        fp_drawn = show_footprint and fp_on_candle and len(tpo_results) > 1
+        gap_on = gap_on or merge          # gabung VP + Delta selalu butuh ruang di samping candle
+
+        def _place(name: str, results: list, minutes: float):
+            if not gap_on or not results:
+                return None
+            layout_mode = profile_layout.mode_of(results, minutes, candle_minutes)
+            return profile_layout.placer(name, panels_on, merge, layout_mode, fp_drawn)
+
         # Semua trace/shape ditampung dulu, dipasang sekali di akhir (jauh lebih cepat)
         fig = FigureBatch(fig)
 
@@ -327,28 +344,39 @@ def Deep_Chart(
         if show_tpo:
             if tpo_scope == "session":
                 fig = TPO_Figure(fig, session_results, window_minutes / 60.0, 1,
-                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio)
+                                 Block_Minutes=segment_block_minutes(window_minutes), Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio,
+                                 boxes=boxes, place=_place("tpo", session_results, window_minutes))
             else:
                 fig = TPO_Figure(fig, tpo_results, segment_hours, 1,
-                                 Block_Minutes=block_minutes, Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio)
+                                 Block_Minutes=block_minutes, Combine_VP=combine_vp, styles=styles, imbalance_ratio=imb_ratio,
+                                 boxes=boxes, place=_place("tpo", tpo_results, segment_minutes))
 
         # 2) Volume Profile (per segmen atau 1 session)
+        if merge and vp_mode == "delta":
+            vp_mode = "total"             # delta sudah ada di sisi kirinya
         if show_vp:
             if vp_scope == "session":
                 fig = VP_Segment_Figure(fig, vp_session_results, window_minutes, 1,
                                         lines_only=(vp_style == "lines"),
                                         width_frac=(0.25 if vp_style != "lines" else 0.92),
                                         center_lines=False,
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors,
+                                        place=_place("vp", vp_session_results, window_minutes))
             else:
                 fig = VP_Segment_Figure(fig, vp_seg_results, segment_minutes, 1,
                                         lines_only=(vp_style == "lines"),
-                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors)
+                                        mode=vp_mode, source=vp_source, va_percent=va_pct, styles=vp_styles, colors=vp_colors,
+                                        place=_place("vp", vp_seg_results, segment_minutes))
 
         # 2b) Volume Delta per segmen (indikator sendiri)
         if show_delta:
-            fig = VP_Segment_Figure(fig, _per_segment(ticks_delta), segment_minutes, 1, mode="delta",
-                                    source=delta_source, va_percent=va_pct, colors=delta_colors)
+            # digabung: delta mengikuti cakupan VP supaya keduanya berbagi satu sumbu
+            whole = merge and vp_scope == "session" and use_window
+            delta_minutes = window_minutes if whole else segment_minutes
+            delta_results = _segmented(ticks_delta, window_minutes, False) if whole else _per_segment(ticks_delta)
+            fig = VP_Segment_Figure(fig, delta_results, delta_minutes, 1, mode="delta",
+                                    source=delta_source, va_percent=va_pct, colors=delta_colors,
+                                    place=_place("delta", delta_results, delta_minutes), leftward=merge)
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:
@@ -403,7 +431,7 @@ def Deep_Chart(
                         label = pd.to_datetime(sub_item["Anchor_Time"]).strftime("%H:%M") if sub_separate else ""
                         fig = Subplot_Session_Figure(fig, sub_item, sub_anchor, 2,
                                                      first_slot=(1 if sub_fp else 0) + gi * len(panels) + pi,
-                                                     va_percent=va_pct, label=label, **kw)
+                                                     va_percent=va_pct, label=label, boxes=boxes, **kw)
 
         # 3c) Zona imbalance developing di chart harga, cakupan dipilih sendiri:
         #     "segment" = dihitung ulang tiap candle/segmen (tick footprint segment)
@@ -437,6 +465,20 @@ def Deep_Chart(
                                    imbalance_ratio=sub_imb, style=fp_style, candles=df_1D,
                                    colors=fp_colors, text_size=fp_text,
                                    candle_style=TPO_Settings.get("Candle_Style"))
+
+        # Candle tanpa footprint dibuat kurus supaya ada jarak ke profil di kiri-kanannya.
+        # Candlestick asli hanya disembunyikan, jadi hover dan klik tetap jalan.
+        beside = [(show_tpo and tpo_scope == "segment"), (show_vp and vp_scope == "segment"), show_delta]
+        if gap_on and any(beside) and not fp_drawn and segment_minutes <= candle_minutes * 1.5:
+            half = pd.Timedelta(minutes=segment_minutes * profile_layout.BODY * 0.8)
+            style = TPO_Settings.get("Candle_Style") or {
+                side: {"body": color, "border": color, "wick": color}
+                for side, color in (("up", "#26A69A"), ("down", "#EF5350"))}
+            for t, o, h, lo, c in zip(times, DataFrame_Resample["open"], DataFrame_Resample["high"],
+                                      DataFrame_Resample["low"], DataFrame_Resample["close"]):
+                for shape in footprint_candle_shapes(t, half, o, h, lo, c, style, dict(xref="x", yref="y")):
+                    fig.add_shape(**shape)
+            fig.update_traces(opacity=0, selector=dict(type="candlestick", name="Resample"))
 
         fig = fig.build()
 
