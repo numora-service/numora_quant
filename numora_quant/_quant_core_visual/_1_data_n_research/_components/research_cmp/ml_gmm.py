@@ -157,6 +157,10 @@ class GMM_State(rx.State):
     Use_POC_VP  : bool = False
     Pick_POC_TPO: str = ALL
     Pick_POC_VP : str = ALL
+    Use_VAC_TPO : bool = False     # close vs value area session: kolom + filter saja
+    Use_VAC_VP  : bool = False
+    Pick_VAC_TPO: str = ALL
+    Pick_VAC_VP : str = ALL
     Use_POCD_TPO : bool = False    # delta di baris POC: kolom + filter saja
     Use_POCD_VP  : bool = False
     Pick_POCD_TPO: str = ALL
@@ -182,7 +186,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_Next_Low", "Use_Next_High", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_Next_Low", "Use_Next_High", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_VAC_TPO", "Use_VAC_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -246,6 +250,7 @@ class GMM_State(rx.State):
             self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = ALL
             self.Pick_Return = self.Pick_CVD = ALL
             self.Pick_POC_TPO = self.Pick_POC_VP = self.Pick_POCD_TPO = self.Pick_POCD_VP = ALL
+            self.Pick_VAC_TPO = self.Pick_VAC_VP = ALL
             if self._result:
                 self._paint()
                 self._build_table()
@@ -305,7 +310,7 @@ class GMM_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Pick_POC_TPO", "Pick_POC_VP", "Pick_POCD_TPO", "Pick_POCD_VP", "Search"):
+        if name in self._SAVE_KEYS or name in ("Pick_From", "Pick_Prev", "Pick_Delta", "Pick_Pattern", "Pick_Return", "Pick_CVD", "Pick_POC_TPO", "Pick_POC_VP", "Pick_POCD_TPO", "Pick_POCD_VP", "Pick_VAC_TPO", "Pick_VAC_VP", "Search"):
             setattr(self, name, value)
             self.Page = 1
             if not name.startswith("Ind_"):
@@ -397,7 +402,13 @@ class GMM_State(rx.State):
         for kind, use, pick in self._pocd_views():
             if use and pick != ALL:
                 keep &= dt.poc_delta(days, kind, self._pocd_src()) == pick
+        for kind, use, pick in self._vac_views():
+            if use and pick != ALL:
+                keep &= dt.close_va(days, kind) == pick
         return keep
+
+    def _vac_views(self) -> tuple:
+        return (("tpo", self.Use_VAC_TPO, self.Pick_VAC_TPO), ("vp", self.Use_VAC_VP, self.Pick_VAC_VP))
 
     def _poc_views(self) -> tuple:
         return (("tpo", self.Use_POC_TPO, self.Pick_POC_TPO), ("vp", self.Use_POC_VP, self.Pick_POC_VP))
@@ -559,6 +570,10 @@ class GMM_State(rx.State):
             if use:
                 signs = dt.poc_delta(days, kind, self._pocd_src())
                 out += [(f"{name} {sign.lower()}", signs == sign) for sign in dt.POC_DELTAS]
+        for (kind, use, _), name in zip(self._vac_views(), ("TPO", "Volume")):
+            if use:
+                closes = dt.close_va(days, kind)
+                out += [(f"Close {where[0].lower() + where[1:]} {name}", closes == where) for where in dt.VA_CLOSES]
         return out
 
     def _train_test(self) -> tuple[list, list]:
@@ -609,7 +624,7 @@ class GMM_State(rx.State):
         if name in self._SAVE_KEYS:
             setattr(self, name, bool(value))
             self._persist()
-            views = ("Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP")
+            views = ("Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_VAC_TPO", "Use_VAC_VP")
             if name in views:
                 setattr(self, name.replace("Use_CVD_Range", "Pick_CVD").replace("Use_", "Pick_"), ALL)
                 self.Page = self.Shape_Page = 1
@@ -687,6 +702,7 @@ class GMM_State(rx.State):
         self._paint()
         self.Pick_From = self.Pick_Prev = self.Pick_Delta = self.Pick_Pattern = self.Pick_Return = self.Pick_CVD = ALL
         self.Pick_POC_TPO = self.Pick_POC_VP = self.Pick_POCD_TPO = self.Pick_POCD_VP = ALL
+        self.Pick_VAC_TPO = self.Pick_VAC_VP = ALL
         self.Page = self.Shape_Page = 1
 
         self._build_table()
@@ -721,6 +737,8 @@ class GMM_State(rx.State):
                 in zip(self._poc_views(), ("TPO POC", "VPOC")) if use}
         signs = {name: dt.poc_delta(days, kind, self._pocd_src()) for (kind, use, _), name
                  in zip(self._pocd_views(), ("TPO POC", "VPOC")) if use}
+        closes = {name: dt.close_va(days, kind) for (kind, use, _), name
+                  in zip(self._vac_views(), ("TPO", "Volume")) if use}
         head = ["Kelompok", f"{unit} (semua)", f"{unit} latih", "Probabilitas"]
         head += [f"% {name.lower()}" for name in returns]
         if cvd is not None:
@@ -728,6 +746,8 @@ class GMM_State(rx.State):
         head += [f"% CVD {label}" for label in ranges]
         head += [f"% {name} {zone.lower()}" for name in pocs for zone in dt.POC_ZONES]
         head += [f"% {name} {kind.lower()}" for name in signs for kind in dt.POC_DELTAS]
+        head += [f"% close {where.replace('Di ', 'di ').replace('Dalam', 'dalam')} {name}"
+                 for name in closes for where in dt.VA_CLOSES]
         if self.Use_Next_Sign:
             head += ["% session berikutnya +", "% session berikutnya -"]
         if self.Use_Next_Pct:
@@ -756,6 +776,7 @@ class GMM_State(rx.State):
             row += [f"{(zones[g.index] == zone).mean():.0%}" for zones in pocs.values() for zone in dt.POC_ZONES]
             row += [f"{(sign[g.index] == kind).mean():.0%}" if sign[g.index].notna().any() else "-"
                     for sign in signs.values() for kind in dt.POC_DELTAS]
+            row += [f"{(c[g.index] == where).mean():.0%}" for c in closes.values() for where in dt.VA_CLOSES]
             if ahead is not None:
                 after = ahead[g.index].dropna()
                 if self.Use_Next_Sign:
@@ -1014,7 +1035,8 @@ _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Ran
                   ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
                   ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Posisi TPO POC", "Use_POC_TPO"),
                   ("Posisi VPOC", "Use_POC_VP"), ("Delta TPO POC", "Use_POCD_TPO"),
-                  ("Delta VPOC", "Use_POCD_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
+                  ("Delta VPOC", "Use_POCD_VP"), ("Close vs VA TPO", "Use_VAC_TPO"),
+                  ("Close vs VA Volume", "Use_VAC_VP"), ("Berikutnya + / -", "Use_Next_Sign"), ("Berikutnya %", "Use_Next_Pct"),
                   ("Low berikutnya", "Use_Next_Low"), ("High berikutnya", "Use_Next_High"),
                   ("TPO", "Use_TPO"),
                   ("Volume Profile", "Use_VP"), ("Candle kemarin", "Use_Prev"), ("Dev TPO", "Use_Dev_TPO"),
@@ -1150,6 +1172,8 @@ def _panel() -> rx.Component:
         _switch("Posisi TPO POC", "Use_POC_TPO", "Kolom dan filter, langsung berlaku"),
         _section("Delta di POC (+ / -)"),
         _switch("Delta TPO POC", "Use_POCD_TPO", "Kolom dan filter"),
+        _section("Close session vs Value Area"),
+        _switch("Close vs VA TPO", "Use_VAC_TPO", "Atas VAH, dalam VA, bawah VAL"),
         _section("Opsi"),
         _number_row("Periode TPO", "TPO_Period", "Menit, chart harian"),
     )
@@ -1161,6 +1185,8 @@ def _panel() -> rx.Component:
         _switch("Posisi VPOC", "Use_POC_VP", "Kolom dan filter, langsung berlaku"),
         _section("Delta di POC (+ / -)"),
         _switch("Delta VPOC", "Use_POCD_VP", "Kolom dan filter"),
+        _section("Close session vs Value Area"),
+        _switch("Close vs VA Volume", "Use_VAC_VP", "Atas VAH, dalam VA, bawah VAL"),
         _section("Developing"),
         _switch("Developing Volume", "Use_Dev_VP"),
         _switch("Developing Bullish", "Use_Dev_Bull"),
@@ -1555,6 +1581,8 @@ def machine_learning() -> rx.Component:
                 rx.cond(s.Use_POC_VP, _poc_filter("Posisi VPOC:", "Pick_POC_VP")),
                 rx.cond(s.Use_POCD_TPO, _poc_filter("Delta TPO POC:", "Pick_POCD_TPO", dt.POC_DELTAS)),
                 rx.cond(s.Use_POCD_VP, _poc_filter("Delta VPOC:", "Pick_POCD_VP", dt.POC_DELTAS)),
+                rx.cond(s.Use_VAC_TPO, _poc_filter("Close vs VA TPO:", "Pick_VAC_TPO", dt.VA_CLOSES)),
+                rx.cond(s.Use_VAC_VP, _poc_filter("Close vs VA Volume:", "Pick_VAC_VP", dt.VA_CLOSES)),
                 rx.cond(s.Has_Shape, _pattern_filter()),
                 rx.cond(s.Has_Prev, _prev_filter()),
                 rx.cond(s.Has_Level, _delta_filter()),

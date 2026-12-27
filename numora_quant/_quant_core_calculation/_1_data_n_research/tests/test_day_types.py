@@ -318,6 +318,14 @@ def test_posisi_poc_di_bagian_candle():
     assert dt.poc_zone(days, "tpo").tolist() == ["Wick atas", "Body", "Wick bawah", "Body"]
 
 
+def test_close_terhadap_value_area():
+    days = pd.DataFrame({"close": [111.0, 110, 100, 90, 89, 100], "vah_tpo": [110.0] * 5 + [np.nan],
+                         "val_tpo": [90.0] * 6})
+    got = dt.close_va(days, "tpo")
+    assert got.iloc[:5].tolist() == ["Di atas VAH", "Dalam VA", "Dalam VA", "Dalam VA", "Di bawah VAL"]
+    assert pd.isna(got.iloc[5]) and dt.close_va(days, "vp").isna().all()
+
+
 def test_delta_di_baris_poc():
     days = pd.DataFrame({"poc_delta_vp_taker": [0.2, -0.1, 0.0, np.nan]})
     got = dt.poc_delta(days, "vp", "taker")

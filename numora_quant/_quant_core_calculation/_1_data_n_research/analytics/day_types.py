@@ -471,6 +471,20 @@ def poc_zone(days: pd.DataFrame, kind: str) -> pd.Series:
     return pd.Series(zone, index=days.index).where(days[f"{kind}_poc_pos"].notna())
 
 
+VA_CLOSES = ["Di atas VAH", "Dalam VA", "Di bawah VAL"]
+
+
+def close_va(days: pd.DataFrame, kind: str) -> pd.Series:
+    """Letak close session terhadap value area session itu sendiri (``kind`` = "tpo" / "vp").
+
+    Garisnya sama dengan chart; close tepat di garis dihitung di dalam VA.
+    """
+    nothing = pd.Series(np.nan, index=days.index)
+    vah, val = (days[k] if k in days else nothing for k in (f"vah_{kind}", f"val_{kind}"))
+    where = np.select([days["close"] > vah, days["close"] < val], [VA_CLOSES[0], VA_CLOSES[2]], VA_CLOSES[1])
+    return pd.Series(where, index=days.index).where(vah.notna() & val.notna())
+
+
 POC_DELTAS = ["Delta +", "Delta -"]
 
 
