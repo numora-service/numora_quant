@@ -503,7 +503,7 @@ class GMM_State(rx.State):
         side = self._entry_side()
         if side:
             opts["entry"] = side
-            opts["entry_net"] = self._entry_net().loc[part.index].tolist()
+            opts["entry_moves"] = self._entry_moves().loc[part.index].values.tolist()
         if self.Ind_Next or side:                    # entry digambar di candle berikutnya
             following = dict(zip(days.index, dt.next_candle(days, self.Result_TF)))
             opts["after"] = [following[i] for i in part.index]
@@ -531,6 +531,9 @@ class GMM_State(rx.State):
         ret = dt.next_return(self._result["days"], self.Result_TF)
         return dt.entry_net(ret, self._entry_side(), self._entry_cost())
 
+    def _entry_moves(self) -> pd.DataFrame:
+        return dt.entry_moves(self._result["days"], self._entry_side(), self.Result_TF)
+
     @rx.var
     def Entry_Summary(self) -> str:
         """Hasil simulasi entry: candle terfilter, bagian uji-nya, dan semua candle."""
@@ -538,18 +541,21 @@ class GMM_State(rx.State):
         listed = self._listed()
         if not self._entry_side() or listed.empty:
             return ""
-        days, net = self._result["days"], self._entry_net()
+        days, net, moves = self._result["days"], self._entry_net(), self._entry_moves()
         unseen = listed.index[~days.loc[listed.index, "train"].astype(bool)]
 
-        def text(values: pd.Series) -> str:
-            count, win, mean, total = dt.entry_stats(values)
+        def text(index: pd.Index) -> str:
+            count, win, mean, total = dt.entry_stats(net.loc[index])
             if not count:
                 return "belum ada"
-            return f"{count} entry, untung {win:.1%}, rata-rata {mean:+.3%}, total {total:+.1%}"
+            move = moves.loc[index].mean()
+            return (f"{count} entry, rata-rata ke close {move['close']:+.2%} / high {move['high']:+.2%} / "
+                    f"low {move['low']:+.2%}, setelah biaya: untung {win:.1%}, rata-rata {mean:+.3%}, "
+                    f"total {total:+.1%}")
 
         return (f"Entry {self.Entry_Side} di open session berikutnya, keluar di close, biaya {self._entry_cost():g}%. "
-                f"Terfilter: {text(net.loc[listed.index])}. Terfilter di luar tahun latih: {text(net.loc[unseen])}. "
-                f"Semua candle: {text(net)}.")
+                f"Terfilter: {text(listed.index)}. Terfilter di luar tahun latih: {text(unseen)}. "
+                f"Semua candle: {text(net.index)}.")
 
     @rx.var
     def Next_Summary(self) -> str:
@@ -797,8 +803,10 @@ class GMM_State(rx.State):
         for side, label, _ in breaks:
             head += [f"% {side} berikutnya {'<' if side == 'low' else '>'} {side} ini", f"% {side} berikutnya tidak"]
         entry = self._entry_net() if self._entry_side() else None
+        moves = self._entry_moves() if entry is not None else None
         if entry is not None:
-            head += [f"{self.Entry_Side} % untung", f"{self.Entry_Side} rata-rata bersih",
+            head += [f"{self.Entry_Side} open ke close", f"{self.Entry_Side} open ke high",
+                     f"{self.Entry_Side} open ke low", f"{self.Entry_Side} % untung", f"{self.Entry_Side} rata-rata bersih",
                      f"{self.Entry_Side} total bersih"]
         if self.Has_Shape:
             head += ([] if returns else ["% hijau"]) + [f"% {name.lower()}" for name in patterns]
@@ -833,7 +841,9 @@ class GMM_State(rx.State):
                 row += [f"{share.mean():.1%}", f"{1 - share.mean():.1%}"] if len(share) else ["-", "-"]
             if entry is not None:
                 count, win, mean, total = dt.entry_stats(entry[g.index])
-                row += [f"{win:.1%}", f"{mean:+.3%}", f"{total:+.1%}"] if count else ["-", "-", "-"]
+                move = moves.loc[g.index].mean()
+                row += ([f"{move['close']:+.2%}", f"{move['high']:+.2%}", f"{move['low']:+.2%}",
+                         f"{win:.1%}", f"{mean:+.3%}", f"{total:+.1%}"] if count else ["-"] * 6)
             if self.Has_Shape:
                 if not returns:
                     row.append(f"{(g['close'] > g['open']).mean():.0%}")
@@ -885,6 +895,10 @@ class GMM_State(rx.State):
                                     "'Tidak' = tidak menembus. Baru diketahui setelah candle berikutnya, jadi tidak "
                                     "dipakai untuk mengelompokkan."])
         if entry is not None:
+            self.Guide_Rows.append([f"{self.Entry_Side} open ke close / high / low",
+                                    "Rata-rata gerak dari open candle SESUDAHNYA, sebelum biaya. + untung, - rugi untuk "
+                                    f"posisi {self.Entry_Side}. High dan low = titik terjauh yang sempat dicapai, "
+                                    "bukan harga keluar."])
             self.Guide_Rows.append([f"{self.Entry_Side} % untung / rata-rata / total bersih",
                                     f"{self.Entry_Side} di open candle SESUDAH candle kelompok ini, keluar di close-nya, "
                                     f"dikurangi biaya {self._entry_cost():g}% per entry. Total = hasil tiap entry "

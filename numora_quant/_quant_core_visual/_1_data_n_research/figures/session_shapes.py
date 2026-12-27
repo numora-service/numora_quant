@@ -117,11 +117,14 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                            if opts.get("next_pct") else []))
         marks.append((text, UP if v > 0 else DOWN if v < 0 else "#787b86"))
     side = opts.get("entry")          # "long" / "short": simulasi entry di candle berikutnya
-    trades = [("", "")] * len(candles)
+    trades = []                       # per candle: [(teks, warna)] open ke high (H), low (L), close (C)
     if side:
-        label = "L" if side == "long" else "S"
-        trades = [(f"{label} ?", "#787b86") if v != v else
-                  (f"{label} {v * 100:+.2f}%", UP if v > 0 else DOWN) for v in opts["entry_net"]]
+        height += 40                  # dua baris tambahan di bawah candle
+        fig.update_layout(height=height)
+        for close, high, low in opts["entry_moves"]:
+            trades.append([(f"{name} ?", "#787b86") if v != v else
+                           (f"{name} {v * 100:+.2f}%", UP if v > 0 else DOWN if v < 0 else "#787b86")
+                           for name, v in (("H", high), ("L", low), ("C", close))])
     entries = []                      # (x masuk, x keluar, harga masuk, harga keluar, warna, teks)
     after = opts.get("after")         # candle berikutnya per baris (None = tidak digambar)
     half = 1.0 if after is None else 0.48     # lebar satu candle di dalam slotnya
@@ -158,8 +161,10 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
         else:
             text += f"<br>probabilitas {p:.0%}" + (f"<br>session berikutnya {marks[n - first][0]}" if marks else "")
         if ghost and side:
-            result, tone = trades[n - first]
-            text += f"<br>Entry {side.title()} di open, keluar di close: {result} (setelah biaya)"
+            moved = trades[n - first]
+            tone = moved[2][1]
+            text += (f"<br>Entry {side.title()} di open, keluar di close (sebelum biaya)<br>"
+                     + " | ".join(value for value, _ in moved))
             reach = (CANDLE * half if panels else 0.6 * 0.55) / 2 + 0.02
             entries.append((x - reach, x + reach, op, c, tone, text))
         body.setdefault((color, ghost), []).append((x, op, c - op, text))
@@ -303,7 +308,8 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
     ticks = dict(tickmode="array", tickvals=number, tickangle=0,
                  ticktext=[f"{i}<br>{p:.0%}" + (f"<br><span style='color:{marks[k][1]}'><b>{marks[k][0]}</b></span>"
                                               if marks else "")
-                          + (f"<br><span style='color:{trades[k][1]}'>{trades[k][0]}</span>" if side else "")
+                          + "".join(f"<br><span style='color:{tone}'>{value}</span>"
+                                    for value, tone in (trades[k] if side else []))
                            for k, (i, p) in enumerate(zip(number, prob))]) if not crowded else {}
     fig.update_xaxes(title="nomor urut, probabilitas" + (", session berikutnya" if marks else ""), showticklabels=True, row=2 if show_cvd else 1, col=1,
                      **ticks)

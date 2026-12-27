@@ -430,6 +430,17 @@ def entry_net(ret: pd.Series, side: str, cost_pct: float) -> pd.Series:
     return (ret if side == "long" else -ret) - cost_pct / 100
 
 
+def entry_moves(days: pd.DataFrame, side: str, tf: int) -> pd.DataFrame:
+    """Gerak dari open candle berikutnya ke close / high / low-nya (pecahan, sebelum biaya).
+
+    Tandanya dilihat dari posisi: + untung, - rugi. Untuk short, high jadi rugi dan low jadi untung.
+    """
+    sign = 1 if side == "long" else -1
+    rows = [(np.nan,) * 3 if n is None else tuple(sign * (price / n[1] - 1) for price in (n[4], n[2], n[3]))
+            for n in next_candle(days, tf)]
+    return pd.DataFrame(rows, columns=["close", "high", "low"], index=days.index)
+
+
 def entry_stats(net: pd.Series) -> tuple[int, float, float, float]:
     """(jumlah entry, porsi untung, rata-rata, total dijumlah); candle tanpa hasil tidak dihitung."""
     net = net.dropna()

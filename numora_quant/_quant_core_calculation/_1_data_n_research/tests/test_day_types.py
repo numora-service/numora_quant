@@ -414,8 +414,12 @@ def test_entry_di_candle_berikutnya(tmp_path):
     days = pd.DataFrame({"date": ["2024-01-01", "2024-01-02"], "open": [100.0, 110], "high": [112.0, 121],
                          "low": [99.0, 104], "close": [110.0, 105]})
     opts = dict(period=30, cvd=False, cvd_line=False, cvd_percent=False, tpo=False, vp=False, delta=False,
-                after=dt.next_candle(days, 1440)[:1], after_real=True, entry="short", entry_net=[0.0445])
+                after=dt.next_candle(days, 1440)[:1], after_real=True, entry="short",
+                entry_moves=dt.entry_moves(days, "short", 1440).iloc[:1].values.tolist())
     fig = ss.figure(tmp_path, dt.from_open(days.iloc[:1]), [100.0], [1.0], 1, 10, 1440, 25.0, opts)
     trade = next(t for t in fig.data if t.name == "Entry")
     assert np.allclose(trade.y, [10.0, 5.0]) and trade.marker.symbol[0] == "triangle-down"
-    assert "S +4.45%" in fig.layout.xaxis.ticktext[0]
+    label = fig.layout.xaxis.ticktext[0]
+    assert "H -10.00%" in label and "L +5.45%" in label and "C +4.55%" in label
+    long = dt.entry_moves(days, "long", 1440)
+    assert np.allclose(long.iloc[0], [105 / 110 - 1, 121 / 110 - 1, 104 / 110 - 1]) and long.iloc[1].isna().all()
