@@ -323,8 +323,8 @@ def Deep_Chart(
 
         # Tata letak berjarak: VP + Delta di kiri candle, TPO di kanan (figures/profile_layout.py)
         gap_on  = bool(TPO_Settings.get("Gap_Candle", False))
-        boxes   = TPO_Settings.get("TPO_Shape", "bars") == "boxes"
-        merge   = bool(TPO_Settings.get("Merge_VD", False)) and show_vp and show_delta
+        boxes   = TPO_Settings.get("TPO_Form", "bars") == "boxes"
+        merge   = bool(TPO_Settings.get("Merge_VP_Delta", False)) and show_vp and show_delta
         panels_on = [name for name, on in (("tpo", show_tpo), ("vp", show_vp), ("delta", show_delta)) if on]
         times = pd.to_datetime(DataFrame_Resample["datetime"])
         candle_minutes = (times.diff().median().total_seconds() / 60.0) if len(times) > 1 else segment_minutes
@@ -335,6 +335,8 @@ def Deep_Chart(
             if not gap_on or not results:
                 return None
             layout_mode = profile_layout.mode_of(results, minutes, candle_minutes)
+            if name == "tpo" and layout_mode != "candle":
+                return None           # TPO satu session (chart hari) tetap di posisi aslinya
             return profile_layout.placer(name, panels_on, merge, layout_mode, fp_drawn)
 
         # Semua trace/shape ditampung dulu, dipasang sekali di akhir (jauh lebih cepat)

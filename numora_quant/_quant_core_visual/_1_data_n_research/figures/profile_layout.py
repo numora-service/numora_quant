@@ -27,9 +27,10 @@ def boxes(panels, merge: bool, mode: str, footprint: bool = False) -> dict:
     merge = merge and len(left) == 2
     out = {}
     if mode == "candle":
-        edge = FOOTPRINT if footprint else BODY
-        start, end = -0.47, -(edge + 0.01)
-        right = (edge + 0.01, 0.47)
+        # tanpa footprint jaraknya sama dengan chart bentuk candle di Machine Learning
+        clear = FOOTPRINT + 0.01 if footprint else BODY + 0.04
+        start, end = -0.47, -clear
+        right = (clear, 0.47)
     elif mode == "outside":
         start, end = (-0.37 if len(left) == 2 else -0.22), -0.02
         right = (1.02, 1.37)

@@ -113,14 +113,20 @@ def indicator_settings(opts: dict) -> dict:
         Imb_Scope           = opts["Imb_Scope"],
         Candle_Style        = build_candle_style(opts),
         Gap_Candle          = opts["Gap_Candle"],
-        Merge_VD            = opts["Merge_VD"],
-        TPO_Shape           = opts["TPO_Shape"],
+        Merge_VP_Delta            = opts["Merge_VP_Delta"],
+        TPO_Form           = opts["TPO_Form"],
     )
 
 
 def upgrade_settings(data: dict) -> dict:
     """Setting versi lama -> baru: tick subplot bersama, tick footprint, dan gaya garis VP."""
     out = dict(data)
+    # Setting yang disimpan sebelum ada tata letak seperti Machine Learning: chart jam dan menit
+    # memakai bawaan baru untuk TPO, delta, dan gaya VP (sekali saja, pilihan berikutnya dihormati).
+    for p in ("Hr", "Mn"):
+        if f"{p}_TPO_Form" not in data:
+            for name in ("Show_TPO", "Combine", "Show_Delta", "VP_Style"):
+                out.pop(f"{p}_{name}", None)
     for p in ("Day", "Hr", "Mn"):
         def copy(old, new):
             if f"{p}_{old}" in data:
@@ -306,8 +312,8 @@ class Chart_State(rx.State):
     Day_CVD_Border_Opacity : float = 1.0
     Day_CVD_Wick_Opacity   : float = 1.0
     Day_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
-    Day_Merge_VD        : bool  = False    # gabung VP + Delta di kiri candle
-    Day_TPO_Shape       : str   = "bars"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Day_Merge_VP_Delta        : bool  = False    # gabung VP + Delta di kiri candle
+    Day_TPO_Form       : str   = "bars"   # "bars" (histogram) | "boxes" (kotak TPO)
     Day_Candle_Custom    : bool  = False
     Day_Candle_Up_Body : str = "#26A69A"
     Day_Candle_Up_Border : str = "#26A69A"
@@ -319,12 +325,12 @@ class Chart_State(rx.State):
     Day_Candle_Border_Opacity : float = 1.0
     Day_Candle_Wick_Opacity : float = 1.0
 
-    Hr_Show_TPO       : bool = False
-    Hr_Combine        : bool = True
+    Hr_Show_TPO       : bool = True
+    Hr_Combine        : bool = False
     Hr_TPO_Scope      : str  = "segment"   # "segment" | "session"
     Hr_Show_VP        : bool = True
     Hr_VP_Scope       : str  = "segment"   # "segment" | "session"
-    Hr_VP_Style       : str  = "lines"     # "bars" | "lines"
+    Hr_VP_Style       : str  = "bars"     # "bars" | "lines"
     Hr_Show_Footprint : bool = True
     Hr_Show_Subplot   : bool = True
     Hr_Dev_TPO        : bool = False
@@ -364,7 +370,7 @@ class Chart_State(rx.State):
     Hr_VAL_Opacity   : float = 0.8
     Hr_VAL_Width     : float = 1.5
     Hr_VAL_Dash      : str   = "dot"
-    Hr_Show_Delta      : bool  = False  # delta per segmen di chart
+    Hr_Show_Delta      : bool  = True  # delta per segmen di chart
     Hr_Delta_Source    : str   = "candle"
     Hr_FP_Ticks        : int   = 100  # tick footprint di candle
     Hr_FP_Sub_Ticks    : int   = 100  # tick footprint session
@@ -407,8 +413,8 @@ class Chart_State(rx.State):
     Hr_CVD_Border_Opacity : float = 1.0
     Hr_CVD_Wick_Opacity   : float = 1.0
     Hr_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
-    Hr_Merge_VD        : bool  = False    # gabung VP + Delta di kiri candle
-    Hr_TPO_Shape       : str   = "bars"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Hr_Merge_VP_Delta        : bool  = True    # gabung VP + Delta di kiri candle
+    Hr_TPO_Form       : str   = "boxes"   # "bars" (histogram) | "boxes" (kotak TPO)
     Hr_Candle_Custom    : bool  = False
     Hr_Candle_Up_Body : str = "#26A69A"
     Hr_Candle_Up_Border : str = "#26A69A"
@@ -420,12 +426,12 @@ class Chart_State(rx.State):
     Hr_Candle_Border_Opacity : float = 1.0
     Hr_Candle_Wick_Opacity : float = 1.0
 
-    Mn_Show_TPO       : bool = False
-    Mn_Combine        : bool = True
+    Mn_Show_TPO       : bool = True
+    Mn_Combine        : bool = False
     Mn_TPO_Scope      : str  = "segment"   # "segment" | "session"
     Mn_Show_VP        : bool = True
     Mn_VP_Scope       : str  = "segment"   # "segment" | "session"
-    Mn_VP_Style       : str  = "lines"     # "bars" | "lines"
+    Mn_VP_Style       : str  = "bars"     # "bars" | "lines"
     Mn_Show_Footprint : bool = True
     Mn_Show_Subplot   : bool = True
     Mn_Dev_TPO        : bool = False
@@ -465,7 +471,7 @@ class Chart_State(rx.State):
     Mn_VAL_Opacity   : float = 0.8
     Mn_VAL_Width     : float = 1.5
     Mn_VAL_Dash      : str   = "dot"
-    Mn_Show_Delta      : bool  = False  # delta per segmen di chart
+    Mn_Show_Delta      : bool  = True  # delta per segmen di chart
     Mn_Delta_Source    : str   = "candle"
     Mn_FP_Ticks        : int   = 100  # tick footprint di candle
     Mn_FP_Sub_Ticks    : int   = 100  # tick footprint session
@@ -508,8 +514,8 @@ class Chart_State(rx.State):
     Mn_CVD_Border_Opacity : float = 1.0
     Mn_CVD_Wick_Opacity   : float = 1.0
     Mn_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
-    Mn_Merge_VD        : bool  = False    # gabung VP + Delta di kiri candle
-    Mn_TPO_Shape       : str   = "bars"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Mn_Merge_VP_Delta        : bool  = True    # gabung VP + Delta di kiri candle
+    Mn_TPO_Form       : str   = "boxes"   # "bars" (histogram) | "boxes" (kotak TPO)
     Mn_Candle_Custom    : bool  = False
     Mn_Candle_Up_Body : str = "#26A69A"
     Mn_Candle_Up_Border : str = "#26A69A"
@@ -917,8 +923,8 @@ class Chart_State(rx.State):
             Show_Median=self.Day_Show_Median,
             Dev_Median=self.Day_Dev_Median,
             Gap_Candle=self.Day_Gap_Candle,
-            Merge_VD=self.Day_Merge_VD,
-            TPO_Shape=self.Day_TPO_Shape,
+            Merge_VP_Delta=self.Day_Merge_VP_Delta,
+            TPO_Form=self.Day_TPO_Form,
             VP_Mode=self.Day_VP_Mode,
             VP_Source=self.Day_VP_Source,
             Show_CVD=self.Day_Show_CVD,
@@ -1021,8 +1027,8 @@ class Chart_State(rx.State):
             Show_Median=self.Hr_Show_Median,
             Dev_Median=self.Hr_Dev_Median,
             Gap_Candle=self.Hr_Gap_Candle,
-            Merge_VD=self.Hr_Merge_VD,
-            TPO_Shape=self.Hr_TPO_Shape,
+            Merge_VP_Delta=self.Hr_Merge_VP_Delta,
+            TPO_Form=self.Hr_TPO_Form,
             VP_Mode=self.Hr_VP_Mode,
             VP_Source=self.Hr_VP_Source,
             Show_CVD=self.Hr_Show_CVD,
@@ -1125,8 +1131,8 @@ class Chart_State(rx.State):
             Show_Median=self.Mn_Show_Median,
             Dev_Median=self.Mn_Dev_Median,
             Gap_Candle=self.Mn_Gap_Candle,
-            Merge_VD=self.Mn_Merge_VD,
-            TPO_Shape=self.Mn_TPO_Shape,
+            Merge_VP_Delta=self.Mn_Merge_VP_Delta,
+            TPO_Form=self.Mn_TPO_Form,
             VP_Mode=self.Mn_VP_Mode,
             VP_Source=self.Mn_VP_Source,
             Show_CVD=self.Mn_Show_CVD,
@@ -1304,7 +1310,7 @@ class Chart_State(rx.State):
     _BOOL_OPTS = ("Show_TPO", "Combine", "Show_VP", "Show_Delta", "Dev_TPO", "Dev_VP", "Dev_VP_Bull", "Dev_VP_Bear", "Show_Median", "Dev_Median",
                   "Line_Custom", "VP_Line_Custom", "VP_Color_Custom", "FP_Color_Custom", "Delta_Color_Custom", "CVD_Color_Custom",
                   "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance", "Show_Imb_Zone", "Candle_Custom",
-                  "Gap_Candle", "Merge_VD")
+                  "Gap_Candle", "Merge_VP_Delta")
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "FP_Ticks", "Delta_Ticks", "TPO_Sub_Ticks", "VP_Sub_Ticks", "FP_Sub_Ticks", "Delta_Sub_Ticks",
                  "TF_Min", "Imb_Pct", "FP_Text_Size")
     _INT_RANGE = {"TF_Min": (1, 1440), "Imb_Pct": (100, 2000), "FP_Text_Size": (7, 18)}
@@ -1316,7 +1322,7 @@ class Chart_State(rx.State):
                    "Delta_Bull_Color", "Delta_Bear_Color", "CVD_Up_Color", "CVD_Down_Color",
                    *(f"CVD_{k}_{p}" for k in ("Up", "Down") for p in ("Border", "Wick")),
                    *(f"Candle_{k}_{p}" for k in ("Up", "Down") for p in ("Body", "Border", "Wick")))
-    _TEXT_OPTS = {"TPO_Shape": ("bars", "boxes"), "TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
+    _TEXT_OPTS = {"TPO_Form": ("bars", "boxes"), "TPO_Scope": ("segment", "session"), "VP_Scope": ("segment", "session"), "VP_Style": ("bars", "lines"),
                   "VP_Mode": ("total", "split", "delta"), "VP_Source": ("aggressor", "candle"), "CVD_Scope": ("session", "segment"),
                   "Delta_Source": ("aggressor", "candle"), "Imb_Scope": ("segment", "session"),
                   "Multi_Mode": ("aggregate", "separate"), "FP_Style": ("dynamic", "static"), "Sub_Multi_Mode": ("aggregate", "separate"),

@@ -198,6 +198,11 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
             vah, val, poc, vp_poc = tpo_item['TPO_Vah'], tpo_item['TPO_Val'], tpo_item['TPO_Poc'], tpo_item['VP_Poc']
             tpo_colors = [ 'rgba(242, 255, 56, 0.5)' if price == vp_poc else 'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.3)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
             y_shifted = [price - (tick_size/2) for price in profile_prices]
+            plain_boxes = boxes and not Combine_VP     # sama dengan Kotak TPO di Machine Learning
+            if plain_boxes:
+                tpo_colors = ['rgba(242, 255, 56, 0.65)' if price == poc else
+                              'rgba(46, 139, 87, 0.55)' if val <= price <= vah else 'rgba(120, 130, 160, 0.40)'
+                              for price in profile_prices]
             
             x_widths, x_bases, y_prices, c_colors, text_arrays = [], [], [], [], []
             
@@ -295,7 +300,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24,
             
             poc_from, lines_from, lines_to = ((line_from, line_from, line_to) if place
                                               else (max_width_time, Anchor_Time, max_width_line_shape))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=poc_from, x1=lines_to, y0=Line_POC, y1=Line_POC, line=line_style(styles, "POC", "rgba(255, 255, 255, 0.7)", 1, "solid"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=poc_from, x1=lines_to, y0=Line_POC, y1=Line_POC, line=line_style(styles, "POC", "#F2FF38" if plain_boxes else "rgba(255, 255, 255, 0.7)", 1, "solid"))
             fig.add_shape(type="line", xref="x1", yref="y1", x0=lines_from, x1=lines_to, y0=Line_VAH , y1=Line_VAH , line=line_style(styles, "VAH", "rgba(224, 137, 237, 0.7)", 1, "dot"))
             fig.add_shape(type="line", xref="x1", yref="y1", x0=lines_from, x1=lines_to, y0=Line_VAL , y1=Line_VAL , line=line_style(styles, "VAL", "rgba(150, 237, 137, 0.7)", 1, "dot"))
             
@@ -776,7 +781,7 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
                 x=[(-abs(d) if leftward else d) / dmax * half_w for d in deltas], base=[center] * n,
                 width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
                 marker=dict(color=[
-                    "rgba(242,255,56,0.60)" if p == poc_d else (up_c if d >= 0 else down_c)
+                    "rgba(242,255,56,0.60)" if p == poc_d and not leftward else (up_c if d >= 0 else down_c)
                     for p, d in zip(prices, deltas)]),
             ), row=1, col=col_index)
             fig.add_shape(type="line", xref=ax(), yref=ay(), x0=center, x1=center,
