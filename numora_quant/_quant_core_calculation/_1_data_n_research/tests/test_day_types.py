@@ -280,6 +280,36 @@ def test_indikator_session_di_grafik_bentuk(tmp_path):
     assert len(ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, off).data) == 2
 
 
+def test_tata_letak_profil_dan_kotak_tpo(tmp_path):
+    from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes as ss
+    edge = ss.CANDLE / 2
+    for panels in (["vp"], ["vp", "tpo", "delta"]):          # profil tidak menempel candle / satu sama lain
+        candle, slots = ss.layout(panels, False)
+        spans = sorted((left, left + room) for left, room, *_ in slots.values())
+        assert spans[0][0] - (candle + edge) > 0.04 and spans[-1][1] <= 0.5
+        assert all(b[0] > a[1] for a, b in zip(spans, spans[1:]))
+    candle, slots = ss.layout(["vp", "tpo", "delta"], True)
+    vp, tpo, delta = slots["vp"], slots["tpo"], slots["delta"]
+    assert delta[0] + delta[1] == pytest.approx(vp[0]) and vp[0] + vp[1] < candle - edge
+    assert tpo[0] > candle + edge and vp[3] == pytest.approx(candle - edge) and tpo[2] == pytest.approx(candle + edge)
+
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    df = make_day(2)
+    df.to_parquet(folder / "2024-01-01.parquet")
+    candles = dt.from_open(pd.DataFrame({"date": ["2024-01-01"], "open": [40000.0], "high": [df.high.max()],
+                                         "low": [df.low.min()], "close": [df.close.iloc[-1]]}))
+    opts = dict(period=30, cvd=False, cvd_line=False, cvd_percent=False, combine=True, tpo_boxes=True,
+                tpo_median=False, vp_split=False)
+    for name in ("tpo", "vp", "delta"):
+        opts.update({name: True, f"{name}_ticks": 1000, f"{name}_dev": False, f"{name}_lines": True,
+                     f"{name}_source": "candle"})
+    fig = ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, opts)
+    bars = [t for t in fig.data if t.type == "bar" and t.orientation == "h"]
+    assert any(max(t.x) <= 0 and min(t.x) < 0 for t in bars)          # delta semua ke kiri
+    assert any(len(set(t.x)) == 1 and len(t.x) > len(set(t.y)) for t in bars)   # kotak TPO sama lebar
+
+
 def test_gambar_candle_berikutnya(tmp_path):
     from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes as ss
     days = pd.DataFrame({"date": ["2024-01-01", "2024-01-02", "2024-01-04"], "open": [100.0, 110, 100],

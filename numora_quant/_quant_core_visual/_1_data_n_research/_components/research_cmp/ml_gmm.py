@@ -127,6 +127,8 @@ class GMM_State(rx.State):
     Shape_Panel : bool = False
     # indikator sesi di grafik bentuk candle; tick "0" = ikut setting session chart Research
     Ind_TPO     : bool = False
+    Ind_TPO_Shape : str = "Histogram"   # atau "Kotak TPO"
+    Ind_Combine : bool = False     # delta (ke kiri) + VP di kiri candle, TPO di kanan
     Ind_TPO_Ticks : str = "0"
     Ind_TPO_Lines : bool = True
     Ind_TPO_Median: bool = False
@@ -191,7 +193,7 @@ class GMM_State(rx.State):
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
                   "Show_Ellipse", "Sigma", "Fill", "Max_Prob", "Mark_Alpha", "Shape_Size",
-                  "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
+                  "Ind_TPO", "Ind_TPO_Shape", "Ind_Combine", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
                   "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
                   "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit",
@@ -493,6 +495,7 @@ class GMM_State(rx.State):
             # profil butuh tinggi: skala mengikuti candle di halaman ini
             limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
         opts = self._indicator_opts()
+        opts["tpo_boxes"], opts["combine"] = self.Ind_TPO_Shape == "Kotak TPO", self.Ind_Combine
         if self.Ind_Next:
             following = dict(zip(days.index, dt.next_candle(days, self.Result_TF)))
             opts["after"] = [following[i] for i in part.index]
@@ -1231,6 +1234,7 @@ def _indicator_panel() -> rx.Component:
         "TPO", "layers",
         _section("Tampil"), _switch("Show Session", "Ind_TPO", "Di samping tiap candle"),
         options(s.Ind_TPO,
+                _segmented("Bentuk", "Ind_TPO_Shape", ["Histogram", "Kotak TPO"]),
                 _section("Tick per baris"), _number_row("Session", "Ind_TPO_Ticks", "0 = ikut Research"),
                 _section("Opsi"), _switch("Garis POC / VA", "Ind_TPO_Lines"),
                 _switch("Median", "Ind_TPO_Median"), _switch("Developing POC", "Ind_TPO_Dev")),
@@ -1239,6 +1243,7 @@ def _indicator_panel() -> rx.Component:
         "Volume Profile", "bar-chart-horizontal",
         _section("Tampil"), _switch("Show Session", "Ind_VP", "Di samping tiap candle"),
         options(s.Ind_VP,
+                _switch("Gabung VP + Delta", "Ind_Combine", "Butuh Volume Delta nyala"),
                 _section("Tick per baris"), _number_row("Session", "Ind_VP_Ticks", "0 = ikut Research"),
                 _section("Opsi"), _segmented("Versi", "Ind_VP_Mode", ["Biasa", "Bull/Bear"]),
                 _segmented("Sumber volume", "Ind_VP_Source", ["Candle", "Aggressor"]),
