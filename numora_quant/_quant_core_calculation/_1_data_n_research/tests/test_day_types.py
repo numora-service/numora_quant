@@ -400,3 +400,22 @@ def test_preset_setting_bernama(tmp_path):
     assert gmm_store.read_presets(tmp_path, "fitur") == {"a": {"Use_VP": True}}
     assert gmm_store.write_preset(tmp_path, "fitur", "a", None) == []
     assert gmm_store.read_presets(tmp_path, "chart") == {"a": {"Ind_VP": True}}
+
+
+def test_entry_di_candle_berikutnya(tmp_path):
+    from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes as ss
+    ret = pd.Series([0.01, -0.02, np.nan])
+    assert np.allclose(dt.entry_net(ret, "long", 0.1).iloc[:2], [0.009, -0.021])
+    assert np.allclose(dt.entry_net(ret, "short", 0.1).iloc[:2], [-0.011, 0.019])
+    count, win, mean, total = dt.entry_stats(dt.entry_net(ret, "short", 0.1))
+    assert (count, win) == (2, 0.5) and np.isclose(total, 0.008) and np.isclose(mean, 0.004)
+    assert dt.entry_stats(pd.Series([np.nan]))[0] == 0
+
+    days = pd.DataFrame({"date": ["2024-01-01", "2024-01-02"], "open": [100.0, 110], "high": [112.0, 121],
+                         "low": [99.0, 104], "close": [110.0, 105]})
+    opts = dict(period=30, cvd=False, cvd_line=False, cvd_percent=False, tpo=False, vp=False, delta=False,
+                after=dt.next_candle(days, 1440)[:1], after_real=True, entry="short", entry_net=[0.0445])
+    fig = ss.figure(tmp_path, dt.from_open(days.iloc[:1]), [100.0], [1.0], 1, 10, 1440, 25.0, opts)
+    trade = next(t for t in fig.data if t.name == "Entry")
+    assert np.allclose(trade.y, [10.0, 5.0]) and trade.marker.symbol[0] == "triangle-down"
+    assert "S +4.45%" in fig.layout.xaxis.ticktext[0]

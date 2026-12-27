@@ -77,6 +77,8 @@ class GMM_State(rx.State):
     Use_Next_Pct : bool = False
     Use_Next_Low : bool = False    # hasil saja: low berikutnya < low ini
     Use_Next_High: bool = False    # hasil saja: high berikutnya > high ini
+    Entry_Side  : str = "Mati"     # simulasi entry di session berikutnya: "Long" / "Short"
+    Entry_Cost  : str = "0.1"      # biaya bolak-balik, %
     Preset_Name_Fitur: str = ""
     Preset_Name_Chart: str = ""
     Presets_Fitur: list[str] = []
@@ -197,7 +199,8 @@ class GMM_State(rx.State):
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
                   "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
                   "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit",
-                  "Ind_Next", "Ind_Next_Pos", "Ind_Next_Fill", "CVD_Step")
+                  "Ind_Next", "Ind_Next_Pos", "Ind_Next_Fill", "CVD_Step",
+                  "Entry_Side", "Entry_Cost")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_CVD_Pos, self.Use_CVD_Sign, self.Use_TPO, self.Use_VP,
@@ -322,7 +325,8 @@ class GMM_State(rx.State):
             self._persist()
             if name == "CVD_Step":
                 self.Pick_CVD = ALL          # label rentang lama tidak berlaku lagi
-            if name in ("CVD_Step", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio") and self._result:
+            if name in ("CVD_Step", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max", "Momentum_Min", "Pin_Ratio",
+                        "Entry_Side", "Entry_Cost") and self._result:
                 self._paint()
                 self._build_table()
                 self.Version += 1
@@ -496,7 +500,11 @@ class GMM_State(rx.State):
             limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
         opts = self._indicator_opts()
         opts["tpo_boxes"], opts["combine"] = self.Ind_TPO_Shape == "Kotak TPO", self.Ind_Combine
-        if self.Ind_Next:
+        side = self._entry_side()
+        if side:
+            opts["entry"] = side
+            opts["entry_net"] = self._entry_net().loc[part.index].tolist()
+        if self.Ind_Next or side:                    # entry digambar di candle berikutnya
             following = dict(zip(days.index, dt.next_candle(days, self.Result_TF)))
             opts["after"] = [following[i] for i in part.index]
             opts["after_real"] = self.Ind_Next_Pos == "Harga asli"
@@ -512,6 +520,36 @@ class GMM_State(rx.State):
         return session_shapes.figure(DATA_DIR_BASE, part, days.loc[part.index, "open"].tolist(),
                                      days.loc[part.index, "prob"].tolist(), start + 1, size, self.Result_TF,
                                      limit, opts)
+
+    def _entry_side(self) -> str:
+        return {"Long": "long", "Short": "short"}.get(self.Entry_Side, "")
+
+    def _entry_cost(self) -> float:
+        return max(self._number(self.Entry_Cost, 0.1), 0.0)
+
+    def _entry_net(self) -> pd.Series:
+        ret = dt.next_return(self._result["days"], self.Result_TF)
+        return dt.entry_net(ret, self._entry_side(), self._entry_cost())
+
+    @rx.var
+    def Entry_Summary(self) -> str:
+        """Hasil simulasi entry: candle terfilter, bagian uji-nya, dan semua candle."""
+        _ = self.Version
+        listed = self._listed()
+        if not self._entry_side() or listed.empty:
+            return ""
+        days, net = self._result["days"], self._entry_net()
+        unseen = listed.index[~days.loc[listed.index, "train"].astype(bool)]
+
+        def text(values: pd.Series) -> str:
+            count, win, mean, total = dt.entry_stats(values)
+            if not count:
+                return "belum ada"
+            return f"{count} entry, untung {win:.1%}, rata-rata {mean:+.3%}, total {total:+.1%}"
+
+        return (f"Entry {self.Entry_Side} di open session berikutnya, keluar di close, biaya {self._entry_cost():g}%. "
+                f"Terfilter: {text(net.loc[listed.index])}. Terfilter di luar tahun latih: {text(net.loc[unseen])}. "
+                f"Semua candle: {text(net)}.")
 
     @rx.var
     def Next_Summary(self) -> str:
@@ -758,6 +796,10 @@ class GMM_State(rx.State):
         breaks = self._breaks()
         for side, label, _ in breaks:
             head += [f"% {side} berikutnya {'<' if side == 'low' else '>'} {side} ini", f"% {side} berikutnya tidak"]
+        entry = self._entry_net() if self._entry_side() else None
+        if entry is not None:
+            head += [f"{self.Entry_Side} % untung", f"{self.Entry_Side} rata-rata bersih",
+                     f"{self.Entry_Side} total bersih"]
         if self.Has_Shape:
             head += ([] if returns else ["% hijau"]) + [f"% {name.lower()}" for name in patterns]
         if self.Has_Prev:
@@ -789,6 +831,9 @@ class GMM_State(rx.State):
             for _, _, broke in breaks:
                 share = broke[g.index].dropna()
                 row += [f"{share.mean():.1%}", f"{1 - share.mean():.1%}"] if len(share) else ["-", "-"]
+            if entry is not None:
+                count, win, mean, total = dt.entry_stats(entry[g.index])
+                row += [f"{win:.1%}", f"{mean:+.3%}", f"{total:+.1%}"] if count else ["-", "-", "-"]
             if self.Has_Shape:
                 if not returns:
                     row.append(f"{(g['close'] > g['open']).mean():.0%}")
@@ -839,6 +884,11 @@ class GMM_State(rx.State):
                                     "Persen candle yang candle SESUDAHNYA menembus low ke bawah / high ke atas. "
                                     "'Tidak' = tidak menembus. Baru diketahui setelah candle berikutnya, jadi tidak "
                                     "dipakai untuk mengelompokkan."])
+        if entry is not None:
+            self.Guide_Rows.append([f"{self.Entry_Side} % untung / rata-rata / total bersih",
+                                    f"{self.Entry_Side} di open candle SESUDAH candle kelompok ini, keluar di close-nya, "
+                                    f"dikurangi biaya {self._entry_cost():g}% per entry. Total = hasil tiap entry "
+                                    "dijumlah, tanpa compounding. Angka ini memakai seluruh data, termasuk tahun latih."])
         if self.Has_Shape:
             if not self.Has_Return:
                 self.Guide_Rows.append(["% hijau", "Persen candle dengan close > open. Angka ini cenderung 0% atau "
@@ -1143,6 +1193,9 @@ def _panel() -> rx.Component:
         _section("Session berikutnya"),
         _switch("Berikutnya + / -", "Use_Next_Sign", "Hasil saja, bukan fitur model"),
         _switch("Berikutnya %", "Use_Next_Pct", "Hasil saja, bukan fitur model"),
+        _segmented("Entry di session berikutnya", "Entry_Side", ["Mati", "Long", "Short"]),
+        rx.cond(GMM_State.Entry_Side != "Mati",
+                _number_row("Biaya bolak-balik", "Entry_Cost", "%, fee + slippage")),
     )
     delta = _card(
         "Volume & Delta", "diff",
@@ -1471,6 +1524,7 @@ def _shapes() -> rx.Component:
                         size="1", color_scheme="amber")),
         rx.cond(s.Shape_Panel, _indicator_panel()),
         rx.cond(s.Next_Summary != "", rx.text(s.Next_Summary, size="2")),
+        rx.cond(s.Entry_Summary != "", rx.text(s.Entry_Summary, size="2", weight="medium")),
         rx.box(rx.plotly(data=s.Shape_Figure, width="100%",
                          config={"displaylogo": False, "scrollZoom": False}),
                width="100%", border="1px solid #2b2b43", border_radius="8px", overflow="hidden"),

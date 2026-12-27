@@ -422,6 +422,22 @@ def _following(values: pd.Series, date: pd.Series, tf: int) -> pd.Series:
     return values.loc[order].shift(-1).where(follows).reindex(values.index)
 
 
+def entry_net(ret: pd.Series, side: str, cost_pct: float) -> pd.Series:
+    """Hasil bersih entry di open candle berikutnya, keluar di close-nya (pecahan).
+
+    ``ret`` = keluaran next_return; ``side`` "long" / "short"; ``cost_pct`` = biaya bolak-balik dalam persen.
+    """
+    return (ret if side == "long" else -ret) - cost_pct / 100
+
+
+def entry_stats(net: pd.Series) -> tuple[int, float, float, float]:
+    """(jumlah entry, porsi untung, rata-rata, total dijumlah); candle tanpa hasil tidak dihitung."""
+    net = net.dropna()
+    if net.empty:
+        return 0, float("nan"), float("nan"), float("nan")
+    return len(net), float((net > 0).mean()), float(net.mean()), float(net.sum())
+
+
 def next_candle(days: pd.DataFrame, tf: int) -> list:
     """Per baris: (date, open, high, low, close) candle berikutnya, None bila belum ada / bolong.
 
