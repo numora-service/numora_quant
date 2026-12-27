@@ -378,7 +378,7 @@ def Deep_Chart(
             delta_results = _segmented(ticks_delta, window_minutes, False) if whole else _per_segment(ticks_delta)
             fig = VP_Segment_Figure(fig, delta_results, delta_minutes, 1, mode="delta",
                                     source=delta_source, va_percent=va_pct, colors=delta_colors,
-                                    place=_place("delta", delta_results, delta_minutes), leftward=merge)
+                                    place=_place("delta", delta_results, delta_minutes), merged=merge)
 
         # 3) Developing (POC/VAH/VAL yang berkembang sepanjang sesi)
         if dev_tpo:

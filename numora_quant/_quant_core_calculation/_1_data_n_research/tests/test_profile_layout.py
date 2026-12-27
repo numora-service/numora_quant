@@ -123,3 +123,10 @@ def test_view_candles_shows_only_latest():
     lo = pd.Timestamp(full.layout.xaxis.range[0])
     first = pd.Timestamp(resampled["datetime"].iloc[0])
     assert first - pd.Timedelta(minutes=40) < lo < first
+
+
+def test_delta_bars_all_point_left():
+    for merge in (False, True):
+        fig, _ = _chart(Merge_VP_Delta=merge)
+        widths = [w for t in fig.data if t.name == "VP Delta" for w in t.x]
+        assert widths and max(widths) <= 0

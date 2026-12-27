@@ -664,7 +664,7 @@ def _profile_stats(prices: list, vols: list, va_percent: float = 70.0):
 def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1,
                       lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None,
                       mode: str = "split", source: str = "candle", va_percent: float = 70.0, styles=None,
-                      colors: dict | None = None, place=None, leftward: bool = False) -> go.Figure:
+                      colors: dict | None = None, place=None, merged: bool = False) -> go.Figure:
     """Volume Profile per segmen / per session.
 
     mode:
@@ -673,10 +673,10 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
                 Bear dari candle merah (source="candle"), masing-masing dengan
                 POC / VAH / VAL sendiri + zona Value Area. Bear di separuh kiri
                 segmen, Bull di separuh kanan.
-      "delta" : Bull - Bear per level harga (hijau ke kanan, merah ke kiri dari garis tengah).
+      "delta" : Bull - Bear per level harga, semua batang ke kiri (hijau positif, merah negatif).
     source: "candle" (volume menurut arah candle) atau "aggressor" (aggTrades).
     place: tata letak berjarak (lihat figures/profile_layout.py).
-    leftward: delta semua ke kiri dari sumbu VP (dipakai saat digabung dengan VP).
+    merged: delta berbagi sumbu dengan VP (tanpa sorotan kuning POC delta).
     lines_only: hanya garis POC/VAH/VAL (+ zona VA untuk split), tanpa histogram.
     """
     fig = target_fig
@@ -771,17 +771,16 @@ def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes:
         if mode == "delta" and not lines_only:
             deltas = [b - s_ for b, s_ in zip(bull, bear)]
             dmax   = max(abs(d) for d in deltas) or 1.0
-            half_w = width_ms if leftward else width_ms / 2.0
-            center = base + pd.Timedelta(milliseconds=half_w)
+            center = base + pd.Timedelta(milliseconds=width_ms)     # sumbu di kanan, batang ke kiri
             poc_d  = prices[max(range(n), key=lambda i: abs(deltas[i]))]
             up_c   = _hex_rgba(colors["bull"], 0.60) if colors else "rgba(38,166,154,0.60)"
             down_c = _hex_rgba(colors["bear"], 0.60) if colors else "rgba(229,57,53,0.60)"
             fig.add_trace(go.Bar(
                 name="VP Delta", orientation="h", y=y,
-                x=[(-abs(d) if leftward else d) / dmax * half_w for d in deltas], base=[center] * n,
+                x=[-abs(d) / dmax * width_ms for d in deltas], base=[center] * n,
                 width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
                 marker=dict(color=[
-                    "rgba(242,255,56,0.60)" if p == poc_d and not leftward else (up_c if d >= 0 else down_c)
+                    "rgba(242,255,56,0.60)" if p == poc_d and not merged else (up_c if d >= 0 else down_c)
                     for p, d in zip(prices, deltas)]),
             ), row=1, col=col_index)
             fig.add_shape(type="line", xref=ax(), yref=ay(), x0=center, x1=center,
@@ -822,7 +821,7 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
     lebar footprint) dan disusun ke kanan mulai dari slot `first_slot`:
       VP     : histogram volume total + garis POC / VAH / VAL
       TPO    : histogram TPO + angka per level + garis POC / VAH / VAL
-      Delta  : delta (Bull - Bear) per level, hijau ke kanan, merah ke kiri
+      Delta  : delta (Bull - Bear) per level, semua ke kiri (hijau positif, merah negatif)
     """
     fig = target_fig
     prices = item.get("Price_Index", [])
@@ -925,10 +924,10 @@ def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index:
         dmax = max((abs(d) for d in deltas), default=0.0)
         if dmax > 0:
             x0 = slot_start()
-            center = x0 + pd.Timedelta(milliseconds=usable / 2.0)
-            kscale = (usable / 2.0) / dmax
+            center = x0 + pd.Timedelta(milliseconds=usable)
+            kscale = usable / dmax
             fig.add_trace(go.Bar(
-                name="Session Delta", orientation="h", y=y, x=[d * kscale for d in deltas], base=[center] * n,
+                name="Session Delta", orientation="h", y=y, x=[-abs(d) * kscale for d in deltas], base=[center] * n,
                 width=tick * 0.95, showlegend=False,
                 marker=dict(color=[(_hex_rgba(delta_colors["bull"], 0.7) if delta_colors else "rgba(38,166,154,0.7)") if d >= 0
                                    else (_hex_rgba(delta_colors["bear"], 0.7) if delta_colors else "rgba(229,57,53,0.7)") for d in deltas]),

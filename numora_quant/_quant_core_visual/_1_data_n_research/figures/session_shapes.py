@@ -190,14 +190,11 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
 
             if name == "delta":
                 peak = max((abs(d) for d in delta), default=0) or 1.0
-                # gabung: semua batang ke kiri dari sumbu VP, warna menunjukkan tanda delta
-                middle = left + room if combine else left + room / 2
-                reach = room if combine else room / 2
+                # semua batang ke kiri dari sumbu di kanan slot, warna menunjukkan tanda delta
+                middle = left + room
                 # "+ / -": hanya arah, semua batang sama panjang
                 lengths = [float(np.sign(d)) if opts.get("delta_sign") else d / peak for d in delta]
-                if combine:
-                    lengths = [-abs(v) for v in lengths]
-                bar([v * reach for v in lengths], [middle] * len(y),
+                bar([-abs(v) * room for v in lengths], [middle] * len(y),
                     [UP if d >= 0 else DOWN for d in delta],
                     [f"{date}<br>harga {v:,.0f}<br>delta {d:,.1f}" for v, d in zip(levels, delta)])
                 shapes.append(dict(type="line", xref="x", yref="y", x0=middle, x1=middle, y0=y[0], y1=y[-1],
