@@ -115,6 +115,7 @@ def indicator_settings(opts: dict) -> dict:
         Gap_Candle          = opts["Gap_Candle"],
         Merge_VP_Delta            = opts["Merge_VP_Delta"],
         TPO_Form           = opts["TPO_Form"],
+        View_Candles       = opts.get("View_Candles", 0),
     )
 
 
@@ -314,6 +315,7 @@ class Chart_State(rx.State):
     Day_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
     Day_Merge_VP_Delta        : bool  = False    # gabung VP + Delta di kiri candle
     Day_TPO_Form       : str   = "bars"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Day_View_Candles    : int  = 0    # candle yang tampil sekaligus, 0 = semua
     Day_Candle_Custom    : bool  = False
     Day_Candle_Up_Body : str = "#26A69A"
     Day_Candle_Up_Border : str = "#26A69A"
@@ -415,6 +417,7 @@ class Chart_State(rx.State):
     Hr_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
     Hr_Merge_VP_Delta        : bool  = True    # gabung VP + Delta di kiri candle
     Hr_TPO_Form       : str   = "boxes"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Hr_View_Candles    : int  = 8    # candle yang tampil sekaligus, 0 = semua
     Hr_Candle_Custom    : bool  = False
     Hr_Candle_Up_Body : str = "#26A69A"
     Hr_Candle_Up_Border : str = "#26A69A"
@@ -516,6 +519,7 @@ class Chart_State(rx.State):
     Mn_Gap_Candle      : bool  = True     # profil di samping candle, tidak menimpa
     Mn_Merge_VP_Delta        : bool  = True    # gabung VP + Delta di kiri candle
     Mn_TPO_Form       : str   = "boxes"   # "bars" (histogram) | "boxes" (kotak TPO)
+    Mn_View_Candles    : int  = 0    # candle yang tampil sekaligus, 0 = semua
     Mn_Candle_Custom    : bool  = False
     Mn_Candle_Up_Body : str = "#26A69A"
     Mn_Candle_Up_Border : str = "#26A69A"
@@ -925,6 +929,7 @@ class Chart_State(rx.State):
             Gap_Candle=self.Day_Gap_Candle,
             Merge_VP_Delta=self.Day_Merge_VP_Delta,
             TPO_Form=self.Day_TPO_Form,
+            View_Candles=self.Day_View_Candles,
             VP_Mode=self.Day_VP_Mode,
             VP_Source=self.Day_VP_Source,
             Show_CVD=self.Day_Show_CVD,
@@ -1029,6 +1034,7 @@ class Chart_State(rx.State):
             Gap_Candle=self.Hr_Gap_Candle,
             Merge_VP_Delta=self.Hr_Merge_VP_Delta,
             TPO_Form=self.Hr_TPO_Form,
+            View_Candles=self.Hr_View_Candles,
             VP_Mode=self.Hr_VP_Mode,
             VP_Source=self.Hr_VP_Source,
             Show_CVD=self.Hr_Show_CVD,
@@ -1133,6 +1139,7 @@ class Chart_State(rx.State):
             Gap_Candle=self.Mn_Gap_Candle,
             Merge_VP_Delta=self.Mn_Merge_VP_Delta,
             TPO_Form=self.Mn_TPO_Form,
+            View_Candles=self.Mn_View_Candles,
             VP_Mode=self.Mn_VP_Mode,
             VP_Source=self.Mn_VP_Source,
             Show_CVD=self.Mn_Show_CVD,
@@ -1312,8 +1319,8 @@ class Chart_State(rx.State):
                   "Sub_Footprint", "Sub_TPO", "Sub_VP", "Sub_Delta", "Show_CVD", "Show_Footprint", "Show_Subplot", "Sub_Imbalance", "Show_Imb_Zone", "Candle_Custom",
                   "Gap_Candle", "Merge_VP_Delta")
     _INT_OPTS = ("TPO_Ticks", "VP_Ticks", "FP_Ticks", "Delta_Ticks", "TPO_Sub_Ticks", "VP_Sub_Ticks", "FP_Sub_Ticks", "Delta_Sub_Ticks",
-                 "TF_Min", "Imb_Pct", "FP_Text_Size")
-    _INT_RANGE = {"TF_Min": (1, 1440), "Imb_Pct": (100, 2000), "FP_Text_Size": (7, 18)}
+                 "TF_Min", "Imb_Pct", "FP_Text_Size", "View_Candles")
+    _INT_RANGE = {"View_Candles": (0, 1440), "TF_Min": (1, 1440), "Imb_Pct": (100, 2000), "FP_Text_Size": (7, 18)}
     _FLOAT_OPTS = {f"{p}{k}_{a}": r for p in ("", "VP_") for k in ("POC", "VAH", "VAL")
                    for a, r in (("Opacity", (0.05, 1.0)), ("Width", (0.5, 6.0)))}
     _FLOAT_OPTS.update({f"{c}_{k}_Opacity": (0.0, 1.0) for c in ("Candle", "CVD") for k in ("Body", "Border", "Wick")})
@@ -1604,7 +1611,7 @@ def Drill_Charts() -> rx.Component:
             Chart_Options("Hr", "chart per jam"),
             rx.plotly(
                 data=Chart_State.Hour_Figures,
-                height="600px", width="100%",
+                height="700px", width="100%",
                 on_click=lambda pts: Chart_State.set_Drill_Hour_from_click(pts),
                 config={"scrollZoom": False, "displaylogo": False},
             ),

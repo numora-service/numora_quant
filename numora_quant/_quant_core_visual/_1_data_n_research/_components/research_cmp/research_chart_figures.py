@@ -487,7 +487,33 @@ def Deep_Chart(
     # Warna candle kustom (setting Umum); tanpa itu tampilan bawaan tidak berubah
     apply_candle_style(fig, TPO_Settings.get("Candle_Style"))
 
+    fit_candle_axis(fig, DataFrame_Resample["datetime"], TPO_Settings)
+
     return fig
+
+
+def fit_candle_axis(fig: go.Figure, times, settings: dict) -> None:
+    """Chart jam / menit (satu candle per segmen): sumbu pas di candle pertama dan terakhir.
+
+    Tanpa ini Plotly menambah bantalan ~5% sehingga ada ruang kosong di tepi. Bila View_Candles
+    diisi, tampilan awal hanya N candle terbaru dan sisanya digeser (pan).
+    """
+    times = pd.to_datetime(times).reset_index(drop=True)
+    if len(times) < 2:
+        return
+    step = times.diff().min()
+    if step * 1.5 < pd.Timedelta(minutes=float(settings.get("Segment_Minutes", 1440.0))):
+        return      # chart hari: satu segmen berisi banyak candle
+    count = int(settings.get("View_Candles", 0) or 0)
+    limited = 0 < count < len(times)
+    right = 0.55 if settings.get("Gap_Candle", True) else 1.05      # tata letak lama melebar ke kanan
+    fig.update_xaxes(range=[times.iloc[-count if limited else 0] - step * 0.55,
+                            times.iloc[-1] + step * right], col=1)
+    if len(fig._grid_ref or []) > 1:                # CVD ikut tergeser bersama chart harga
+        fig.update_xaxes(matches="x", row=2, col=1)
+    fig.update_xaxes(automargin="height")           # label tanggal tidak menambah margin kiri
+    if limited:
+        fig.update_layout(dragmode="pan")
 
 
 

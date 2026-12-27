@@ -111,3 +111,15 @@ def test_old_saved_settings_take_new_hour_layout():
     out = upgrade_settings(old)
     assert "Hr_Show_TPO" not in out and "Hr_VP_Style" not in out and out["Day_Show_TPO"] is False
     assert upgrade_settings(dict(old, Hr_TPO_Form="bars"))["Hr_Show_TPO"] is False
+
+
+def test_view_candles_shows_only_latest():
+    fig, resampled = _chart(View_Candles=2)
+    lo, hi = (pd.Timestamp(v) for v in fig.layout.xaxis.range)
+    times = pd.to_datetime(resampled["datetime"])
+    assert times.iloc[-3] < lo < times.iloc[-2] and hi > times.iloc[-1]
+    assert fig.layout.dragmode == "pan"
+    full, resampled = _chart(View_Candles=0)
+    lo = pd.Timestamp(full.layout.xaxis.range[0])
+    first = pd.Timestamp(resampled["datetime"].iloc[0])
+    assert first - pd.Timedelta(minutes=40) < lo < first

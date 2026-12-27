@@ -242,7 +242,8 @@ def _panel(State, prefix: str) -> rx.Component:
 
     general = card(
         "Umum", "sliders-horizontal",
-        *([section("Timeframe"), number("Candle (menit)", "TF_Min", 1, 1440, "Bebas 1-1440")] if drill else []),
+        *([section("Timeframe"), number("Candle (menit)", "TF_Min", 1, 1440, "Bebas 1-1440"),
+           number("Candle tampil", "View_Candles", 0, 1440, "0 = semua, geser chart untuk lainnya")] if drill else []),
         *([section("Banyak nomor"),
            segmented("Indikator", "Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")]),
            segmented("Panel session", "Sub_Multi_Mode", [("Gabung", "aggregate"), ("Pisah per nomor", "separate")])]
