@@ -144,6 +144,9 @@ class GMM_State(rx.State):
     Ind_CVD     : bool = False
     Ind_CVD_Style : str = "Candle"
     Ind_CVD_Unit : str = "% volume"
+    Ind_Next    : bool = False     # gambar candle berikutnya di samping tiap candle
+    Ind_Next_Pos : str = "Harga asli"
+    Ind_Next_Fill : str = "0.1"    # opacity isi body candle berikutnya (0-1)
     _chart_ticks: dict = {}
     Has_Zero    : bool = False     # ada candle dengan close = open
     Pick_Return : str = ALL
@@ -187,7 +190,8 @@ class GMM_State(rx.State):
                   "Ind_TPO", "Ind_TPO_Ticks", "Ind_TPO_Lines", "Ind_TPO_Median", "Ind_TPO_Dev",
                   "Ind_VP", "Ind_VP_Ticks", "Ind_VP_Mode", "Ind_VP_Source", "Ind_VP_Lines", "Ind_VP_Dev",
                   "Ind_Delta", "Ind_Delta_Ticks", "Ind_Delta_Source", "Ind_Delta_Style",
-                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit", "CVD_Step")
+                  "Ind_CVD", "Ind_CVD_Style", "Ind_CVD_Unit",
+                  "Ind_Next", "Ind_Next_Pos", "Ind_Next_Fill", "CVD_Step")
 
     def _features(self) -> list[str]:
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_CVD_Pos, self.Use_CVD_Sign, self.Use_TPO, self.Use_VP,
@@ -478,6 +482,16 @@ class GMM_State(rx.State):
             # profil butuh tinggi: skala mengikuti candle di halaman ini
             limit = float(max(part["high"].max(), -part["low"].min(), 0.1)) * 1.08
         opts = self._indicator_opts()
+        if self.Ind_Next:
+            following = dict(zip(days.index, dt.next_candle(days, self.Result_TF)))
+            opts["after"] = [following[i] for i in part.index]
+            opts["after_real"] = self.Ind_Next_Pos == "Harga asli"
+            opts["after_fill"] = min(max(self._number(self.Ind_Next_Fill, 0.1), 0.0), 1.0)
+            # candle berikutnya juga harus muat di skala
+            for k, row in zip(part.index, opts["after"]):
+                if row is not None:
+                    base = days.loc[k, "open"] if opts["after_real"] else row[1]
+                    limit = float(max(limit, (row[2] / base - 1) * 105, (1 - row[3] / base) * 105))
         if self.Use_Next_Sign or self.Use_Next_Pct:
             opts["next"] = dt.next_return(days, self.Result_TF).loc[part.index].tolist()
             opts["next_sign"], opts["next_pct"] = self.Use_Next_Sign, self.Use_Next_Pct
@@ -1219,6 +1233,13 @@ def _indicator_panel() -> rx.Component:
                 _section("Opsi"), _segmented("Bentuk", "Ind_CVD_Style", ["Candle", "Garis", "+ / -"]),
                 _segmented("Satuan", "Ind_CVD_Unit", ["% volume", "BTC"])),
     )
+    following = _card(
+        "Candle berikutnya", "arrow-right",
+        _section("Tampil"), _switch("Show Candle", "Ind_Next", "Di kanan tiap candle"),
+        options(s.Ind_Next,
+                _section("Opsi"), _segmented("Posisi", "Ind_Next_Pos", ["Harga asli", "Open di 0"]),
+                _number_row("Opacity isi", "Ind_Next_Fill", "0 - 1")),
+    )
     return rx.box(
         rx.flex(
             rx.text("Setting indikator session", size="3", weight="bold"),
@@ -1227,7 +1248,7 @@ def _indicator_panel() -> rx.Component:
             align="center", gap="3", width="100%", flex_shrink="0",
         ),
         _preset_bar("chart"),
-        rx.flex(tpo, volume, delta, cvd, direction="row", gap="8px", flex="1", min_height="0",
+        rx.flex(tpo, volume, delta, cvd, following, direction="row", gap="8px", flex="1", min_height="0",
                 width="100%", overflow_x="auto", overflow_y="hidden", align="stretch"),
         **_DOCK_STYLE,
     )

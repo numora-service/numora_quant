@@ -50,6 +50,10 @@ def locate(data_dir, date: str, tf: int) -> tuple[str, int, str] | None:
     return (str(path), path.stat().st_mtime_ns, start) if path.exists() else None
 
 
+def _fade(color: str, alpha: float) -> str:
+    return f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},{alpha})"
+
+
 def cvd_path(df: pd.DataFrame, percent: bool) -> np.ndarray:
     """CVD dari awal candle (mulai 0), sama rumusnya dengan subplot CVD Research."""
     cvd = np.concatenate([[0.0], np.cumsum(2 * df["taker_buy_base_asset_volume"].to_numpy()
@@ -84,26 +88,43 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                         + ([f"{(abs(v) if opts.get('next_sign', True) else v) * 100:{'' if opts.get('next_sign', True) else '+'}.2f}%"]
                            if opts.get("next_pct") else []))
         marks.append((text, UP if v > 0 else DOWN if v < 0 else "#787b86"))
-    wide = 0.6 if not panels else 0.1
+    after = opts.get("after")         # candle berikutnya per baris (None = tidak digambar)
+    half = 1.0 if after is None else 0.48     # lebar satu candle di dalam slotnya
+    wide = (0.6 if not panels else 0.1) * (1.0 if after is None or panels else 1.15)
     offset = 0.0 if not panels else -0.38
     step = 0.78 / max(len(panels), 1)
-    shapes, wick_x, wick_y = [], {UP: [], DOWN: []}, {UP: [], DOWN: []}
-    body = {UP: [], DOWN: []}
+    shapes, wick_x, wick_y = [], {}, {}
+    body = {}                                 # (warna, berikutnya?) -> batang
     cvd_values = []
 
     def line(x0, x1, y, color, dash="solid"):
         shapes.append(dict(type="line", xref="x", yref="y", x0=x0, x1=x1, y0=y, y1=y,
                            line=dict(color=color, width=1, dash=dash)))
 
-    for n, (date, h, l, c, o, p) in zip(number, zip(candles["date"], candles["high"], candles["low"],
-                                                      candles["close"], raw_open, prob)):
-        color = UP if c >= 0 else DOWN
-        x = n + offset
-        body[color].append((x, c, f"{date}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%"
-                                   f"<br>probabilitas {p:.0%}"
-                                   + (f"<br>session berikutnya {marks[n - first][0]}" if marks else "")))
-        wick_x[color] += [x, x, None]
-        wick_y[color] += [l, h, None]
+    items = []      # (pusat, nomor, tanggal, harga dasar %, open %, high %, low %, close %, p, berikutnya?)
+    for k, (n, (date, h, l, c, o, p)) in enumerate(zip(number, zip(candles["date"], candles["high"], candles["low"],
+                                                                   candles["close"], raw_open, prob))):
+        items.append((n if after is None else n - 0.25, n, date, o, 0.0, h, l, c, p, False))
+        if after is None or after[k] is None:
+            continue
+        date2, o2, h2, l2, c2 = after[k]
+        base = o if opts.get("after_real", True) else o2     # harga asli vs open sejajar di 0
+        pct = [(v / base - 1) * 100 for v in (o2, h2, l2, c2)]
+        items.append((n + 0.25, n, date2, base, *pct, p, True))
+
+    for center, n, date, o, op, h, l, c, p, ghost in items:
+        X = lambda x: center + (x - n) * half       # posisi di slot -> posisi di setengah slot
+        color = UP if c >= op else DOWN
+        x = X(n + offset)
+        text = f"{date}<br>high {h:+.2f}% | low {l:+.2f}% | close {c:+.2f}%"
+        if ghost:
+            text = f"Berikutnya: {text}<br>open {op:+.2f}% | return {((100 + c) / (100 + op) - 1):+.2%}"
+        else:
+            text += f"<br>probabilitas {p:.0%}" + (f"<br>session berikutnya {marks[n - first][0]}" if marks else "")
+        body.setdefault((color, ghost), []).append((x, op, c - op, text))
+        # sumbu tidak menembus isi body yang transparan
+        wick_x.setdefault(color, []).extend([x, x, None, x, x, None])
+        wick_y.setdefault(color, []).extend([l, min(op, c), None, max(op, c), h, None])
         where = locate(data_dir, date, tf) if (panels or show_cvd) else None
         if not where:
             continue
@@ -113,8 +134,8 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
         for k, name in enumerate(panels):
             r = _profile(*where, tf, opts[f"{name}_ticks"], opts["period"], developing)
             row = r["row_size"]
-            left = n - 0.28 + k * step
-            room = step * 0.9
+            left = X(n - 0.28 + k * step)
+            room = step * 0.9 * half
             height = float(row / o * 100) * 0.92
             volume = r["VP_Values"]
             if name == "tpo":
@@ -178,34 +199,35 @@ def figure(data_dir, candles: pd.DataFrame, raw_open: list, prob: list, first: i
                                                    shape="hv")), row=1, col=1)
         if show_cvd:
             path = cvd_path(_minutes(*where, tf), opts["cvd_percent"])
-            cvd_values.append((n, date, path))
+            cvd_values.append((center, date, path))
 
-    for color in (UP, DOWN):
-        if not body[color]:
-            continue
-        fig.add_trace(go.Scatter(x=wick_x[color], y=wick_y[color], mode="lines", hoverinfo="skip",
+    for color, xs in wick_x.items():
+        fig.add_trace(go.Scatter(x=xs, y=wick_y[color], mode="lines", hoverinfo="skip",
                                  line=dict(color=color, width=1.5)), row=1, col=1)
-        xs, closes, hover = zip(*body[color])
-        fig.add_trace(go.Bar(x=list(xs), y=list(closes), width=wide, hovertext=list(hover), hoverinfo="text",
-                             marker=dict(color=color, line=dict(color=color, width=1.5))), row=1, col=1)
+    for (color, ghost), bars in body.items():
+        xs, bases, heights, hover = zip(*bars)
+        fill = _fade(color, opts.get("after_fill", 0.1)) if ghost else color
+        fig.add_trace(go.Bar(x=list(xs), y=list(heights), base=list(bases), width=wide, hovertext=list(hover),
+                             hoverinfo="text", marker=dict(color=fill, line=dict(color=color, width=1.5))),
+                      row=1, col=1)
 
     unit = "%" if opts["cvd_percent"] else ""
-    for n, date, path in cvd_values:
+    for n, date, path in cvd_values:      # n = pusat candle
         color = UP if path[-1] >= 0 else DOWN
         hover = f"{date}<br>CVD akhir {path[-1]:,.2f}{unit} | maks {path.max():,.2f}{unit} | min {path.min():,.2f}{unit}"
         if opts.get("cvd_sign"):          # hanya arah CVD penutupan, semua batang sama tinggi
-            fig.add_trace(go.Bar(x=[n], y=[float(np.sign(path[-1]))], width=0.4, marker=dict(color=color),
+            fig.add_trace(go.Bar(x=[n], y=[float(np.sign(path[-1]))], width=0.4 * half, marker=dict(color=color),
                                  hovertext=[hover], hoverinfo="text"), row=2, col=1)
         elif opts["cvd_line"]:
             every = max(len(path) // CVD_POINTS, 1)
             part = np.append(path[::every], path[-1])
-            fig.add_trace(go.Scatter(x=np.linspace(n - 0.4, n + 0.4, len(part)).tolist(), y=part.tolist(),
+            fig.add_trace(go.Scatter(x=np.linspace(n - 0.4 * half, n + 0.4 * half, len(part)).tolist(), y=part.tolist(),
                                      mode="lines", line=dict(color=color, width=1.3), hovertext=hover,
                                      hoverinfo="text"), row=2, col=1)
         else:
             fig.add_trace(go.Scatter(x=[n, n], y=[float(path.min()), float(path.max())], mode="lines",
                                      line=dict(color=color, width=1.5), hoverinfo="skip"), row=2, col=1)
-            fig.add_trace(go.Bar(x=[n], y=[float(path[-1])], width=0.4, marker=dict(color=color),
+            fig.add_trace(go.Bar(x=[n], y=[float(path[-1])], width=0.4 * half, marker=dict(color=color),
                                  hovertext=[hover], hoverinfo="text"), row=2, col=1)
 
     fig.update_layout(shapes=shapes)

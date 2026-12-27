@@ -280,6 +280,23 @@ def test_indikator_session_di_grafik_bentuk(tmp_path):
     assert len(ss.figure(tmp_path, candles, [40000.0], [1.0], 1, 10, 1440, 5.0, off).data) == 2
 
 
+def test_gambar_candle_berikutnya(tmp_path):
+    from numora_quant._quant_core_visual._1_data_n_research.figures import session_shapes as ss
+    days = pd.DataFrame({"date": ["2024-01-01", "2024-01-02", "2024-01-04"], "open": [100.0, 110, 100],
+                         "high": [112.0, 121, 101], "low": [99.0, 104, 99], "close": [110.0, 105, 100]})
+    after = dt.next_candle(days, 1440)
+    assert after[0] == ("2024-01-02", 110, 121, 104, 105) and after[1] is None and after[2] is None
+    off = dict(period=30, cvd=False, cvd_line=False, cvd_percent=False, tpo=False, vp=False, delta=False)
+    candles = dt.from_open(days.iloc[:1])
+    for real, base, top in ((True, 10.0, 21.0), (False, 0.0, 12.0)):   # 12 = high candle ini
+        opts = {**off, "after": after[:1], "after_real": real, "after_fill": 0.1}
+        fig = ss.figure(tmp_path, candles, [100.0], [1.0], 1, 10, 1440, 25.0, opts)
+        ghost = next(t for t in fig.data if t.type == "bar" and str(t.marker.color).startswith("rgba"))
+        assert ghost.marker.color.endswith(",0.1)") and ghost.marker.line.color == ss.DOWN
+        assert ghost.base[0] == pytest.approx(base) and ghost.x[0] > 1
+        assert max(v for t in fig.data if t.type == "scatter" for v in t.y if v is not None) == pytest.approx(top)
+
+
 def test_arah_candle_berikutnya():
     days = pd.DataFrame({"date": ["2024-01-04", "2024-01-02", "2024-01-01"],     # 3 Januari bolong
                          "open": [10.0, 10.0, 10.0], "close": [12.0, 9.0, 11.0]})

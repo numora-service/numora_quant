@@ -422,6 +422,16 @@ def _following(values: pd.Series, date: pd.Series, tf: int) -> pd.Series:
     return values.loc[order].shift(-1).where(follows).reindex(values.index)
 
 
+def next_candle(days: pd.DataFrame, tf: int) -> list:
+    """Per baris: (date, open, high, low, close) candle berikutnya, None bila belum ada / bolong.
+
+    Hanya untuk digambar, tidak pernah menjadi fitur model.
+    """
+    cols = ("date", "open", "high", "low", "close")
+    after = pd.DataFrame({k: _following(days[k], days["date"], tf) for k in cols})
+    return [None if pd.isna(row[0]) else row for row in after.itertuples(index=False, name=None)]
+
+
 def next_break(days: pd.DataFrame, side: str, tf: int) -> pd.Series:
     """1 bila candle berikutnya menembus ``side`` candle ini ("low" = lebih rendah, "high" = lebih tinggi),
     0 bila tidak, NaN bila belum ada. Hasil masa depan: tidak pernah menjadi fitur model."""
