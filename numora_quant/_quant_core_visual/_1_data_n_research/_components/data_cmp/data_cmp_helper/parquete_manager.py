@@ -277,8 +277,6 @@ def normalize_exchange_columns(df: pd.DataFrame, exchange: str) -> pd.DataFrame:
 
         # Konversi ke Datetime
         df["datetime"] = pd.to_datetime(df["timestamp"], unit="ms")
-        if exchange.lower() == "hyperliquid":
-            df["datetime"] = df["datetime"].dt.floor("min")
         df = df.drop(columns=["timestamp"])
 
     return df

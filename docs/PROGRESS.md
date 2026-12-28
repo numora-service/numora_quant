@@ -81,7 +81,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 
 - 29 Des 2026: M0 ditumpuk di atas PR #10. Reflex tetap 0.9.11. CI memakai Python 3.14.
 - 29 Des 2026: kode lama tidak diformat ulang. Utangnya dicatat per file di `pyproject.toml`: 116 file
-  dengan pengecualian lint, 118 file dikecualikan dari pemeriksaan format, 7 modul dengan error mypy
+  dengan pengecualian lint, 118 file dikecualikan dari pemeriksaan format (saat M0 dibuat; menjadi 104 dan
+  107 setelah kode Hyperliquid dihapus), 7 modul dengan error mypy
   diabaikan, 9 modul lama boleh tanpa type hints. File baru di folder mana pun diperiksa penuh (ruff aturan
   E, F, W, I, B, UP, panjang baris 120; format; mypy dengan type hints wajib di lapisan kalkulasi, kecuali
   file tes). Batas coverage 60%.
@@ -91,6 +92,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   publik ini, jadi kunci itu dianggap bocor selamanya dan tidak boleh dipakai lagi.
 - 29 Des 2026 (pemilik): Hyperliquid belum dipakai. Fokus Binance. Kunci Hyperliquid lama dicabut, tidak
   diganti. Bila nanti Hyperliquid dipakai, buat API wallet baru dan simpan hanya di environment variable.
+- 29 Des 2026 (pemilik): kode terkait Hyperliquid dihapus. Yang dihapus: paket `numora_quant/exchange/`
+  (terminal lama, tidak dimuat aplikasi dan sebagian tidak bisa diimpor), `numora_quant/canvas.py` dan
+  `canvas_chart.py`, logo `assets/HYPE.png`, variabel Hyperliquid di `.env.example`, cabang pembulatan menit
+  khusus Hyperliquid di `parquete_manager.py`, dan kode yang dikomentari di `numora_quant.py`. Di sidebar,
+  logo diganti lambang sementara "NQ" dan judul dashboard menjadi "Numora Terminal".
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -106,9 +112,14 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   file (8 di antaranya file UI yang ikut terbaca lewat impor). Coverage `_quant_core_calculation` 65%.
 - Lima file cadangan bernama spasi (`... backup.py`) dikecualikan dari lint; salah satunya memakai nama yang
   tidak terdefinisi.
-- Tiga file aktif masih mengimpor paket `app` yang sudah tidak ada: `numora_quant/canvas_chart.py`,
-  `numora_quant/exchange/_state/terminal_state.py`, `numora_quant/exchange/_state/user_state.py`. Tidak ikut dimuat saat aplikasi
-  diimpor, tetapi akan gagal bila dipakai.
+- Sisa penyebutan setelah kode Hyperliquid dihapus: label ticker "HYPE" di `assets/chart.js`,
+  `numora_quant/chart.js`, dan `numora_quant/_components/chart/numora_chart_cmp.py` (komponen chart contoh
+  yang tidak dipakai aplikasi); satu file cadangan; dokumen `docs/blueprint/` yang masih memuat rencana lama.
+  Simbol Binance `HYPEUSDT` (tabel ukuran tick TPO dan Volume Profile, simbol bawaan pengunduh) tidak diubah.
+- Menu sidebar Dashboard (`/terminal/`) dan User Info (`/terminal/user`) menuju halaman yang belum ada
+  (sudah begitu sebelum penghapusan). Judul "Numora Terminal" baru terlihat setelah halaman dashboard dibuat.
+- `numora_quant/_components/card/portofolio_card_cmp.py` tidak lagi dipakai siapa pun setelah terminal lama
+  dihapus.
 - Delapan file `.DS_Store` terlacak di git (sisa macOS, tidak berbahaya).
 - Sekitar 390 MB data Parquet terlacak di git (2.848 file: futures 1 menit sampai 1 Mei 2026 sekitar 250 MB,
   aggtrades 2 hari sekitar 86 MB, spot 1 menit sekitar 53 MB). Data sesudah 1 Mei 2026 hanya ada di mesin

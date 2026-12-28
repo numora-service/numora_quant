@@ -2,7 +2,7 @@
 io/base.py — Protocol untuk semua adapter sumber data.
 
 Filosofi:
-    Setiap exchange (Binance, Hyperliquid, Aster, Binance Vision) wajib
+    Setiap exchange (Binance, Aster, Binance Vision) wajib
     mengimplementasikan interface ini supaya bisa dipakai bergantian oleh
     `api.load_features()` tanpa mengubah pipeline downstream.
 
@@ -42,11 +42,10 @@ class DataSource(Protocol):
     Implementasi konkret ada di:
         - io/binance_api.py    (Binance Spot + USDⓈ-M Futures REST)
         - io/binance_vision.py (Binance Vision bulk CSV — eksperimental)
-        - io/hyperliquid.py
         - io/aster.py
     """
 
-    name: str  # "binance", "binance_vision", "hyperliquid", "aster"
+    name: str  # "binance", "binance_vision", "aster"
 
     def fetch_klines(
         self,

@@ -29,7 +29,6 @@ numora_quant/
     _5_evaluation/                rekonsiliasi dan laporan
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
   _components/                    komponen UI bersama (Navigation, card, chart, template)
-  exchange/                       kode lama konektor; kode baru masuk ke _4_execution_n_paper_trade
 docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
 ```
 
@@ -64,6 +63,8 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
 - Waktu: penyimpanan selalu UTC, tampilan Asia/Makassar (WITA). Satu session = 08.00 WITA sampai 08.00 WITA
   esok hari. Median session = (High - Low) / 2 + Low. "Session close" berarti akhir session.
 - Sumber data utama Binance (BTCUSDT perpetual USD-M).
+- Hyperliquid tidak dipakai (keputusan 29 Des 2026). Jangan menambah kode, kunci, atau dependensi Hyperliquid
+  tanpa permintaan pemilik.
 - Timeframe dipilih bebas dalam menit lewat input angka, bukan tombol tetap. Input angka lain juga bebas.
 - Persentase ditampilkan satu warna dengan opacity (makin tinggi makin pekat), bukan merah dan hijau.
 - Chart tidak boleh menangkap scroll halaman (`scrollZoom` mati).

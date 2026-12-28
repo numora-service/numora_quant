@@ -132,18 +132,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "numora_quant/_quant_core_visual/_4_execution_n_paper_trade/index.py" = ["I001", "W292", "W293"]
 "numora_quant/_quant_core_visual/_5_evaluation/index.py" = ["I001", "W292", "W293"]
 "numora_quant/_quant_core_visual/__init__.py" = ["F403"]
-"numora_quant/canvas.py" = ["I001", "W291", "W292", "W293"]
-"numora_quant/canvas_chart.py" = ["F401", "I001", "W291", "W292", "W293"]
-"numora_quant/exchange/__init__.py" = ["F401", "I001"]
-"numora_quant/exchange/_state/analytic_state.py" = ["E501", "I001", "W291", "W292", "W293"]
-"numora_quant/exchange/_state/exchange_state.py" = ["E501", "I001", "W291", "W292", "W293"]
-"numora_quant/exchange/_state/terminal_state.py" = ["E501", "I001", "W291", "W292", "W293"]
-"numora_quant/exchange/_state/user_state.py" = ["I001", "W291", "W292", "W293"]
-"numora_quant/exchange/analytic.py" = ["I001", "W291", "W292", "W293"]
-"numora_quant/exchange/exchange.py" = ["F401", "F541", "I001", "W291", "W292", "W293"]
-"numora_quant/exchange/risk.py" = ["I001", "W292", "W293"]
-"numora_quant/exchange/terminal.py" = ["I001", "W291", "W293"]
-"numora_quant/exchange/user.py" = ["I001", "W292"]
 "numora_quant/index.py" = ["F401", "I001"]
 "numora_quant/numora_quant.py" = ["E501", "F401", "F811", "I001", "W291", "W292", "W293"]
 "rxconfig.py" = ["W292"]
@@ -258,17 +246,6 @@ exclude = [
   "numora_quant/_quant_core_visual/_3_backtest_n_optimizing/index.py",
   "numora_quant/_quant_core_visual/_4_execution_n_paper_trade/index.py",
   "numora_quant/_quant_core_visual/_5_evaluation/index.py",
-  "numora_quant/canvas.py",
-  "numora_quant/canvas_chart.py",
-  "numora_quant/exchange/_state/analytic_state.py",
-  "numora_quant/exchange/_state/exchange_state.py",
-  "numora_quant/exchange/_state/terminal_state.py",
-  "numora_quant/exchange/_state/user_state.py",
-  "numora_quant/exchange/analytic.py",
-  "numora_quant/exchange/exchange.py",
-  "numora_quant/exchange/risk.py",
-  "numora_quant/exchange/terminal.py",
-  "numora_quant/exchange/user.py",
   "numora_quant/index.py",
   "numora_quant/numora_quant.py",
   "rxconfig.py",
