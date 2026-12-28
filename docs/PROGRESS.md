@@ -86,15 +86,22 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   E, F, W, I, B, UP, panjang baris 120; format; mypy dengan type hints wajib di lapisan kalkulasi, kecuali
   file tes). Batas coverage 60%.
 - 29 Des 2026: mypy hanya memeriksa `_quant_core_calculation`. Lapisan UI belum diperiksa tipenya.
-- 29 Des 2026: `config.json` dikeluarkan dari git dan kunci di dokumen keamanan disamarkan. Riwayat git
-  belum dibersihkan (menunggu keputusan pemilik).
+- 29 Des 2026: `config.json` dikeluarkan dari git dan kunci di dokumen keamanan disamarkan.
+- 29 Des 2026 (pemilik): riwayat git dibiarkan, tidak dibersihkan. Kunci lama tetap terbaca di riwayat repo
+  publik ini, jadi kunci itu dianggap bocor selamanya dan tidak boleh dipakai lagi.
+- 29 Des 2026 (pemilik): Hyperliquid belum dipakai. Fokus Binance. Kunci Hyperliquid lama dicabut, tidak
+  diganti. Bila nanti Hyperliquid dipakai, buat API wallet baru dan simpan hanya di environment variable.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
 ## Utang dan risiko yang diketahui
 
 - KEAMANAN: repo ini publik dan kunci rahasia Hyperliquid pernah ter-commit (`config.json` dan dokumen
-  keamanan). Kuncinya masih ada di riwayat git. Pemilik harus mencabut atau mengganti kunci itu.
+  keamanan), masih terbaca di riwayat git. Pemeriksaan 29 Des 2026 lewat API publik Hyperliquid (tanpa
+  menandatangani apa pun): kunci itu bukan kunci dompet utama; alamatnya tidak terdaftar sebagai API wallet
+  di mainnet maupun testnet (`userRole` = missing); akun tidak punya API wallet aktif (`extraAgents` kosong).
+  Jadi saat diperiksa kunci itu tidak bisa dipakai untuk trading. Jangan pernah menyetujui (approve) alamat
+  kunci itu lagi dan jangan mengirim dana ke alamatnya.
 - Lint kode lama saat M0 dibuat: 381 pasangan file dan aturan ruff yang dikecualikan; 101 error mypy di 15
   file (8 di antaranya file UI yang ikut terbaca lewat impor). Coverage `_quant_core_calculation` 65%.
 - Lima file cadangan bernama spasi (`... backup.py`) dikecualikan dari lint; salah satunya memakai nama yang
@@ -112,7 +119,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 
 ## Langkah berikutnya
 
-1. Pemilik: cabut kunci Hyperliquid yang bocor; putuskan apakah riwayat git dibersihkan.
+1. Pemilik: buka halaman API di aplikasi Hyperliquid dan pastikan tidak ada API wallet yang tersisa.
 2. Pemilik: review dan merge berurutan #8, #9, #10, lalu PR M0.
 3. Sesi berikutnya, M1: baca dokumentasi resmi Binance terbaru, lalu rencanakan client REST + WebSocket
    (data publik dan testnet, tanpa kunci), pipeline historis ke Parquet, validasi data (gap, duplikat,
