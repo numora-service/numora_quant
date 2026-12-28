@@ -87,6 +87,15 @@ GUIDE = {
     "delta_above_vah": "Jumlah delta semua level di atas VAH, dibanding volume candle. Positif = hijau.",
     "delta_below_val": "Jumlah delta semua level di bawah VAL, dibanding volume candle. Negatif = merah.",
 }
+# fitur ukuran yang ikut pola nama hari -> kolom versi yang sudah dinormalisasi
+WEEKDAY = {f: f"{f}_wd" for f in ("log_range", "rel_volume", "log_range_prev")}
+LABELS |= {"log_range_wd": "Range vs hari yang sama (log)", "rel_volume_wd": "Volume vs hari yang sama (log)",
+           "log_range_prev_wd": "Range / sebelumnya vs hari yang sama (log)"}
+_WD_GUIDE = "0 = biasa untuk nama hari itu, +0,7 sekitar 2x, -0,7 sekitar separuh. Dibanding 52 kejadian sebelumnya."
+GUIDE |= {"log_range_wd": f"Range dibanding rata-rata hari yang sama. {_WD_GUIDE}",
+          "rel_volume_wd": f"Volume relatif dibanding rata-rata hari yang sama. {_WD_GUIDE}",
+          "log_range_prev_wd": f"Range / range sebelumnya dibanding kebiasaan hari itu. {_WD_GUIDE}"}
+WEEKDAY_COUNT, WEEKDAY_MIN = 52, 20     # kejadian hari yang sama (intraday: hari dan jam yang sama)
 VOLUME_WINDOW = 20      # hari sebelumnya untuk volume relatif
 MIN_BARS = 1400         # hari dengan data 1m kurang dari ini dilewati
 Z_CLIP = 5.0            # hari ekstrem tidak boleh membentuk kelompok sendirian
@@ -258,6 +267,24 @@ def add_relative_volume(days: pd.DataFrame) -> pd.DataFrame:
     past = days.groupby(slot)["volume"].transform(
         lambda v: v.shift(1).rolling(VOLUME_WINDOW, min_periods=5).median())
     days["rel_volume"] = np.log(days["volume"].where(days["volume"] > 0) / past.where(past > 0))
+    return days
+
+
+def add_weekday_norm(days: pd.DataFrame) -> pd.DataFrame:
+    """Kolom ``*_wd``: nilai dikurangi rata-rata 52 kejadian SEBELUMNYA di hari (dan jam) yang sama.
+
+    Tanpa ini Gaussian Mixture cenderung memisahkan akhir pekan dari hari kerja, bukan keadaan pasar.
+    Intraday: jam 00.00-07.59 WITA milik session tanggal sebelumnya.
+    """
+    days = days.sort_values("date").reset_index(drop=True)
+    stamp = pd.to_datetime(days["date"])
+    intraday = days["date"].str.len() > 10
+    session = stamp - pd.to_timedelta(np.where(intraday, 8, 0), unit="h")
+    keys = [session.dt.dayofweek.rename("wd"), days["date"].str[11:].rename("slot")]
+    for source, name in WEEKDAY.items():
+        usual = days.groupby(keys)[source].transform(
+            lambda v: v.shift(1).rolling(WEEKDAY_COUNT, min_periods=WEEKDAY_MIN).mean())
+        days[name] = days[source] - usual
     return days
 
 

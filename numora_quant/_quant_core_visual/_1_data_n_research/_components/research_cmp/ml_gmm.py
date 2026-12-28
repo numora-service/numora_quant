@@ -68,6 +68,7 @@ class GMM_State(rx.State):
     Use_Return  : bool = False
     Use_Sign    : bool = False
     Use_Range   : bool = True
+    Norm_Day    : bool = True     # range dan volume dibanding hari yang sama
     Use_Volume  : bool = True
     Use_Delta   : bool = True
     Use_CVD_Pos : bool = True
@@ -190,7 +191,7 @@ class GMM_State(rx.State):
     _colors     : list = []        # warna tiap kelompok
     _kinds      : list = []        # Bullish / Bearish / Doji / Campuran tiap kelompok
 
-    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_Next_Low", "Use_Next_High", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_VAC_TPO", "Use_VAC_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
+    _SAVE_KEYS = ("Use_Shape", "Use_Return", "Use_Sign", "Use_Range", "Norm_Day", "Use_Volume", "Use_Delta", "Use_CVD_Pos", "Use_CVD_Sign", "Use_Next_Sign", "Use_Next_Pct", "Use_Next_Low", "Use_Next_High", "Use_CVD_Range", "Use_POC_TPO", "Use_POC_VP", "Use_POCD_TPO", "Use_POCD_VP", "Use_VAC_TPO", "Use_VAC_VP", "Use_TPO", "Use_VP", "Use_Prev", "Use_Dev_TPO", "Use_Dev_VP", "Use_Dev_Bull",
                   "Use_Dev_Bear", "Use_Level", "VA_Ref", "Delta_Src", "Min_Abs", "Doji_Max",
                   "Momentum_Min", "Pin_Ratio", "Timeframe", "Clusters",
                   "TPO_Period", "Year_From", "Year_To", "Seed", "Axis_Mode", "Axis_X", "Axis_Y",
@@ -206,7 +207,8 @@ class GMM_State(rx.State):
         used = (self.Use_Shape, self.Use_Return, self.Use_Sign, self.Use_Range, self.Use_Volume, self.Use_Delta, self.Use_CVD_Pos, self.Use_CVD_Sign, self.Use_TPO, self.Use_VP,
                 self.Use_Prev, self.Use_Dev_TPO, self.Use_Dev_VP, self.Use_Dev_Bull, self.Use_Dev_Bear,
                 self.Use_Level)
-        return [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
+        names = [f for on, group in zip(used, dt.GROUPS.values()) if on for f in group]
+        return [dt.WEEKDAY.get(f, f) for f in names] if self.Norm_Day else names
 
     def _persist(self):
         try:
@@ -248,6 +250,8 @@ class GMM_State(rx.State):
         for k in self._preset_keys(kind):
             if k in values and isinstance(values[k], type(getattr(self, k))):
                 setattr(self, k, values[k])
+        if kind == "fitur" and "Norm_Day" not in values:      # preset lama dibuat tanpa normalisasi
+            self.Norm_Day = False
         setattr(self, f"Preset_Name_{kind.title()}", name)
         self._persist()
         self.Page = self.Shape_Page = 1
@@ -1099,7 +1103,7 @@ def _select(label: str, name: str, options, value) -> rx.Component:
 
 # fitur -> nama state; dipakai badge ringkasan
 _FEATURE_FLAGS = (("Rasio candle", "Use_Shape"), ("Return", "Use_Return"), ("Range", "Use_Range"),
-                  ("Arah return", "Use_Sign"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
+                  ("Arah return", "Use_Sign"), ("Normalisasi hari", "Norm_Day"), ("Volume", "Use_Volume"), ("Delta", "Use_Delta"), ("Letak CVD", "Use_CVD_Pos"),
                   ("CVD + / -", "Use_CVD_Sign"), ("CVD rentang", "Use_CVD_Range"), ("Posisi TPO POC", "Use_POC_TPO"),
                   ("Posisi VPOC", "Use_POC_VP"), ("Delta TPO POC", "Use_POCD_TPO"),
                   ("Delta VPOC", "Use_POCD_VP"), ("Close vs VA TPO", "Use_VAC_TPO"),
@@ -1119,14 +1123,14 @@ def _row(text: str, control, hint: str = "") -> rx.Component:
     )
 
 
-def _switch(text: str, name: str, hint: str = "") -> rx.Component:
-    return _row(text, rx.switch(checked=getattr(GMM_State, name), size="1",
-                                on_change=lambda v: GMM_State.set_flag(name, v)), hint)
+def _switch(text: str, name: str, hint: str = "", state=GMM_State) -> rx.Component:
+    return _row(text, rx.switch(checked=getattr(state, name), size="1",
+                                on_change=lambda v: state.set_flag(name, v)), hint)
 
 
-def _number_row(text: str, name: str, hint: str = "") -> rx.Component:
-    return _row(text, rx.input(value=getattr(GMM_State, name), size="1", width="72px",
-                               on_change=lambda v: GMM_State.set_value(name, v)), hint)
+def _number_row(text: str, name: str, hint: str = "", state=GMM_State) -> rx.Component:
+    return _row(text, rx.input(value=getattr(state, name), size="1", width="72px",
+                               on_change=lambda v: state.set_value(name, v)), hint)
 
 
 def _segmented(text: str, name: str, items: list) -> rx.Component:
@@ -1136,6 +1140,18 @@ def _segmented(text: str, name: str, items: list) -> rx.Component:
                                   value=getattr(GMM_State, name), size="1", width="100%",
                                   on_change=lambda v: GMM_State.set_value(name, v)),
         spacing="1", width="100%",
+    )
+
+
+def usage_card(title: str, what: str, use: str, read: str, limit: str) -> rx.Component:
+    """Penjelasan singkat sebuah model: apa, untuk apa, cara baca, batasannya."""
+    line = lambda label, text: rx.box(rx.text(label, size="1", weight="bold", color_scheme="green"),
+                                      rx.text(text, size="1", color_scheme="gray"))
+    return rx.card(
+        rx.vstack(rx.flex(rx.icon("info", size=14), rx.text(title, size="2", weight="bold"), align="center", spacing="2"),
+                  line("Apa ini", what), line("Kegunaan", use), line("Cara baca", read), line("Batasan", limit),
+                  spacing="2", width="100%"),
+        flex="1 1 260px",
     )
 
 
@@ -1269,6 +1285,8 @@ def _panel() -> rx.Component:
         _section("Kelompok"),
         _number_row("Jumlah", "Clusters", "0 = otomatis"),
         _number_row("Seed", "Seed"),
+        _section("Pola hari"),
+        _switch("Normalisasi hari", "Norm_Day", "Range dan volume dibanding hari yang sama"),
         _section("Data latih"),
         _number_row("Dari tahun", "Year_From"),
         _number_row("Sampai tahun", "Year_To"),
@@ -1641,6 +1659,13 @@ def machine_learning() -> rx.Component:
         rx.heading("Gaussian Mixture: tipe candle", size="5"),
         rx.text("BTCUSDT futures dari data 1 menit lokal. Model dilatih pada tahun latih saja.", size="2",
                 color_scheme="gray"),
+        rx.flex(usage_card(
+            "Gaussian Mixture",
+            "Mengelompokkan candle yang cirinya mirip, tanpa diberi tahu jawabannya.",
+            "Menemukan tipe candle (misalnya sempit, lebar, momentum) untuk dipelajari dan dijadikan filter backtest.",
+            "Persentase = keyakinan bahwa candle milik kelompok itu, bukan peluang harga naik.",
+            "Kelompoknya berkaitan dengan besar gerakan, bukan arah. Biarkan Normalisasi hari di kartu Model menyala agar "
+            "akhir pekan tidak menjadi kelompok sendiri."), width="100%"),
         _settings(),
         rx.cond(
             s.Table_Rows.length() > 0,
