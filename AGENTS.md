@@ -1,0 +1,132 @@
+# AGENTS.md — aturan kerja untuk agen di repo Numora Quant
+
+Baca file ini dan `docs/PROGRESS.md` di awal setiap sesi. Repo ini adalah satu-satunya memori antar sesi:
+apa pun yang tidak tertulis di sini atau di `docs/` dianggap tidak diketahui sesi berikutnya.
+
+Pemilik: Surya. Balas dan tulis dokumen dalam Bahasa Indonesia, kalimat sederhana, tanpa klaim berlebihan.
+
+## 1. Awal dan akhir sesi
+
+Awal sesi:
+1. Baca `AGENTS.md` dan `docs/PROGRESS.md`, lalu ringkas status ke pemilik.
+2. Kerjakan SATU milestone. Jangan memulai milestone berikutnya sebelum yang sekarang lulus semua pemeriksaan.
+3. Untuk perubahan besar: tulis rencana (file yang dibuat dan diubah), tunggu persetujuan, baru eksekusi.
+
+Akhir sesi:
+1. Semua perintah di bagian 8 lulus.
+2. Commit ke branch baru, buka satu PR kecil. Jangan merge tanpa persetujuan pemilik.
+3. Perbarui `docs/PROGRESS.md`: apa yang selesai, apa yang gagal, keputusan, dan langkah berikutnya.
+
+## 2. Struktur folder (jangan diubah)
+
+```
+numora_quant/
+  _quant_core_calculation/        logika murni: tanpa Reflex, tanpa Plotly, tanpa FastAPI
+    _1_data_n_research/           io/ (Binance, Parquet), features/, labelers/, analytics/ (ML), tests/
+    _2_strategy/                  strategi, risk engine, method library
+    _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
+    _4_execution_n_paper_trade/   live engine, adapter exchange, replay
+    _5_evaluation/                rekonsiliasi dan laporan
+  _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
+  _components/                    komponen UI bersama (Navigation, card, chart, template)
+  exchange/                       kode lama konektor; kode baru masuk ke _4_execution_n_paper_trade
+docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
+```
+
+Aturan impor:
+- `_quant_core_calculation` tidak boleh mengimpor `reflex`, `plotly`, atau apa pun dari `_quant_core_visual`.
+- `_quant_core_visual` memakai fungsi dari `_quant_core_calculation`; rumus tidak ditulis ulang di UI.
+- Strategi tidak memanggil API exchange langsung, selalu lewat adapter.
+
+Letak milestone: M1 di `_1_data_n_research/io`, M2 di `features`, M3 di `_2_strategy`, M4 di
+`_3_backtest_n_optimizing`, M5 di `_1_data_n_research/analytics`, M6 di `_4_execution_n_paper_trade`,
+M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
+
+## 3. Konvensi kode
+
+- Python 3.14, Reflex 0.9.11 (terkunci di `requirements.txt`; jangan naik atau turun versi tanpa izin).
+- Fungsi dan variabel `snake_case`, class `PascalCase`, state Reflex berakhiran `_State`, konstanta `HURUF_BESAR`.
+- Kode baru wajib memakai type hints dan docstring singkat berbahasa Indonesia yang menjelaskan apa dan
+  satuannya (persen, log, poin, UTC atau WITA).
+- Tes di `tests/test_<modul>.py` dalam paket pilarnya, memakai data buatan atau file sementara, bukan jaringan.
+- Nama folder dan impor harus sama persis huruf besar kecilnya (Linux dan CI membedakannya; macOS tidak).
+- Kode lama punya daftar pengecualian per file di `pyproject.toml` (lint, format, mypy). Jangan menambah
+  baris ke daftar itu; hapus barisnya bila file sudah dirapikan. Kode lama tidak diformat ulang secara massal.
+  File baru di folder mana pun diperiksa penuh. File tes boleh tanpa type hints.
+- Analisis berat disimpan ke Parquet agar aplikasi tinggal membaca, bukan menghitung ulang tiap kali.
+
+## 4. Aturan tetap dari pemilik
+
+- "Move, Don't Rewrite": kode TPO, Volume Profile, Aggression, dan Footprint dipertahankan. Footprint tetap
+  fitur penuh. Tampilan baru ditambahkan sebagai pilihan setting, bukan pengganti.
+- `GLASS_STYLE` (gaya navigasi bulanan dan tahunan) dan isinya tidak diubah. Per 29 Des 2026 nama ini tidak
+  ditemukan di kode terlacak, jadi tanyakan pemilik sebelum menyentuh gaya navigasi tersebut.
+- Waktu: penyimpanan selalu UTC, tampilan Asia/Makassar (WITA). Satu session = 08.00 WITA sampai 08.00 WITA
+  esok hari. Median session = (High - Low) / 2 + Low. "Session close" berarti akhir session.
+- Sumber data utama Binance (BTCUSDT perpetual USD-M).
+- Timeframe dipilih bebas dalam menit lewat input angka, bukan tombol tetap. Input angka lain juga bebas.
+- Persentase ditampilkan satu warna dengan opacity (makin tinggi makin pekat), bukan merah dan hijau.
+- Chart tidak boleh menangkap scroll halaman (`scrollZoom` mati).
+- Setting dikelompokkan dalam kartu seperti panel Setting di tab Research, paling banyak 6 kartu, bagian
+  yang berkaitan masuk sub tab. Tabel dan filter hanya menampilkan fitur per candle yang dicentang.
+- Setiap fitur ML menampilkan penjelasan: apa ini, kegunaan, cara baca, batasan. Di atas tiap tabel ada
+  panduan baca singkat. Pemilik awam ML: jelaskan dengan bahasa sehari-hari.
+- Range dan volume dinormalisasi terhadap nama hari sebelum masuk GMM atau HMM.
+
+## 5. Definition of done
+
+Satu pekerjaan selesai bila semuanya terpenuhi:
+1. Kode di tempat yang benar (bagian 2) dengan type hints dan docstring.
+2. Unit test untuk logika baru, termasuk tes "tidak memakai masa depan" bila menyangkut prediksi atau sinyal.
+3. `ruff check .`, `ruff format --check .`, `mypy`, dan `pytest --cov` lulus di lokal dan di CI.
+4. Bila menyentuh UI: dijalankan dan diperiksa di browser, bukan hanya lulus tes.
+5. `docs/PROGRESS.md` diperbarui; dokumen terkait ikut diperbarui.
+
+## 6. Larangan keras
+
+- Tidak ada order live tanpa izin eksplisit pemilik pada sesi itu. Mode LIVE nonaktif secara bawaan.
+- Tidak ada API key, secret, atau token di kode, log, tes, dokumen, commit, maupun deskripsi PR. Kunci hanya
+  dibaca dari environment variable di mesin pemilik. Jangan meminta kunci asli; pakai data publik dan testnet.
+- Holdout tidak disentuh kecuali pada evaluasi final. Setiap pembukaan dicatat di `docs/PROGRESS.md`
+  (tanggal, apa yang diuji, hasilnya), termasuk bila hasilnya buruk.
+- Tidak ada look-ahead: fitur pada waktu t hanya memakai data sampai t, eksekusi paling cepat di t+1.
+- Tidak mengklaim profit. Hasil dilaporkan apa adanya beserta jumlah trade, biaya, dan jumlah pengujian.
+- Tidak menjalankan proses 24 jam di environment agen. Kode live diuji lewat mock atau replay.
+- Tidak menulis ulang riwayat git (force push, filter-repo) dan tidak menghapus file pemilik tanpa izin.
+
+## 7. Aturan riset
+
+- Pembagian data BTCUSDT: latih 2020–2023, validasi 1 Jan 2024–30 Apr 2026, holdout 1 Mei–25 Des 2026.
+  Data sesudah 25 Des 2026 adalah uji maju (forward test).
+- Biaya bawaan 0,1% pulang pergi; tambahkan slippage dan funding bila relevan.
+- Hipotesis, metrik, dan kriteria lulus ditulis sebelum diuji. Setiap pengujian menambah hitungan di
+  `docs/PROGRESS.md` (nanti test tracker di M4), karena makin banyak yang dicoba makin besar peluang kebetulan.
+- Model ML wajib dibandingkan dengan pembanding sederhana (naif, HAR, GARCH) dan dihitung maju (walk-forward).
+  Target ML: besar gerakan, range, kuantil risiko, sisi breakout, rezim. Bukan arah murni.
+- Sebuah metode baru boleh disebut layak bila: tanpa look-ahead, biaya realistis, trade cukup (di bawah 30
+  diberi peringatan), signifikan setelah koreksi pengujian berganda, stabil lintas periode, dan punya tes
+  serta dokumentasi. Metode yang butuh data tick atau opsi berstatus BLOCKED sampai datanya ada.
+- Detail endpoint, rate limit, dan WebSocket Binance diambil dari dokumentasi resmi terbaru, tidak dikarang.
+
+## 8. Perintah standar
+
+Semua dari root repo.
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt   # pasang
+ruff check .                                               # lint
+ruff format --check .                                      # format (file lama dikecualikan)
+mypy                                                       # type check _quant_core_calculation
+pytest --cov                                               # tes dan coverage (batas bawah 60%)
+python -c "import numora_quant.numora_quant"               # uji impor aplikasi
+reflex run                                                 # jalankan aplikasi, lalu buka http://localhost:3000
+```
+
+Backtest belum punya perintah; akan ditambahkan di M4.
+
+## 9. Catatan Reflex 0.9.11
+
+- `on_change` pada `segmented_control` ditulis `lambda v: State.handler(v)`.
+- `rx.flex` memakai `spacing=`, bukan `gap="2"`. Kotak pembungkus `rx.plotly` diberi `min_height`.
+- Hot reload sering macet setelah kode berubah: matikan lalu jalankan ulang `reflex run`.
+- LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.

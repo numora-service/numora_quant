@@ -24,3 +24,14 @@ uploaded_files/
 .vscode/
 .idea/
 *.swp
+
+# --- Alat uji dan lint ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.venv/
+venv/
