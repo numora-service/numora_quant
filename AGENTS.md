@@ -22,7 +22,7 @@ Akhir sesi:
 ```
 numora_quant/
   _quant_core_calculation/        logika murni: tanpa Reflex, tanpa Plotly, tanpa FastAPI
-    _1_data_n_research/           io/ (Binance, Parquet), features/, labelers/, analytics/ (ML), tests/
+    _1_data_n_research/           io/ (Binance, Parquet), normalize/ (validasi), features/, labelers/, analytics/ (ML), tests/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
     _4_execution_n_paper_trade/   live engine, adapter exchange, replay
@@ -108,6 +108,10 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
   diberi peringatan), signifikan setelah koreksi pengujian berganda, stabil lintas periode, dan punya tes
   serta dokumentasi. Metode yang butuh data tick atau opsi berstatus BLOCKED sampai datanya ada.
 - Detail endpoint, rate limit, dan WebSocket Binance diambil dari dokumentasi resmi terbaru, tidak dikarang.
+  Fakta yang dipakai kode dan tautan sumbernya dicatat di `docs/BINANCE.md`; perbarui file itu dan `CHECKED_ON`
+  di `io/binance_endpoints.py` setiap kali mengecek ulang.
+- Akses Binance lewat `BinanceRestClient` (bobot, 429, 418 sudah ditangani) dan `sync_klines`. Jangan menulis
+  pemanggil HTTP baru. Tes tidak boleh memakai jaringan; pakai sesi tiruan di `tests/_binance_fakes.py`.
 
 ## 8. Perintah standar
 
@@ -121,6 +125,8 @@ mypy                                                       # type check _quant_c
 pytest --cov                                               # tes dan coverage (batas bawah 60%)
 python -c "import numora_quant.numora_quant"               # uji impor aplikasi
 reflex run                                                 # jalankan aplikasi, lalu buka http://localhost:3000
+python scripts/sync_binance.py --market futures --tf 1m    # unduh candle yang belum ada (sekali jalan)
+python scripts/sync_binance.py --market futures --tf 1m --check   # periksa gap dan duplikat data tersimpan
 ```
 
 Backtest belum punya perintah; akan ditambahkan di M4.

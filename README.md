@@ -52,6 +52,17 @@ Jalankan aplikasi lalu buka alamat lokal yang ditampilkan Reflex:
 reflex run
 ```
 
+## Memperbarui data Binance
+
+Perintah sekali jalan, tanpa API key. Melanjutkan dari candle terakhir yang tersimpan:
+
+```bash
+python scripts/sync_binance.py --market futures --tf 1m
+python scripts/sync_binance.py --market futures --tf 1m --check   # periksa gap dan duplikat
+```
+
+Pilihan lain dan arti laporan kualitas ada di [docs/BINANCE.md](docs/BINANCE.md).
+
 ## Struktur dan data
 
 - `numora_quant/_quant_core_calculation/`: logika perhitungan murni tanpa Reflex atau Plotly.
@@ -65,4 +76,5 @@ Sesi harian dimulai pukul 08.00 WITA (00.00 UTC).
 
 - [Aturan kerja dan konvensi kode](AGENTS.md)
 - [Progres pengembangan](docs/PROGRESS.md)
+- [Binance: endpoint, batas pemakaian, dan pipeline data](docs/BINANCE.md)
 - [Rancangan lima pilar dan kontrak data](docs/blueprint/)

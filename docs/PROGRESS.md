@@ -2,14 +2,14 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M0).
+Pembaruan terakhir: 29 Des 2026 (sesi M1).
 
 ## Status milestone
 
 | Milestone | Isi | Status |
 |---|---|---|
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai di branch `chore/m0-agents-ci`, menunggu review |
-| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Belum. Sudah ada: REST klines, `ParquetStore`, pengunduh di UI |
+| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai di branch `feat/m1-binance-client-pipeline`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Belum. Sudah ada: fitur batch (TPO, VP, Footprint, Aggression) |
 | M3 | Risk engine dasar | Belum |
 | M4 | Backtest, walk-forward, test tracker | Belum |
@@ -21,7 +21,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M0).
 
 ## Yang sudah ada (jangan ditulis ulang)
 
-PR bertumpuk dan semuanya belum di-merge: #8 ke `main`, #9 di atas #8, #10 di atas #9, PR M0 di atas #10.
+PR bertumpuk dan semuanya belum di-merge: #8 ke `main`, #9 di atas #8, #10 di atas #9, #11 (M0) di atas #10,
+#12 (hapus Hyperliquid) di atas #11, PR M1 di atas #12.
 
 - `main`: Pilar 1 tahap 1–7. `load_features()` sebagai pintu tunggal data, registry fitur dan labeler
   (lihat `docs/CONTRIBUTING_FEATURES.md` dan `docs/CONTRIBUTING_LABELERS.md`), `io/binance_api.py` (REST klines
@@ -32,6 +33,56 @@ PR bertumpuk dan semuanya belum di-merge: #8 ke `main`, #9 di atas #8, #10 di at
 - PR #10: tab Machine Learning. Tipe candle (GMM, dengan normalisasi nama hari) dan Prediksi Volatilitas
   (HAR-X + LightGBM untuk range, LightGBM kuantil untuk area harga, dihitung maju tiap bulan).
 - Folder pilar 2–5 di `_quant_core_visual` hanya halaman kosong; di `_quant_core_calculation` baru `__init__.py`.
+
+## M1: Binance client dan pipeline data (29 Des 2026)
+
+Fakta Binance dan tautan sumbernya ada di `docs/BINANCE.md`. Semua kode baru ada di
+`_quant_core_calculation/_1_data_n_research/`; tidak ada file lama yang diubah.
+
+Selesai:
+
+- `io/binance_endpoints.py`: alamat REST dan WebSocket per pasar (futures, spot, testnet), tabel bobot klines.
+- `io/binance_client.py`: `BinanceRestClient` tanpa API key. Menghitung bobot, membaca header pemakaian,
+  menunggu saat mendekati batas, mencoba lagi pada 429/5xx/gangguan jaringan, berhenti pada 418 dan 451.
+- `io/binance_vision.py`: arsip bulk harian dengan verifikasi SHA-256.
+- `io/binance_ws.py`: penyusun alamat stream dan pembaca pesan kline dan aggTrade. Tidak membuka koneksi.
+- `normalize/data_quality.py`: `check_klines` (gap, duplikat, urutan, waktu tidak pas, OHLC tidak masuk akal).
+- `io/kline_store.py` dan `io/kline_sync.py`: penulisan atomik tanpa dobel dan `sync_klines` inkremental
+  (lanjut dari candle terakhir, candle yang belum tutup dibuang, data rusak ditolak, laporan kualitas JSON).
+- `io/sync_cli.py` + `scripts/sync_binance.py`: perintah sekali jalan untuk sinkronisasi dan `--check`.
+- 91 tes baru, semuanya dengan sesi tiruan (tanpa jaringan).
+
+Uji terhadap server asli (dari sandbox, di luar CI, hasil ditulis ke folder sementara):
+
+| Yang diuji | Hasil |
+|---|---|
+| Arsip futures 1m 20–21 Des 2026 lewat `sync_klines(source="vision")` | 2.880 candle; kedua file identik dengan file di store |
+| Arsip futures 1d Feb–Mar 2026 | 59 candle; kedua file bulanan identik dengan file di store |
+| Arsip spot 1m 30 Mar 2026 | 1.440 candle; identik kecuali kolom `close_time` (lihat temuan) |
+| REST `data-api.binance.vision` spot 1m 30 Mar 2026 (2 permintaan) | 1.440 candle, sama dengan hasil arsip; lanjutan inkremental 121 candle |
+| REST spot 1h hari berjalan | 18 diunduh, 1 candle belum tutup dibuang, 17 ditulis |
+| REST `fapi.binance.com`, `demo-fapi.binance.com`, `api.binance.com` | GAGAL: HTTP 451 dari sandbox; client berhenti dengan `RegionBlockedError` |
+| `check_klines` pada seluruh store | futures 1m 3.676.320 dari 3.676.320 candle (31 Des 2019–26 Des 2026), 0 gap, 369 candle volume nol; spot 1m 655.200; futures 1d 1.857; spot 1d 455; semuanya bersih |
+
+Gagal atau belum terverifikasi:
+
+- REST futures USD-M, testnet futures, dan REST spot utama belum pernah menjawab dari sandbox (HTTP 451).
+  Perilaku client untuk host itu hanya terbukti lewat sesi tiruan. Perlu dijalankan di mesin pemilik.
+- Jalur `/market` WebSocket testnet futures tidak disebut dokumentasi; alamatnya asumsi sampai M6.
+
+Temuan:
+
+- Kolom `datetime` di file store bertipe `timestamp[tz=Asia/Makassar]`, bukan UTC. Instannya benar dan nama
+  file memakai tanggal UTC, jadi tidak ada data yang salah, tetapi ini tidak sama dengan aturan "storage UTC".
+  M1 mempertahankannya agar TPO, Volume Profile, dan loader tidak berubah. Perlu keputusan pemilik.
+- Semua 455 file spot 1m dan 15 file spot 1d menyimpan `close_time` dalam mikrodetik (arsip spot sejak 2025
+  memakai mikrodetik; pengunduh lama mengubah waktu buka tetapi tidak `close_time`). File futures memakai
+  milidetik. Kode baru selalu menulis milidetik. Tidak ada kode yang memakai `close_time`, jadi tidak ada
+  hitungan yang terpengaruh; file lama tidak diubah.
+- Contoh pesan kline di dokumentasi Binance tidak konsisten (low di atas open); `check_klines` menolaknya,
+  dan itu sudah dijadikan tes.
+- Dua format tulis masih hidup berdampingan: file harian (pengunduh UI dan kode M1) dan file tahunan
+  (`ParquetStore.upsert`, dipakai `chart_loader._download`).
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -97,6 +148,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   `canvas_chart.py`, logo `assets/HYPE.png`, variabel Hyperliquid di `.env.example`, cabang pembulatan menit
   khusus Hyperliquid di `parquete_manager.py`, dan kode yang dikomentari di `numora_quant.py`. Di sidebar,
   logo diganti lambang sementara "NQ" dan judul dashboard menjadi "Numora Terminal".
+- 29 Des 2026 (M1, asumsi yang perlu dikonfirmasi pemilik): pasar utama futures USD-M; koneksi WebSocket
+  ditunda ke M6 (M1 hanya alamat dan pembaca pesan); format file store lama dipertahankan termasuk zona
+  `Asia/Makassar`; `BinanceAPI` lama dan pengunduh di UI belum dipindah ke client baru (tidak ada yang
+  ditulis ulang); data testnet tidak pernah ditulis ke store utama; halaman klines 1000 candle.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -131,9 +186,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 ## Langkah berikutnya
 
 1. Pemilik: buka halaman API di aplikasi Hyperliquid dan pastikan tidak ada API wallet yang tersisa.
-2. Pemilik: review dan merge berurutan #8, #9, #10, lalu PR M0.
-3. Sesi berikutnya, M1: baca dokumentasi resmi Binance terbaru, lalu rencanakan client REST + WebSocket
-   (data publik dan testnet, tanpa kunci), pipeline historis ke Parquet, validasi data (gap, duplikat,
-   timestamp), dan update inkremental. Pakai ulang `io/binance_api.py` dan `ParquetStore`, jangan menulis ulang.
-4. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+2. Pemilik: review dan merge berurutan #8, #9, #10, #11, #12, lalu PR M1.
+3. Pemilik, di mesin sendiri (verifikasi yang tidak bisa dilakukan sandbox):
+   `python scripts/sync_binance.py --market futures --tf 1m` lalu
+   `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
+4. Pemilik: putuskan zona kolom `datetime` (tetap `Asia/Makassar` atau migrasi ke UTC) dan apakah pengunduh
+   di UI dipindah ke `sync_klines`.
+5. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
+   yang sudah ada (TPO, VP, Footprint, Aggression) sebagai acuan, jangan menulis ulang.
+6. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.
