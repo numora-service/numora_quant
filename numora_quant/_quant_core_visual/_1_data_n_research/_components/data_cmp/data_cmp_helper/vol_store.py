@@ -1,7 +1,7 @@
 """Hasil Prediksi Volatilitas di ``_offline_data/<SYMBOL>/analysis/vol``.
 
 days_v<versi>.parquet : ringkasan tiap session dari data 1 menit (hanya file baru yang dihitung ulang)
-result.parquet        : prediksi, pita, dan rezim hasil terakhir; result.json : setting yang dipakai
+result.parquet        : prediksi hasil terakhir; result.json : setting yang dipakai
 settings.json         : setting layar
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pandas as pd
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import volatility as vol
 from numora_quant._quant_core_calculation._1_data_n_research.analytics.day_types import MIN_BARS
 
-VERSION = 1             # naikkan bila rumus session_row berubah
+VERSION = 2             # naikkan bila rumus session_row berubah
 _COLS = ["datetime", "open", "high", "low", "close", "volume"]
 
 
@@ -82,21 +82,39 @@ def build_days(data_dir, symbol: str = "BTCUSDT", chunk: int = 100):
 
 
 def save_result(data_dir, result: dict, symbol: str = "BTCUSDT") -> None:
-    frame = pd.concat([result["days"], result["regime"].add_prefix("hmm|"),
-                       *(p.add_prefix(f"{name}|") for name, p in result["pred"].items())], axis=1)
+    frame = pd.concat([result["days"], result["pred"].add_prefix("pred|")], axis=1)
     _save_parquet(frame, vol_dir(data_dir, symbol) / "result.parquet")
     write_json(data_dir, "result.json", result["meta"], symbol)
 
 
 def load_result(data_dir, symbol: str = "BTCUSDT") -> dict | None:
+    """Hasil terakhir; None bila belum ada atau dibuat versi lama."""
     meta = read_json(data_dir, "result.json", None, symbol)
     try:
         frame = pd.read_parquet(vol_dir(data_dir, symbol) / "result.parquet")
-        part = lambda name: frame[[c for c in frame if c.startswith(f"{name}|")]].rename(
-            columns=lambda c: c.split("|", 1)[1])
-        result = {"days": frame[[c for c in frame if "|" not in c]], "regime": part("hmm"),
-                  "pred": {name: part(name) for name in vol.TARGETS}, "meta": meta}
-        ok = meta and all({"actual", *vol.MODELS, "low", "high"} <= set(p) for p in result["pred"].values())
-        return result if ok else None
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError):
         return None
+    pred = frame[[c for c in frame if c.startswith("pred|")]].rename(columns=lambda c: c.split("|", 1)[1])
+    days = frame[[c for c in frame if "|" not in c]]
+    ok = meta and {"actual", *vol.MODELS, "reach", "inner", "outer"} <= set(pred) and {"up", "down", "le"} <= set(days)
+    return {"days": days, "pred": pred, "meta": meta} if ok else None
+
+
+def load_candles(data_dir, dates: list[str], minutes: int, symbol: str = "BTCUSDT") -> pd.DataFrame:
+    """Candle ``minutes`` menit, dihitung dari pukul 08.00 WITA tiap session. Kolom ``time`` = jam WITA.
+
+    Session yang masih berjalan ikut ditampilkan bila file 1 menitnya sudah ada.
+    """
+    folder, frames = Path(data_dir) / symbol.upper() / "futures" / "1m", []
+    for date in dates:
+        try:
+            df = pd.read_parquet(folder / f"{date}.parquet", columns=_COLS[:5])
+        except (OSError, ValueError):
+            continue
+        df = df.drop_duplicates("datetime").sort_values("datetime")
+        start = pd.Timestamp(date, tz="UTC")
+        slot = (df["datetime"] - start) // pd.Timedelta(minutes=minutes)
+        bars = df.groupby(slot).agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+        bars.insert(0, "time", start.tz_localize(None) + pd.Timedelta(hours=8) + bars.index * pd.Timedelta(minutes=minutes))
+        frames.append(bars)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["time", *_COLS[1:5]])
