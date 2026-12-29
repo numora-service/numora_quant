@@ -93,9 +93,11 @@ Dicek 29 Des 2026. Dipakai `_2_strategy/risk/models.py` (`SymbolFilters.from_exc
 Angka per simbol (step, minimum qty, minimum notional) sengaja tidak dicatat di sini maupun di kode: ambil
 dari `exchangeInfo` saat dibutuhkan lewat `fetch_symbol_filters` atau `python scripts/risk_check.py`.
 
-Belum terverifikasi ke server asli: dari sandbox `fapi.binance.com` menjawab HTTP 451, dan
-`data-api.binance.vision` menjawab HTTP 418 (alamat IP sandbox sedang diblokir Binance) pada 29 Des 2026;
-tidak dicoba ulang. Pembaca filter baru diuji dengan jawaban tiruan yang bentuknya mengikuti dokumentasi.
+Dari sandbox tidak terjangkau: `fapi.binance.com` menjawab HTTP 451, dan `data-api.binance.vision` menjawab
+HTTP 418 (alamat IP sandbox sedang diblokir Binance) pada 29 Des 2026; tidak dicoba ulang. Terverifikasi di mesin
+pemilik pada 29 Des 2026: `exchangeInfo` futures untuk BTCUSDT (order MARKET) terbaca step 0,001, minimum qty
+0,001, minimum notional 50. Angka itu bisa berubah; selalu ambil ulang, jangan ditulis di kode. Spot, testnet,
+dan order LIMIT baru diuji dengan jawaban tiruan yang bentuknya mengikuti dokumentasi.
 
 Spot berbeda di dua hal: minimum notional ada di `MIN_NOTIONAL.minNotional` atau `NOTIONAL.minNotional`, dan
 aturan kelipatannya `quantity % stepSize == 0` (tanpa dikurangi `minQty`). Pembaca filter mendukung kedua

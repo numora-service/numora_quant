@@ -9,9 +9,9 @@ Pembaruan terakhir: 29 Des 2026 (sesi M3).
 | Milestone | Isi | Status |
 |---|---|---|
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
-| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` di branch `feat/m1-ui-downloader-sync`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
-| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai di branch `feat/m2-incremental-features`, menunggu review. 9 indikator; TPO, VP, Footprint tetap batch saja |
-| M3 | Risk engine dasar | Selesai di branch `feat/m3-risk-engine`, menunggu review. Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
+| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` juga sudah di `main` (PR #14). REST futures dan testnet belum diuji ke server asli (lihat bawah) |
+| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai, sudah di `main` (PR #15). 9 indikator; TPO, VP, Footprint tetap batch saja |
+| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Belum |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
@@ -244,8 +244,15 @@ Belum ada atau belum terverifikasi:
 
 - Aturan bawaan (risiko 0,5% per trade, rugi harian 2%, drawdown 10%, leverage 3x, 1 posisi, 10 trade per
   session, 3 rugi beruntun, stop minimum 0,1%, slippage 0,02% per sisi) adalah asumsi, belum disetujui pemilik.
-- Pembaca `exchangeInfo` baru diuji dengan jawaban tiruan berbentuk seperti dokumentasi, belum dengan jawaban
-  server asli. `python scripts/risk_check.py` tanpa `--step` belum pernah berhasil dijalankan di mana pun.
+- Pembaca `exchangeInfo` futures: terverifikasi ke server asli di mesin pemilik (29 Des 2026, Python 3.12.12).
+  `python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150` menjawab: BTCUSDT futures,
+  order MARKET, step 0,001, minimum qty 0,001, minimum notional 50; order disetujui dengan qty 0,011. Angka itu
+  hasil pembacaan pada tanggal tersebut dan bisa berubah, jadi tetap tidak ditulis di kode. Belum diverifikasi:
+  Spot, testnet, order LIMIT, dan simbol lain.
+- Akibat aturan itu pada harga 90.000: order terkecil 0,001 BTC bernilai 90 USDT, jadi yang mengikat adalah
+  minimum qty, bukan minimum notional. Dengan risiko 0,5% per trade dan biaya bawaan, ekuitas terkecil yang
+  masih disetujui kira-kira 85 USDT (stop 0,33%), 137 (0,62%), 263 (1,32%), 522 (2,76%). Di bawah itu order
+  ditolak `BELOW_MIN_QTY`. Ini hitungan engine, bukan pengujian strategi.
 - Engine belum dipakai backtest (M4) maupun live (M6), jadi belum ada bukti dari rangkaian trade sungguhan.
 - Tidak dimodelkan: harga melompati stop, order yang masih menunggu terisi, stop posisi yang sudah terbuka,
   funding, harga likuidasi. Rinciannya di `docs/RISK_ENGINE.md` bagian "Yang dijamin dan yang tidak".
@@ -303,7 +310,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 ## Keputusan
 
 - 29 Des 2026: versi Python terendah yang didukung adalah 3.12 (kode UI lama sudah memakai sintaks f-string
-  3.12). Pengembangan tetap di 3.14. CI menguji keduanya. Versi Python di mesin pemilik belum dikonfirmasi.
+  3.12). Pengembangan tetap di 3.14. CI menguji keduanya. Mesin pemilik memakai Python 3.12.12 (dikonfirmasi 29 Des).
 - 29 Des 2026: M0 ditumpuk di atas PR #10. Reflex tetap 0.9.11. CI memakai Python 3.14.
 - 29 Des 2026: kode lama tidak diformat ulang. Utangnya dicatat per file di `pyproject.toml`: 116 file
   dengan pengecualian lint, 118 file dikecualikan dari pemeriksaan format (saat M0 dibuat; menjadi 104 dan
@@ -393,10 +400,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
 4. Pemilik: review dan merge PR M2, lalu jalankan di mesin sendiri
    `python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31` dan laporkan baris terakhirnya.
-5. Pemilik: review dan merge PR M3, lalu jalankan di mesin sendiri
-   `python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150`
-   (tanpa `--step`, aturan ukuran order diambil dari Binance) dan laporkan seluruh keluarannya.
-6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`).
+5. Selesai (29 Des 2026): PR M3 dan perbaikan Python 3.12 sudah di-merge; `risk_check.py` berjalan di mesin
+   pemilik terhadap server Binance asli.
+6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`), dan sebutkan kisaran
+   modal awal (lihat ekuitas terkecil di bagian M3).
 7. Sesi berikutnya, M4: backtest, walk-forward, dan test tracker di `_3_backtest_n_optimizing`. Backtest
    memanggil `RiskEngine` yang sama, mengeksekusi paling cepat di candle t+1, memakai biaya dari `RiskConfig`,
    dan mencatat setiap pengujian ke test tracker. Fitur diambil dari fungsi batch registry inkremental (M2).
