@@ -17,7 +17,9 @@ Kode di M1 hanya memakai endpoint publik. Tidak ada API key yang dibaca, diminta
 | `spot_testnet` | `https://testnet.binance.vision/api` | `wss://stream.testnet.binance.vision` | |
 
 Arsip bulk: `https://data.binance.vision/data/{futures/um|spot}/daily/klines/{SIMBOL}/{tf}/{SIMBOL}-{tf}-{YYYY-MM-DD}.zip`,
-dengan file `.CHECKSUM` (SHA-256) di sampingnya.
+dengan file `.CHECKSUM` (SHA-256) di sampingnya. Arsip bulanan memakai `monthly` dan `{YYYY-MM}` di tempat yang
+sama. `sync_klines(source="vision")` memakai arsip bulanan bila satu bulan kalender diminta utuh, dan turun ke
+arsip harian bila arsip bulanannya belum terbit (404) atau yang diminta hanya sebagian bulan.
 
 Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
 [Spot REST](https://developers.binance.com/en/docs/products/spot/rest-api),
@@ -71,6 +73,38 @@ Sumber: [Change Notice](https://developers.binance.com/en/docs/products/derivati
 [Live Subscribing](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams),
 [WS Market Streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market).
 
+## Aturan ukuran order (dipakai risk engine M3)
+
+Dicek 29 Des 2026. Dipakai `_2_strategy/risk/models.py` (`SymbolFilters.from_exchange_info`).
+
+- `GET /fapi/v1/exchangeInfo` berbobot 1 dan mengembalikan daftar `symbols`; tiap simbol punya daftar
+  `filters` yang masing-masing bertanda `filterType`.
+- `pricePrecision` dan `quantityPrecision` **bukan** `tickSize` dan `stepSize`; yang dipakai adalah nilai di
+  dalam filter.
+
+| Filter | Isi | Aturan |
+|---|---|---|
+| `PRICE_FILTER` | `minPrice`, `maxPrice`, `tickSize` | `(price - minPrice) % tickSize == 0`; nilai 0 = aturan itu mati |
+| `LOT_SIZE` | `minQty`, `maxQty`, `stepSize` | `(quantity - minQty) % stepSize == 0` |
+| `MARKET_LOT_SIZE` | sama dengan `LOT_SIZE` | berlaku untuk order `MARKET` |
+| `MIN_NOTIONAL` | `notional` | nilai order = `price x quantity`; order `MARKET` memakai mark price |
+| `PERCENT_PRICE` | `multiplierUp`, `multiplierDown` | batas harga terhadap mark price (belum dipakai kode) |
+
+Angka per simbol (step, minimum qty, minimum notional) sengaja tidak dicatat di sini maupun di kode: ambil
+dari `exchangeInfo` saat dibutuhkan lewat `fetch_symbol_filters` atau `python scripts/risk_check.py`.
+
+Belum terverifikasi ke server asli: dari sandbox `fapi.binance.com` menjawab HTTP 451, dan
+`data-api.binance.vision` menjawab HTTP 418 (alamat IP sandbox sedang diblokir Binance) pada 29 Des 2026;
+tidak dicoba ulang. Pembaca filter baru diuji dengan jawaban tiruan yang bentuknya mengikuti dokumentasi.
+
+Spot berbeda di dua hal: minimum notional ada di `MIN_NOTIONAL.minNotional` atau `NOTIONAL.minNotional`, dan
+aturan kelipatannya `quantity % stepSize == 0` (tanpa dikurangi `minQty`). Pembaca filter mendukung kedua
+bentuk; pembulatan qty memakai aturan futures, yang hasilnya sama selama `minQty` kelipatan `stepSize`.
+
+Sumber: [Exchange Information](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Exchange-Information),
+[Common Definition](https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition),
+[Spot Filters](https://developers.binance.com/docs/binance-spot-api-docs/filters).
+
 ## Pipeline data
 
 ```
@@ -99,6 +133,25 @@ Cara membaca laporan kualitas:
 | `misaligned` | waktu buka tidak di kelipatan timeframe | data dianggap rusak, tidak ditulis |
 | `bad_ohlc`, `negative_volume`, `taker_gt_volume`, `nan_rows` | isi candle tidak masuk akal | data dianggap rusak, tidak ditulis |
 | `zero_volume` | candle tanpa transaksi | informasi saja |
+
+### Tombol Data Downloader di aplikasi
+
+Tombol di tab Data (`Binance_Downloader_cmp.py`) mengirim permintaan ke `POST /fast_api/download_vision`.
+
+| Yang diminta | Dikerjakan oleh | Hasil terlihat di |
+|---|---|---|
+| klines sampai 1d | `io/sync_service.run_download_job` (membungkus `sync_klines`, sumber arsip bulk) | pesan status di bawah tombol |
+| aggTrades | fungsi lama `parquete_manager.download_and_process_binance_vision*` (tidak diubah) | terminal backend |
+
+Untuk klines: rentang dikerjakan per bulan kalender, kegagalan satu bulan tidak membatalkan bulan lain,
+dan `GET /fast_api/download_status?job=SIMBOL:pasar:tf` mengembalikan `running`, `done`, atau `failed`
+beserta ringkasannya. Warna pesan: kuning berjalan, hijau lengkap, oranye selesai dengan catatan (mis. arsip
+hari ini belum terbit), merah gagal. Satu rangkaian (simbol, pasar, timeframe) hanya boleh punya satu unduhan
+berjalan. Papan tugas disimpan di memori proses backend: hilang saat backend dinyalakan ulang, dan tidak
+dibagi antar proses bila backend dijalankan dengan lebih dari satu worker.
+
+Tombol ini hanya memakai arsip bulk, jadi candle hari berjalan belum ada. Untuk itu pakai
+`python scripts/sync_binance.py` (sumber REST).
 
 Format file tidak berubah: sama dengan yang ditulis pengunduh di UI (kolom, tipe, nama file tanggal UTC,
 file harian untuk timeframe di bawah 1d, file bulanan untuk 1d), sehingga `ParquetStore`, TPO, dan Volume

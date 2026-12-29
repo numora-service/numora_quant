@@ -18,6 +18,7 @@ from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import process_from_api_path, download_and_process_binance_vision, download_and_process_binance_vision_daily
+from numora_quant._quant_core_calculation._1_data_n_research.io.sync_service import JobBoard, run_download_job, supports_timeframe, validate_request
 
 from numora_quant._quant_core_visual._1_data_n_research         import index
 from numora_quant._quant_core_visual._2_strategy                import index
@@ -65,11 +66,43 @@ class DownloadVisionRequest(BaseModel):
     data_type:str
 
 
+# Papan tugas unduh candle. Disimpan di memori proses ini, jadi isinya hilang saat backend dimatikan.
+download_jobs = JobBoard()
+
+
 @fast_api.post("/fast_api/download_vision")
 async def download_vision(request: DownloadVisionRequest, background_tasks: BackgroundTasks):
     """
     Menerima instruksi dari Reflex dan menjalankan download di Background Tasks FastAPI.
+
+    Candle (klines) sampai 1d dikerjakan `sync_klines`: checksum arsip dicek, data rusak ditolak,
+    dan hasilnya bisa dibaca lewat `/fast_api/download_status`. Selain itu (aggTrades) tetap memakai
+    fungsi lama di `parquete_manager`.
     """
+    if request.data_type == "klines" and supports_timeframe(request.interval):
+        try:
+            job = validate_request(
+                request.symbol, request.interval, request.start_date, request.end_date,
+                request.derivative, request.download_type,
+            )
+        except ValueError as exc:
+            return {"status": "rejected", "message": str(exc)}
+        if not download_jobs.start(job):
+            return {"status": "busy", "job": job, "message": f"Unduhan {job} masih berjalan. Tunggu sampai selesai."}
+        background_tasks.add_task(
+            run_download_job,
+            download_jobs,
+            job,
+            request.DATA_DIR,
+            request.symbol.strip().upper(),
+            request.interval,
+            request.start_date,
+            request.end_date,
+            derivative=request.derivative.lower(),
+            period=request.download_type,
+        )
+        return {"status": "success", "job": job, "message": f"Unduhan {job} dimulai."}
+
     if request.download_type == "monthly":
         background_tasks.add_task(
             download_and_process_binance_vision,
@@ -97,6 +130,15 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
         "status": "success", 
         "message": f"Instruksi diterima! Sedang mengunduh data {request.download_type} untuk {request.symbol} di latar belakang."
     }
+
+
+@fast_api.get("/fast_api/download_status")
+async def download_status(job: str):
+    """Keadaan satu unduhan candle: running, done, atau failed, beserta ringkasan hasilnya."""
+    status = download_jobs.get(job)
+    if status is None:
+        return {"job": job, "state": "unknown", "ok": False, "message": "Tugas tidak ditemukan (backend mungkin baru dinyalakan ulang)."}
+    return status
 
 # PENTING
 

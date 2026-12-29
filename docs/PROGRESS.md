@@ -2,16 +2,16 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M1).
+Pembaruan terakhir: 29 Des 2026 (sesi M3).
 
 ## Status milestone
 
 | Milestone | Isi | Status |
 |---|---|---|
-| M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai di branch `chore/m0-agents-ci`, menunggu review |
-| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai di branch `feat/m1-binance-client-pipeline`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
-| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Belum. Sudah ada: fitur batch (TPO, VP, Footprint, Aggression) |
-| M3 | Risk engine dasar | Belum |
+| M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
+| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` di branch `feat/m1-ui-downloader-sync`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
+| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai di branch `feat/m2-incremental-features`, menunggu review. 9 indikator; TPO, VP, Footprint tetap batch saja |
+| M3 | Risk engine dasar | Selesai di branch `feat/m3-risk-engine`, menunggu review. Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Belum |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
@@ -21,8 +21,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M1).
 
 ## Yang sudah ada (jangan ditulis ulang)
 
-PR bertumpuk dan semuanya belum di-merge: #8 ke `main`, #9 di atas #8, #10 di atas #9, #11 (M0) di atas #10,
-#12 (hapus Hyperliquid) di atas #11, PR M1 di atas #12.
+Isi PR #8 sampai #13 sudah ada di `main` sejak 29 Des 2026 (pemilik me-merge #13, yang ditumpuk di atas
+#8–#12). Urutan tumpukannya dulu: #8, #9, #10, #11 (M0), #12 (hapus Hyperliquid), #13 (M1).
 
 - `main`: Pilar 1 tahap 1–7. `load_features()` sebagai pintu tunggal data, registry fitur dan labeler
   (lihat `docs/CONTRIBUTING_FEATURES.md` dan `docs/CONTRIBUTING_LABELERS.md`), `io/binance_api.py` (REST klines
@@ -84,6 +84,165 @@ Temuan:
 - Dua format tulis masih hidup berdampingan: file harian (pengunduh UI dan kode M1) dan file tahunan
   (`ParquetStore.upsert`, dipakai `chart_loader._download`).
 
+## M1 lanjutan: pengunduh UI dipindah ke `sync_klines` (29 Des 2026)
+
+Selesai:
+
+- `io/sync_service.py` (murni, tanpa Reflex dan FastAPI): `download_klines_range` (per bulan kalender,
+  kegagalan satu bulan dicatat dan tidak membatalkan bulan lain), `JobBoard` (status unduhan di memori,
+  satu unduhan per simbol/pasar/timeframe), `run_download_job`, `validate_request`.
+- `io/kline_sync.py`: sumber arsip memakai arsip bulanan bila satu bulan diminta utuh, turun ke harian bila
+  belum terbit.
+- `numora_quant.py`: `POST /fast_api/download_vision` meneruskan klines sampai 1d ke `run_download_job`;
+  aggTrades tetap ke fungsi lama. Baru: `GET /fast_api/download_status`.
+- `Binance_Downloader_cmp.py`: tiga tombolnya menjadi event latar yang memantau status dan menampilkan
+  ringkasan hasil. Tata letak tidak diubah.
+- 34 tes baru (24 `test_sync_service.py`, 10 `tests/test_download_api.py`) dan 5 tes `tests/test_rxconfig.py`.
+
+Perilaku yang berubah bagi pemakai:
+
+- Isian "to" sekarang berlaku (dulu tombol mengirim `end_date = start_date`), juga untuk aggTrades.
+- Baris "Monthly 1D" punya isian sendiri. Dulu ia berbagi isian dengan baris "Monthly", jadi yang diunduh
+  bisa berbeda dengan yang tertulis di barisnya.
+- "to" lebih awal dari "from", simbol yang bukan huruf/angka, dan pasar selain futures/spot ditolak dengan pesan.
+- Klines: checksum arsip dicek, data rusak ditolak, hasil dan kekurangan data tampil di bawah tombol.
+- Spot: `close_time` kini ditulis dalam milidetik (file spot lama mikrodetik; tidak ada kode yang memakainya).
+
+Uji terhadap server asli (dari sandbox, di luar CI):
+
+| Yang diuji | Hasil |
+|---|---|
+| `download_klines_range` futures 1m Feb–Mar 2026 (arsip bulanan), ke folder sementara | 84.960 candle; 59 dari 59 file identik dengan store |
+| Futures 1d Jan–Mar 2026 | 90 candle; 3 dari 3 file identik |
+| Spot 1m Mar 2026 | 44.640 candle; 31 dari 31 file identik setelah `close_time` dikeluarkan dari perbandingan |
+| Futures 1m Des 2026 (bulan berjalan, arsip bulanan belum terbit, turun ke harian) | 38.880 candle; 26 file identik, 1 file belum ada di store; arsip 28 dan 29 Des belum terbit dan dilaporkan |
+| Tombol di aplikasi (`reflex run` + browser), simbol ETHUSDT supaya data BTCUSDT tidak tersentuh | Monthly 1m Feb–Mar: 84.960 candle, hijau. Monthly 1D Apr–Mei: 61 candle, hijau. Daily 25–29 Des: 4.320 candle, oranye dengan catatan arsip belum terbit. "to" < "from": merah, ditolak. aggTrades: jalur lama terpanggil |
+
+Folder ETHUSDT hasil uji sudah dihapus.
+
+Temuan:
+
+- GAGAL sebelum diperbaiki: di `reflex run`, penulis candle M1 membuat file `<nama>.parquet.tmp` di dalam
+  folder project, dan hot reload menganggapnya perubahan kode. Backend restart di tengah unduhan: dari
+  permintaan Feb–Mar hanya Februari yang tersimpan (28 file) dan status unduhannya hilang. Perbaikan: pola
+  `.tmp` ditambahkan ke `HOTRELOAD_IGNORE_PATTERNS` di `rxconfig.py`; diuji ulang, 59 file tersimpan. Ada tes
+  penjaganya. Ini juga berlaku untuk `scripts/sync_binance.py` bila dijalankan saat `reflex run` hidup.
+- Arsip bulk tidak memuat hari berjalan. Tombol melaporkannya sebagai "arsip harian belum terbit".
+
+Belum terverifikasi:
+
+- Tombol belum dicoba di mesin pemilik (macOS). Jalur aggTrades hanya diuji sampai fungsi lamanya terpanggil
+  (dengan simbol yang tidak ada), bukan unduhan aggTrades sungguhan.
+
+## M2: indikator batch dan inkremental (29 Des 2026)
+
+Penjelasan, tabel indikator, dan cara menambah indikator ada di `docs/INCREMENTAL_FEATURES.md`. Kode baru di
+`_1_data_n_research/features/incremental/`.
+
+Selesai:
+
+- `bar.py` (`Bar`, konversi dari DataFrame store dan dari pesan kline), `base.py` (`IncrementalIndicator`,
+  `Window`, registry `register_incremental` yang memasangkan class inkremental dengan fungsi batch-nya).
+- `indicators.py`: 9 indikator. Empat sudah punya mode batch sebelumnya (`ema`, `bollinger`, `vwap`,
+  `aggression_zscore`), lima baru (`atr`, `rsi`, `realized_vol`, `donchian`, `session_stats`).
+- `batch.py`: mode batch lima indikator baru, `rolling_mean_std` (simpangan baku bergulir yang eksak), serta
+  Bollinger dan Aggression z-score versi eksak.
+- `pipeline.py`: `FeaturePipeline` (beberapa indikator per candle tutup; menolak candle mundur atau dobel;
+  berhenti bila ada candle terlewat tanpa mengubah keadaan; `peek` untuk candle berjalan; simpan dan pulih
+  keadaan lewat JSON).
+- `parity.py` dan `parity_cli.py` + `scripts/check_feature_parity.py`: uji paritas, uji tanpa masa depan, uji
+  simpan dan pulih.
+- 122 tes baru (`tests/test_incremental_features.py`), data buatan dengan potongan harga datar dan volume nol.
+  Tes sengaja diuji dengan merusak rumus (6 mutasi); satu mutasi lolos, lalu kasus ujinya ditambah.
+
+Uji pada data sungguhan (di luar CI; hanya nilai indikator, tanpa return atau hasil strategi):
+
+| Yang diuji | Hasil |
+|---|---|
+| Paritas 9 indikator (29 kolom), BTCUSDT futures 1m, 1 Jan 2020–30 Apr 2026, batas 1e-9 | 3.329.280 candle, 0 lubang, 0 baris berbeda. Selisih relatif terbesar 8,9e-11 (`delta_zscore`); 19 dari 29 kolom sama persis |
+| Kecepatan mode inkremental, 9 indikator sekaligus | sekitar 16.000 candle per detik (62 mikrodetik per candle) di sandbox |
+| Ukuran keadaan tersimpan (JSON), 9 indikator | sekitar 5 KB |
+| GAGAL pada percobaan pertama: fungsi `bollinger` lama sebagai pembanding, rentang sama | 114 candle berbeda di `bb_upper` dan `bb_lower` (sampai 0,011 dolar), 115 di `bb_width`. Penyebab di temuan bawah |
+
+Temuan:
+
+- Bug lama diperbaiki: `_examples/vwap.py` dengan `anchor="session"` membagi waktu dengan angka nanodetik,
+  padahal kolom `datetime` store bersatuan milidetik. Akibatnya VWAP "session" tidak pernah reset dan sama
+  dengan `anchor="none"` (pada 3 hari data Maret 2026 selisihnya sampai 3,7% dari VWAP yang benar). Sekarang
+  satuannya disamakan dulu. `anchor="day"` (bawaan) tidak terpengaruh.
+- `rolling().std()` pandas menumpuk galat pembulatan seiring panjang data. Pada baris 2.538.552 dari 3,3 juta
+  candle, 20 close yang sama persis (69.566,1) memberi simpangan baku 0,0057, bukan 0; dengan riwayat 1.000
+  candle hasilnya 0. Dicek dengan hitungan pecahan eksak. Jadi hasil batch lama bergantung pada panjang data
+  yang dimuat. Dampaknya kecil (paling besar 0,011 dolar di pita Bollinger), tetapi cukup untuk membuat uji
+  paritas gagal, dan pada Aggression z-score jendela tanpa transaksi bisa dibagi angka sisa pembulatan
+  alih-alih dikosongkan (terlihat di data buatan; di data sungguhan tidak ada jendela seperti itu). Fungsi lama tidak diubah; mode batch untuk paritas memakai `rolling_mean_std`.
+- Rumus pita VWAP lama bukan varians tertimbang baku (selisih kuadrat memakai VWAP saat itu, bukan VWAP
+  akhir). Ditiru apa adanya di mode inkremental. Perlu keputusan pemilik bila ingin diganti.
+- `features/aggression.py` lama mengimpor plotly di lapisan kalkulasi dan memakai rata-rata serta simpangan
+  baku seluruh data yang tampil (melihat masa depan). Hanya dipakai untuk tampilan chart; tidak diubah.
+
+Belum ada atau belum terverifikasi:
+
+- TPO, Volume Profile, dan Footprint belum punya mode inkremental. Bila strategi live membutuhkannya, itu
+  pekerjaan tersendiri (perlu aggTrades live).
+- Indikator baru belum dimunculkan di daftar centang UI dan belum dipakai strategi apa pun.
+- `scripts/check_feature_parity.py` belum dijalankan di mesin pemilik (macOS, versi pandas bisa berbeda).
+- Paritas baru diuji pada timeframe 1m. Timeframe lain memakai kode yang sama tetapi belum diuji pada data
+  sungguhan.
+
+## M3: risk engine dasar (29 Des 2026)
+
+Penjelasan untuk pemilik: `docs/RISK_ENGINE.md`. Semua kode baru ada di `_2_strategy/risk/`; tidak ada file
+lama yang diubah selain dokumen. Engine tidak mengirim order dan belum dipanggil siapa pun.
+
+Selesai:
+
+- `models.py`: `RiskConfig` (aturan, divalidasi), `SymbolFilters` (aturan ukuran order bursa, dibaca dari
+  `exchangeInfo`), `Position`, `AccountState`, `OrderIntent`, `RiskDecision`, dan 16 kode alasan penolakan
+  beserta kalimat penjelasannya.
+- `sizing.py`: fungsi murni. Stop dari ATR, rugi per unit (jarak stop + biaya + slippage), porsi biaya,
+  pembulatan qty ke bawah dan stop ke arah harga masuk.
+- `engine.py`: `RiskEngine`. Ukuran posisi dari risiko per trade, batas rugi harian berbasis ekuitas, jatah
+  rugi session yang menyusut, batas leverage total dan per simbol, batas jumlah posisi dan trade per session,
+  berhenti setelah rugi beruntun, kill switch (otomatis dari drawdown, manual, atau lewat file), simpan dan
+  pulih keadaan lewat JSON. Order pengurang posisi selalu diizinkan.
+- `filters.py`: ambil aturan bursa lewat `BinanceRestClient.exchange_info()`, simpan dan muat JSON.
+- `cli.py` + `scripts/risk_check.py`: perintah sekali jalan untuk mencoba satu rencana order.
+- 132 tes baru (`_2_strategy/tests/test_risk_engine.py`), tanpa jaringan. Tes diuji dengan merusak rumus
+  (26 mutasi): semuanya tertangkap.
+
+Yang gagal di tengah jalan:
+
+- Dua tes gagal pada putaran pertama. Satu karena tesnya salah memanggil `session_ids`. Satu lagi menemukan
+  kelemahan sungguhan: engine hanya menyimpan satu alasan berhenti per session, sehingga bila rugi beruntun
+  dan batas rugi harian tercapai bersamaan, hanya satu yang dilaporkan. Diperbaiki: semua alasan dicatat.
+- Aturan ukuran order BTCUSDT yang sebenarnya tidak bisa diambil dari sandbox (`fapi.binance.com` HTTP 451,
+  `data-api.binance.vision` HTTP 418 karena IP sandbox sedang diblokir Binance). Tidak dicoba ulang. Karena itu
+  angka step, minimum qty, dan minimum notional tidak ditulis di kode maupun dokumen.
+
+Angka deskriptif (BTCUSDT futures, 1 Jan 2024–30 Apr 2026, 1.225.440 candle 1 menit, ATR 14, biaya 0,05% dan
+slippage 0,02% per sisi; bukan pengujian strategi, tanpa return):
+
+| Timeframe, stop 2 x ATR | Jarak stop median | Bagian rugi yang habis untuk biaya | Candle dengan stop < 0,1% |
+|---|---|---|---|
+| 1 menit | 0,12% | 53% | 38% |
+| 5 menit | 0,33% | 30% | 2,5% |
+| 15 menit | 0,62% | 18% | 0,0% |
+| 60 menit | 1,32% | 9,5% | 0,0% |
+| 240 menit | 2,76% | 4,8% | 0,0% |
+
+Belum ada atau belum terverifikasi:
+
+- Aturan bawaan (risiko 0,5% per trade, rugi harian 2%, drawdown 10%, leverage 3x, 1 posisi, 10 trade per
+  session, 3 rugi beruntun, stop minimum 0,1%, slippage 0,02% per sisi) adalah asumsi, belum disetujui pemilik.
+- Pembaca `exchangeInfo` baru diuji dengan jawaban tiruan berbentuk seperti dokumentasi, belum dengan jawaban
+  server asli. `python scripts/risk_check.py` tanpa `--step` belum pernah berhasil dijalankan di mana pun.
+- Engine belum dipakai backtest (M4) maupun live (M6), jadi belum ada bukti dari rangkaian trade sungguhan.
+- Tidak dimodelkan: harga melompati stop, order yang masih menunggu terisi, stop posisi yang sudah terbuka,
+  funding, harga likuidasi. Rinciannya di `docs/RISK_ENGINE.md` bagian "Yang dijamin dan yang tidak".
+- Letak file keadaan engine dan file aturan bursa belum diputuskan (keputusan M6). Bila ditaruh di dalam
+  folder project, polanya harus ditambahkan ke `rxconfig.py` supaya tidak memicu hot reload.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -127,6 +286,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   murni. Bukti baru untuk semua temuan hanya bisa datang dari data sesudah 25 Des 2026.
 - Hitungan pengujian arah: 289 + 73 + 2.243 aturan harian, 3 model klasifikasi, 5 keluarga setup 1 jam.
 - Sampai test tracker ada (M4), setiap pengujian baru dicatat manual di bagian ini.
+- M2 (29 Des 2026): uji paritas indikator memakai candle 1 Jan 2020–30 Apr 2026 saja dan hanya membandingkan
+  nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
+- M3 (29 Des 2026): angka deskriptif ATR dibanding biaya memakai candle 1 Jan 2024–30 Apr 2026 saja. Tidak ada
+  strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 
 ## Keputusan
 
@@ -154,11 +317,30 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   ditulis ulang); data testnet tidak pernah ditulis ke store utama; halaman klines 1000 candle.
 - 29 Des 2026 (pemilik): kolom `datetime` di file store tetap berzona `Asia/Makassar`, tidak dimigrasi ke UTC.
   Nama file dan batas hari tetap memakai tanggal UTC. Kode membaca kolom itu sebagai instan (sadar zona).
-- 29 Des 2026 (pemilik): pengunduh di UI dipindah ke `sync_klines`. Belum dikerjakan (lihat langkah berikutnya).
+- 29 Des 2026 (pemilik): pengunduh di UI dipindah ke `sync_klines`. Dikerjakan di branch
+  `feat/m1-ui-downloader-sync`: hanya klines; aggTrades tetap di kode lama. Tes tingkat aplikasi (endpoint,
+  rxconfig) ditaruh di folder `tests/` di akar repo.
 - 29 Des 2026: folder `_components/Navigation` diganti nama menjadi `_components/navigation` dan impornya
   dikembalikan ke huruf kecil. Di M0 impor diubah ke `Navigation` agar lulus di Linux, tetapi di macOS pemilik
   foldernya bernama `navigation`, sehingga `reflex run` gagal (`ModuleNotFoundError`). Pelajaran: di macOS
   nama folder tidak membedakan besar-kecil huruf untuk git, tetapi impor Python membedakan.
+- 29 Des 2026 (M2, asumsi yang perlu dikonfirmasi pemilik): "lanjut" diartikan mulai M2 tanpa menunggu
+  persetujuan rencana, karena M2 hampir seluruhnya file baru; M2 ditumpuk di atas branch pemindahan pengunduh
+  UI; indikator baru tidak didaftarkan ke `FEATURE_REGISTRY` supaya daftar centang UI tidak berubah; `vwap`
+  anchor "day" dan `session_stats` memakai hari UTC (= session 08.00 WITA).
+- 29 Des 2026 (M2): indikator yang dipakai live wajib terdaftar lewat `register_incremental` dan lulus uji
+  paritas pada batas 1e-9. Simpangan baku bergulir memakai `rolling_mean_std`, bukan `rolling().std()`.
+  Backtest (M4) mengambil fitur dari fungsi batch yang terdaftar di registry inkremental, supaya angkanya
+  sama dengan live.
+- 29 Des 2026 (pemilik): indikator baru M2 belum dimunculkan di daftar centang UI; ditambahkan belakangan.
+- 29 Des 2026 (M3, asumsi yang perlu dikonfirmasi pemilik): "lanjut dulu apa yang harus diselesaikan"
+  diartikan mulai M3; M3 ditumpuk di atas branch M2; seluruh angka bawaan `RiskConfig`; mode satu arah (tidak
+  boleh ada posisi berlawanan di simbol yang sama); batas rugi harian dihitung dari ekuitas termasuk posisi
+  terbuka dan terkunci sampai session berikutnya; kill switch tidak menutup posisi, hanya menolak order pembuka.
+- 29 Des 2026 (M3): setiap order wajib lewat `RiskEngine.evaluate`. Order pembuka tanpa stop ditolak. Ukuran
+  dibulatkan ke bawah dan ditolak bila di bawah minimum bursa, tidak pernah dibulatkan ke atas. Order
+  pengurang posisi tidak pernah diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis
+  tetap di kode.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -187,21 +369,29 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   aggtrades 2 hari sekitar 86 MB, spot 1 menit sekitar 53 MB). Data sesudah 1 Mei 2026 hanya ada di mesin
   pemilik. Riwayat git terkompresi sekitar 295 MB, jadi setiap clone dan setiap jalan CI mengunduh sebesar itu.
 - `state_auto_setters` di `rxconfig.py` sudah usang di Reflex 0.9 dan akan dihapus di 1.0.
-- PR #8, #9, #10 belum direview dan belum diperiksa di browser mesin pemilik.
+- Isi PR #8, #9, #10 sudah di `main` tetapi belum direview baris per baris.
+- Status unduhan (`JobBoard`) hanya ada di memori satu proses backend.
 - Docker, pre-commit, pemindai rahasia, dan lockfile dependensi belum ada.
 
 ## Langkah berikutnya
 
 1. Pemilik: buka halaman API di aplikasi Hyperliquid dan pastikan tidak ada API wallet yang tersisa.
-2. Pemilik: review dan merge berurutan #8, #9, #10, #11, #12, lalu PR M1.
+2. Pemilik: review dan merge PR pemindahan pengunduh UI, lalu coba tombol Data Downloader di mesin sendiri.
 3. Pemilik, di mesin sendiri (verifikasi yang tidak bisa dilakukan sandbox):
    `python scripts/sync_binance.py --market futures --tf 1m` lalu
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
-4. Sesi berikutnya (sisa M1, sudah disetujui pemilik): pindahkan pengunduh klines di UI
-   (`parquete_manager.download_and_process_binance_vision*`, dipanggil dari `/fast_api/download_vision`) ke
-   `sync_klines`. Jalur aggTrades tetap di kode lama. Catatan: tombol sekarang mengirim `end_date = start_date`,
-   jadi isian "to" tidak berpengaruh.
-5. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
-   yang sudah ada (TPO, VP, Footprint, Aggression) sebagai acuan, jangan menulis ulang.
-6. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+4. Pemilik: review dan merge PR M2, lalu jalankan di mesin sendiri
+   `python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31` dan laporkan baris terakhirnya.
+5. Pemilik: review dan merge PR M3, lalu jalankan di mesin sendiri
+   `python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150`
+   (tanpa `--step`, aturan ukuran order diambil dari Binance) dan laporkan seluruh keluarannya.
+6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`).
+7. Sesi berikutnya, M4: backtest, walk-forward, dan test tracker di `_3_backtest_n_optimizing`. Backtest
+   memanggil `RiskEngine` yang sama, mengeksekusi paling cepat di candle t+1, memakai biaya dari `RiskConfig`,
+   dan mencatat setiap pengujian ke test tracker. Fitur diambil dari fungsi batch registry inkremental (M2).
+8. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
+   dibiarkan; (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan
+   untuk chart. Sampai dijawab, keduanya dibiarkan. Indikator baru di daftar centang UI: ditunda (keputusan
+   pemilik).
+9. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

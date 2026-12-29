@@ -53,6 +53,14 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
   baris ke daftar itu; hapus barisnya bila file sudah dirapikan. Kode lama tidak diformat ulang secara massal.
   File baru di folder mana pun diperiksa penuh. File tes boleh tanpa type hints.
 - Analisis berat disimpan ke Parquet agar aplikasi tinggal membaca, bukan menghitung ulang tiap kali.
+- Indikator yang dipakai live engine wajib punya mode batch dan mode inkremental yang didaftarkan lewat
+  `register_incremental` dan lulus uji paritas (`docs/INCREMENTAL_FEATURES.md`). Simpangan baku bergulir
+  memakai `rolling_mean_std`, bukan `rolling().std()` pandas (galatnya menumpuk seiring panjang data).
+- Mengubah kolom waktu menjadi angka: lewat `epoch_ms` atau samakan satuannya dulu dengan `.dt.as_unit`.
+  `astype("int64")` memberi angka dalam satuan kolom itu (ns, us, atau ms), bukan selalu nanodetik.
+- Setiap order (backtest, paper, testnet, live) wajib lewat `RiskEngine.evaluate` (`docs/RISK_ENGINE.md`).
+  Order pembuka wajib punya stop. Ukuran dibulatkan ke bawah, tidak pernah ke atas. Order pengurang posisi
+  tidak boleh diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis tetap di kode.
 
 ## 4. Aturan tetap dari pemilik
 
@@ -128,6 +136,8 @@ python -c "import numora_quant.numora_quant"               # uji impor aplikasi
 reflex run                                                 # jalankan aplikasi, lalu buka http://localhost:3000
 python scripts/sync_binance.py --market futures --tf 1m    # unduh candle yang belum ada (sekali jalan)
 python scripts/sync_binance.py --market futures --tf 1m --check   # periksa gap dan duplikat data tersimpan
+python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31   # paritas indikator batch vs inkremental
+python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150   # ukuran posisi dan batas risiko
 ```
 
 Backtest belum punya perintah; akan ditambahkan di M4.
@@ -137,4 +147,9 @@ Backtest belum punya perintah; akan ditambahkan di M4.
 - `on_change` pada `segmented_control` ditulis `lambda v: State.handler(v)`.
 - `rx.flex` memakai `spacing=`, bukan `gap="2"`. Kotak pembungkus `rx.plotly` diberi `min_height`.
 - Hot reload sering macet setelah kode berubah: matikan lalu jalankan ulang `reflex run`.
+- File data yang ditulis aplikasi ke dalam folder project tidak boleh memicu hot reload. Pola yang diabaikan
+  ada di `rxconfig.py` (`.parquet`, `.tmp`); tambah polanya bila menulis jenis file baru, dan jaga lewat
+  `tests/test_rxconfig.py`. Tanpa itu backend restart di tengah unduhan.
+- Pekerjaan lama dari tombol (mis. unduhan) ditulis sebagai `@rx.event(background=True)` dan state hanya
+  diubah di dalam `async with self`, supaya tampilan tidak terkunci.
 - LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.
