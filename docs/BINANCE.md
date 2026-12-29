@@ -34,7 +34,7 @@ Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/der
 | `limit` bawaan / maksimum | 500 / 1500 | 500 / 1000 |
 | Bobot klines | 1 (limit < 100), 2 (< 500), 5 (<= 1000), 10 (> 1000) | 2 |
 | Batas bobot per menit (contoh di dokumentasi) | 2400 | 6000 |
-| `aggTrades` (belum dipakai kode) | bobot 20, maks 1000, hanya 48 jam terakhir, rentang < 1 jam | bobot 4 |
+| `aggTrades` (`BinanceRestClient.agg_trades`) | bobot 20, bawaan 500 / maks 1000, hanya 48 jam terakhir, rentang < 1 jam | bobot 4, bawaan 500 / maks 1000 |
 
 - Batas dihitung per alamat IP. Pemakaian berjalan dikirim di header `X-MBX-USED-WEIGHT-1M`.
 - HTTP 429 = batas terlampaui, wajib mundur. HTTP 418 = IP diblokir (2 menit sampai 3 hari) karena terus
@@ -91,6 +91,46 @@ Sumber: [Change Notice](https://developers.binance.com/en/docs/products/derivati
 [Connect](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect),
 [Live Subscribing](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams),
 [WS Market Streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market).
+
+## aggTrade untuk footprint live (hanya layar)
+
+`_4_execution_n_paper_trade/trade_stream.py` (`TradeStream`) membaca stream aggTrade satu simbol untuk
+footprint di chart live. Datanya HANYA untuk layar, tidak pernah dipakai keputusan trading. Karena itu lubang
+data tidak menghentikan apa pun: dilaporkan sebagai `TradeGap` lalu stream lanjut (beda dengan stream kline
+yang berhenti bila candle hilang).
+
+Fakta resmi yang dipakai (dicek 29 Des 2026):
+
+| Fakta Binance (USD-M Futures) | Yang dilakukan kode |
+|---|---|
+| Stream `<symbol>@aggTrade` di jalur `/market`, mis. `wss://fstream.binance.com/market/ws/btcusdt@aggTrade`, update tiap 100 ms | Alamat disusun `stream_url(market, [agg_trade_stream(symbol)])` |
+| Field `e, E, s, a` (id aggTrade), `p, q` (termasuk order RPI), `nq` (tanpa RPI), `f, l, T` (waktu transaksi, ms), `m`, `st` | `parse_agg_trade` membaca `a, p, q, f, l, T, m, E, s`; `nq` dan `st` dibiarkan (opsional, diabaikan) |
+| `m = true`: pembeli adalah maker, jadi penjual yang agresif (taker sell) | `AggTradeEvent.buyer_is_maker` True = agresor jual |
+| Transaksi insurance fund dan ADL tidak ikut diagregasi | Tidak ditambah dari sumber lain |
+| `GET /fapi/v1/aggTrades`: bobot 20, `limit` bawaan 500 maks 1000, `fromId` ikut terambil (inklusif), jangan campur `fromId` dengan `startTime/endTime`, rentang waktu < 1 jam, hanya 48 jam terakhir | `agg_trades` menghitung bobot sebelum mengirim, menolak campuran `from_id` dengan waktu (`ValueError`), `limit` 1..1000. Penambal memakai `fromId` dengan 1000 per halaman |
+| Batas bobot 2400 per menit per IP (dibagi bersama `fapi` dan `dapi`) | Penambalan dibatasi 20 halaman (bobot 400) per sambung ulang; sisanya menjadi `TradeGap` |
+| Koneksi 24 jam, ping server tiap 3 menit, maks 10 pesan masuk per detik | Sama dengan stream kline: diputar tiap 23 jam, pong otomatis, klien tidak mengirim pesan |
+
+Asumsi eksplisit (TIDAK terdokumentasi): dokumentasi tidak menyebut bahwa id aggTrade selalu naik tepat 1.
+Jadi lompatan id di dalam satu koneksi tidak dianggap lubang, supaya tidak memicu banyak permintaan REST
+berbobot 20. Lubang hanya diperiksa pada transaksi pertama setelah tersambung (ulang), bila id-nya lebih dari
+`last_trade_id + 1`; REST yang memutuskan apakah ada yang terlewat. Bila halaman REST pertama langsung dimulai
+dari id transaksi itu, tidak ada lubang. Akibatnya: transaksi yang hilang di tengah satu koneksi (bila itu
+pernah terjadi) tidak terdeteksi.
+
+Spot (`GET /api/v3/aggTrades`): bobot 4, `limit` bawaan 500 maks 1000, `fromId` inklusif.
+
+Belum terverifikasi: kode ini belum pernah tersambung ke server Binance asli; diuji dengan koneksi dan REST
+tiruan. Batas 48 jam berarti putus lebih lama dari itu pasti menjadi `TradeGap`.
+
+Sumber: [WS Market Streams USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market),
+[Skema OpenAPI WS USD-M (arti `m`)](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/1.0.0/schema.yaml),
+[Market Data REST USD-M (aggTrades)](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),
+[Connect](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect),
+[General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
+[Integrasi CM-UM](https://developers.binance.com/en/docs/products/derivatives-trading-coin-futures/Important-CM-UM-Integration-Notice),
+[Change Log USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/change-log),
+[Market Data REST Spot (aggTrades)](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints).
 
 ## Aturan ukuran order (dipakai risk engine M3)
 

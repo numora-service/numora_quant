@@ -347,3 +347,168 @@ def test_live_file_round_trip_is_atomic_and_strict(tmp_path):
     assert store.read_live() is None
     store.live_path.write_text("[1, 2]", encoding="utf-8")
     assert store.read_live() is None
+
+
+# ---------------------------------------------------------------------- base.jsonl (candle dasar untuk layar)
+def test_base_file_is_replaced_by_write_and_grows_by_append(tmp_path):
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+
+    store = SessionStore(tmp_path / "sesi")
+    assert store.base_path == tmp_path / "sesi" / "base.jsonl" and not store.base_path.exists()
+    first = [Bar(T0 + k * MINUTE, 100.0 + k, 101.0 + k, 99.0 + k, 100.5 + k, 2.0, 0.75) for k in range(3)]
+    assert store.write_base(first) == 3
+    store.append_base(Bar(T0 + 3 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0))  # tanpa angka beli agresif (NaN)
+    store.append_base(Bar(T0 + 4 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0), 10_012)  # dengan ekuitas saat tutup
+    store.append_base(Bar(T0 + 5 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0), float("nan"))
+    rows = [json.loads(line) for line in store.base_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["open_time"] for row in rows] == [T0 + k * MINUTE for k in range(6)]
+    # Candle pemanasan dan isi mundur tidak punya ekuitas; NaN juga ditulis null.
+    assert [row["equity"] for row in rows] == [None, None, None, None, 10_012.0, None]
+    assert isinstance(rows[4]["equity"], float)
+    assert rows[1] == {
+        "open_time": T0 + MINUTE,
+        "open": 101.0,
+        "high": 102.0,
+        "low": 100.0,
+        "close": 101.5,
+        "volume": 2.0,
+        "taker_buy_base": 0.75,
+        "equity": None,
+    }
+    assert rows[3]["taker_buy_base"] is None  # NaN ditulis null supaya tetap JSON yang sah
+    assert "NaN" not in store.base_path.read_text(encoding="utf-8")
+    # Menulis ulang MENGGANTI isi, tidak menambah; tulisan kosong pun membuat filenya ada.
+    assert store.write_base(first[:1]) == 1
+    assert len(store.base_path.read_text(encoding="utf-8").splitlines()) == 1
+    assert not (tmp_path / "sesi" / "base.jsonl.tmp").exists()
+    assert store.write_base([]) == 0 and store.base_path.read_text(encoding="utf-8") == ""
+
+
+def test_base_file_is_not_needed_to_restore_a_session(tmp_path):
+    bars, spec, config = _hourly()
+    store = SessionStore(tmp_path / "sesi")
+    engine = LiveEngine(spec, {}, config)
+    _run_saved(spec, config, to_bars(bars.iloc[:40]), store, engine=engine)
+    store.base_path.write_text("ini bukan json\n", encoding="utf-8")  # rusak pun tidak mengganggu engine
+    fresh = LiveEngine(spec, {}, config)
+    store.restore(fresh)
+    _assert_same(fresh.result(), engine.result())
+
+
+# ---------------------------------------------------------------------- flow.jsonl (Footprint)
+def _flow_row(open_time, last_id):
+    return {"open_time": open_time, "step": 1, "prices": [100], "buy": [1.0], "sell": [0.0], "last_id": last_id}
+
+
+def test_append_flow_writes_one_line_per_minute_and_last_flow_id_reads_the_tail(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    assert store.flow_path == tmp_path / "sesi" / "flow.jsonl"
+    assert store.last_flow_id() is None  # file belum ada
+    store.append_flow([])
+    assert not store.flow_path.exists()  # tidak ada baris = tidak ada file
+    store.append_flow([_flow_row(T0, 7), _flow_row(T0 + MINUTE, 12)])
+    store.append_flow([_flow_row(T0 + 2 * MINUTE, 30)])
+    lines = store.flow_path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["last_id"] for line in lines] == [7, 12, 30]
+    assert store.last_flow_id() == 30
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        '{"open_time": 1, "last_id": 9',  # proses mati di tengah menulis
+        '{"open_time": 1, "last_id": null}\n',
+        '{"open_time": 1, "last_id": true}\n',
+        '{"open_time": 1, "last_id": "40"}\n',
+        '{"open_time": 1}\n',
+        "[1, 2]\n",
+        "\n\n",
+    ],
+)
+def test_last_flow_id_skips_unusable_last_lines(tmp_path, tail):
+    store = SessionStore(tmp_path / "sesi")
+    store.append_flow([_flow_row(T0, 25)])
+    with store.flow_path.open("a", encoding="utf-8") as handle:
+        handle.write(tail)
+    assert store.last_flow_id() == 25
+
+
+def test_last_flow_id_without_any_usable_line(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    store.directory.mkdir(parents=True)
+    store.flow_path.write_text('{"last_id": null}\nrusak\n', encoding="utf-8")
+    assert store.last_flow_id() is None
+    store.flow_path.write_text("", encoding="utf-8")
+    assert store.last_flow_id() is None
+
+
+def test_last_flow_id_reads_only_the_tail_of_a_big_file(tmp_path, monkeypatch):
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade import journal
+
+    store = SessionStore(tmp_path / "sesi")
+    store.append_flow([_flow_row(T0 + k * MINUTE, k) for k in range(200)])
+    monkeypatch.setattr(journal, "_FLOW_TAIL_BYTES", 300)  # ekor memotong baris pertamanya
+    assert store.last_flow_id() == 199
+    with store.flow_path.open("a", encoding="utf-8") as handle:
+        handle.write("x" * 400 + "\n")  # ekor hanya berisi sampah: tidak menebak dari bagian depan file
+    assert store.last_flow_id() is None
+
+
+def test_last_flow_id_when_the_path_cannot_be_read(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    store.flow_path.mkdir(parents=True)  # folder, bukan file
+    assert store.last_flow_id() is None
+
+
+def test_append_flow_starts_a_new_line_after_a_broken_tail(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    store.append_flow([_flow_row(T0, 1)])
+    with store.flow_path.open("a", encoding="utf-8") as handle:
+        handle.write('{"open_time": 1, "last_id": 9')  # proses mati di tengah menulis
+    store.append_flow([_flow_row(T0 + MINUTE, 2), _flow_row(T0 + 2 * MINUTE, 3)])
+    lines = store.flow_path.read_text(encoding="utf-8").splitlines()
+    assert lines[1] == '{"open_time": 1, "last_id": 9'
+    assert [json.loads(line)["last_id"] for line in (lines[0], *lines[2:])] == [1, 2, 3]
+    assert store.last_flow_id() == 3
+
+
+def test_append_flow_adds_no_blank_line_to_a_clean_or_empty_file(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    store.directory.mkdir(parents=True)
+    store.flow_path.write_bytes(b"")
+    store.append_flow([_flow_row(T0, 1)])
+    store.append_flow([_flow_row(T0 + MINUTE, 2)])
+    assert store.flow_path.read_text(encoding="utf-8").count("\n") == 2
+    assert "\n\n" not in store.flow_path.read_text(encoding="utf-8")
+
+
+def test_last_flow_row_returns_the_whole_last_usable_row(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    assert store.last_flow_row() is None
+    rows = [_flow_row(T0, 1), {**_flow_row(T0 + MINUTE, 2), "open": True, "partial": False}]
+    store.append_flow(rows)
+    with store.flow_path.open("a", encoding="utf-8") as handle:
+        handle.write('{"last_id": null}\nrusak\n')
+    assert store.last_flow_row() == rows[1]
+    assert store.last_flow_id() == 2
+
+
+@pytest.mark.parametrize(
+    "junk",
+    [
+        '{"last_id":' + "9" * 4301 + "}",  # angka melewati batas digit int Python: ValueError
+        "[" * 100_000 + "]" * 100_000,  # susunan terlalu dalam: RecursionError
+        '{"a":' * 100_000 + "1" + "}" * 100_000,
+        "\x00\xff",
+    ],
+)
+def test_last_flow_row_skips_lines_that_break_the_json_reader(tmp_path, monkeypatch, junk):
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade import journal
+
+    monkeypatch.setattr(journal, "_FLOW_TAIL_BYTES", 1_000_000)
+    store = SessionStore(tmp_path / "sesi")
+    store.append_flow([_flow_row(T0, 41)])
+    with store.flow_path.open("a", encoding="utf-8") as handle:
+        handle.write(junk + "\n")
+    assert store.last_flow_row() == _flow_row(T0, 41)
+    assert store.last_flow_id() == 41

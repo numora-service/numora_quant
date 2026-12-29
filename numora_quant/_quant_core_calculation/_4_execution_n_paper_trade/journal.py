@@ -5,6 +5,11 @@ Satu sesi = satu folder (bawaan `runtime/live/<nama_sesi>/` di root repo, tidak 
 - `state.json`   keadaan kecil engine (saldo, posisi, keadaan risk engine, keputusan tertunda). Ditulis ulang
                  tiap candle dasar secara atomik (tulis ke file sementara lalu ganti nama).
 - `bars.jsonl`   candle strategi yang sudah tutup, satu baris per candle, ditambah ekuitas di tutup candle itu.
+- `base.jsonl`   candle dasar (bawaan 1 menit) yang sudah tutup, satu baris per candle. Hanya untuk layar:
+                 bahan Volume Profile dan TPO di chart live. Tidak pernah dibaca kembali oleh engine, jadi
+                 baris ganda (candle yang diproses ulang setelah proses mati) boleh ada; pembaca membuangnya.
+- `flow.jsonl`   ringkasan transaksi (aggTrade) per candle dasar: harga -> volume beli agresif dan jual agresif.
+                 Hanya untuk layar: bahan Footprint di chart live. Tidak pernah dibaca kembali oleh engine.
 - `trades.jsonl` trade yang sudah tertutup, satu baris per trade.
 - `journal.jsonl` buku harian kejadian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, berhenti.
 - `live.json`    denyut tiap detik untuk layar: candle yang sedang berjalan, harga terakhir, status
@@ -29,6 +34,7 @@ from .engine import EVENT_BAR, EVENT_EXIT, LiveEngine
 
 DEFAULT_RUNTIME_DIR = Path(__file__).resolve().parents[3] / "runtime" / "live"
 STORE_VERSION = 1
+_FLOW_TAIL_BYTES = 262_144  # ekor `flow.jsonl` yang dibaca untuk mencari id transaksi terakhir
 
 
 class SessionError(RuntimeError):
@@ -68,6 +74,21 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
+def _base_row(bar: Bar, equity: float | None = None) -> dict[str, Any]:
+    taker = bar.taker_buy_base
+    return {
+        "open_time": int(bar.open_time),
+        "open": float(bar.open),
+        "high": float(bar.high),
+        "low": float(bar.low),
+        "close": float(bar.close),
+        "volume": float(bar.volume),
+        "taker_buy_base": None if taker != taker else float(taker),
+        # Ekuitas akun saat candle dasar ini tutup. None untuk candle pemanasan dan isi mundur (belum ada akun).
+        "equity": None if equity is None or equity != equity else float(equity),
+    }
+
+
 class SessionStore:
     """Folder satu sesi.
 
@@ -83,6 +104,8 @@ class SessionStore:
         self.journal_path = self.directory / "journal.jsonl"
         self.kill_path = self.directory / "KILL"
         self.live_path = self.directory / "live.json"
+        self.base_path = self.directory / "base.jsonl"
+        self.flow_path = self.directory / "flow.jsonl"
 
     def exists(self) -> bool:
         """True bila sesi ini sudah pernah disimpan."""
@@ -126,6 +149,70 @@ class SessionStore:
             )
         self.directory.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.bars_path, "".join(_dumps(row) + "\n" for row in rows))
+
+    def write_base(self, bars: Iterable[Bar]) -> int:
+        """Tulis candle dasar ke `base.jsonl`, MENGGANTI isinya. Mengembalikan jumlah baris yang ditulis.
+
+        Dipakai saat sesi baru dimulai (candle pemanasan) dan saat sesi lama yang belum punya file ini
+        dilanjutkan (isi mundur dari REST).
+        """
+        rows = [_base_row(bar) for bar in bars]
+        self.directory.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self.base_path, "".join(_dumps(row) + "\n" for row in rows))
+        return len(rows)
+
+    def append_base(self, bar: Bar, equity: float | None = None) -> None:
+        """Tambah satu candle dasar yang baru tutup ke `base.jsonl`, beserta ekuitas akun saat candle itu tutup
+        (dipakai garis ekuitas pada chart timeframe kecil)."""
+        self._append(self.base_path, [_base_row(bar, equity)])
+
+    def append_flow(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Tambah ringkasan transaksi per candle dasar ke `flow.jsonl` (bahan Footprint di chart live; lihat
+        `trade_flow.FlowBuilder`). Hanya untuk layar, tidak pernah dibaca engine."""
+        text = "".join(_dumps(row) + "\n" for row in rows)
+        if not text:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with self.flow_path.open("a+b") as handle:
+            # Proses yang mati di tengah menulis meninggalkan baris tanpa akhir. Tanpa pemisah, baris baru
+            # menempel ke sisa itu dan ikut tidak terbaca.
+            size = handle.seek(0, os.SEEK_END)
+            if size:
+                handle.seek(size - 1)
+                if handle.read(1) != b"\n":
+                    text = "\n" + text
+            handle.seek(0, os.SEEK_END)
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+
+    def last_flow_row(self) -> dict[str, Any] | None:
+        """Baris utuh terakhir di `flow.jsonl` yang punya `last_id` (id aggTrade terakhir), atau None.
+
+        Dipakai saat sesi dilanjutkan: stream transaksi meneruskan dari `last_id` itu dan `FlowBuilder.restore`
+        melanjutkan menitnya. Hanya ekor file yang dibaca. Baris rusak (terpotong, bukan JSON, angka raksasa,
+        susunan terlalu dalam) dilewati; fungsi ini tidak pernah melempar exception karena isi file.
+        """
+        try:
+            with self.flow_path.open("rb") as handle:
+                size = handle.seek(0, os.SEEK_END)
+                handle.seek(max(size - _FLOW_TAIL_BYTES, 0))
+                tail = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        for line in reversed(tail.splitlines()):
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):  # JSONDecodeError turunan ValueError
+                continue  # baris terpotong (awal ekor, atau proses mati di tengah menulis) atau rusak
+            value = row.get("last_id") if isinstance(row, dict) else None
+            if isinstance(value, int) and not isinstance(value, bool):
+                return dict(row)
+        return None
+
+    def last_flow_id(self) -> int | None:
+        """Id aggTrade terakhir yang tersimpan di `flow.jsonl`, atau None bila belum ada."""
+        row = self.last_flow_row()
+        return None if row is None else int(row["last_id"])
 
     def save(self, engine: LiveEngine, events: Iterable[Mapping[str, Any]] = ()) -> None:
         """Tulis kejadian satu candle dasar ke file yang sesuai, lalu simpan keadaan engine.

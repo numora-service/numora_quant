@@ -153,6 +153,21 @@ def test_preview_starts_a_new_candle_when_the_forming_minute_is_in_the_next_buck
     assert _ohlcv(agg.preview(forming)) == _ohlcv(Bar(T0 + 5 * MINUTE, 300.0, 301.0, 199.0, 200.5, 1.1))
 
 
+def test_preview_carries_taker_buy_volume_for_the_delta_pane():
+    agg = BarAggregator(5, 1)
+    agg.push(Bar(T0, 100.0, 101.0, 99.0, 100.5, 2.0, 1.5))
+    agg.push(Bar(T0 + MINUTE, 100.0, 101.0, 99.0, 100.5, 4.0, 0.5))
+    assert agg.preview().taker_buy_base == 2.0
+    forming = Bar(T0 + 2 * MINUTE, 100.0, 101.0, 99.0, 100.5, 1.0, 0.75)
+    assert agg.preview(forming).taker_buy_base == 2.75
+    # Menit berjalan di ember baru: hanya angkanya sendiri.
+    later = Bar(T0 + 6 * MINUTE, 100.0, 101.0, 99.0, 100.5, 1.0, 0.125)
+    assert agg.preview(later).taker_buy_base == 0.125
+    # Tanpa angka beli agresif di menit berjalan, jumlahnya tidak diketahui (NaN), bukan angka yang kurang.
+    unknown = agg.preview(Bar(T0 + 2 * MINUTE, 100.0, 101.0, 99.0, 100.5, 1.0)).taker_buy_base
+    assert unknown != unknown
+
+
 def test_preview_ignores_a_stale_forming_minute():
     agg = BarAggregator(5, 1)
     agg.push(_minute(5, 100.0))

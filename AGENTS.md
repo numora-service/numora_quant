@@ -27,7 +27,8 @@ numora_quant/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
     _4_execution_n_paper_trade/   live engine, akun paper, stream WebSocket, replay, demo, folder sesi,
-                                  session_view (pembaca folder sesi untuk layar); adapter order: belum
+                                  session_view (pembaca folder sesi untuk layar), trade_stream dan trade_flow
+                                  (transaksi untuk Footprint chart live); adapter order: belum
     _5_evaluation/                rekonsiliasi dan laporan
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
                                   (_4_execution_n_paper_trade = halaman Execution, chart live)
@@ -203,6 +204,22 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   dikirim dengan `rx.call_script("window.NumoraLive.update(...)", callback=State.chart_ack)`; chart menjawab
   `need_full` bila belum memegang data, lalu state mengirim data penuh.
 - Roda mouse di chart live dimatikan (`handleScroll.mouseWheel` dan `handleScale.mouseWheel` = false).
+- Volume Profile dan TPO di chart live dihitung `live_profile.py`, yang memanggil `Segmented_TPO`
+  (`_1_data_n_research/features/_tpo_compute.py`) per hari. Jangan menulis rumus TPO atau Volume Profile
+  kedua. Sumbernya `base.jsonl` di folder sesi (candle dasar, hanya untuk layar; engine tidak membacanya).
+- Timeframe chart live = angka menit bebas mulai 1 menit; jangan dibatasi ke timeframe sesi. Kelipatan
+  timeframe sesi disusun dari `bars.jsonl`, angka lain dari `base.jsonl` (`session_view.chart_source`).
+  Validasi isiannya ada di `session_view.pick_chart_minutes`, bukan di kode UI.
+- Besar kecil nilai profil ditunjukkan dengan kepekatan, bukan dengan warna merah dan hijau.
+- Footprint di chart live: stream `aggTrade` (`trade_stream.py`) -> ringkasan per candle dasar di `flow.jsonl`
+  -> footprint per candle chart (`trade_flow.py`). HANYA untuk layar: engine dan strategi tidak boleh
+  membacanya, dan kegagalan apa pun di jalur ini tidak boleh menghentikan sesi (lubang dicatat, candlenya
+  ditandai `partial`, tidak diisi tebakan). Rumus dipakai ulang, jangan ditulis kedua kalinya: baris harga
+  sama dengan `_tpo_compute`, imbalance lewat `features.footprint.diagonal_imbalance` (dipindah dari
+  `figures/tpo_figures.py`, dipakai juga oleh Footprint tab Research), metrik lewat
+  `extract_footprint_metrics`. Merah dan hijau di footprint adalah SISI (jual dan beli agresif); besar
+  volumenya tetap ditunjukkan kepekatan.
+- Kartu halaman Execution sudah 6 (batas pemilik). Setting baru masuk ke kartu yang ada, bukan kartu baru.
 - Nama yang datang dari browser dan dipakai sebagai nama folder (mis. nama sesi) wajib lewat
   `session_view.session_dir`, supaya tidak bisa menunjuk ke luar folder sesi.
 - Teks tombol `segmented_control` muncul dua kali di DOM. Saat memeriksa di browser, cari dengan "mengandung"

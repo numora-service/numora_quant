@@ -6,9 +6,11 @@ Halaman ini penampil. Sesi dijalankan `scripts/run_live.py` di terminal; lihat `
 import reflex as rx
 
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 
-from ._states import CHART_ID, TABLE_TABS, Execution_State
+from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, TABLE_TABS, Execution_State
 
 S = Execution_State
 BG = "#131722"
@@ -150,6 +152,28 @@ def _chart() -> rx.Component:
             pointer_events="none",
             style={"font_variant_numeric": "tabular-nums"},
         ),
+        rx.text(
+            id=f"{CHART_ID}-profile",
+            size="1",
+            color_scheme="gray",
+            position="absolute",
+            top="50px",
+            left="10px",
+            z_index="3",
+            pointer_events="none",
+            style={"font_variant_numeric": "tabular-nums"},
+        ),
+        rx.text(
+            id=f"{CHART_ID}-footprint",
+            size="1",
+            color_scheme="gray",
+            position="absolute",
+            top="66px",
+            left="10px",
+            z_index="3",
+            pointer_events="none",
+            style={"font_variant_numeric": "tabular-nums"},
+        ),
         rx.flex(
             _zoom_button("zoom-in", "Perbesar", call.format("zoom", ", 0.7")),
             _zoom_button("zoom-out", "Perkecil", call.format("zoom", ", 1.4")),
@@ -163,7 +187,8 @@ def _chart() -> rx.Component:
         ),
         position="relative",
         width="100%",
-        height="520px",
+        # Footprint butuh ruang tegak: tiap baris harga harus cukup tinggi untuk memuat angka.
+        height=rx.cond(S.Show_Footprint, "860px", "520px"),
         background=BG,
         border=BORDER,
         border_radius="10px",
@@ -289,7 +314,7 @@ def _settings_card() -> rx.Component:
             "Timeframe chart (menit)",
             "Chart_Minutes",
             "ikut sesi",
-            "Angka bebas, kelipatan timeframe sesi. Kosong = timeframe sesi.",
+            "Angka bebas mulai 1 menit, mis. 1, 5, 20, 45. Kosong = timeframe sesi.",
         ),
         _number(
             "Jumlah candle", "Max_Bars", "500", f"Candle terakhir yang dimuat ke chart, 10 sampai {sv.MAX_BARS_LIMIT}."
@@ -305,6 +330,68 @@ def _settings_card() -> rx.Component:
             "zoom dengan tombol + dan - di pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
         ),
         rx.cond(S.Chart_Note != "", _note(S.Chart_Note)),
+    )
+
+
+def _indicator_card() -> rx.Component:
+    return _card(
+        "Indikator chart",
+        "chart-bar-big",
+        _section("Profil harian"),
+        _switch("Volume Profile", "Show_VP", "Batang mendatar: volume yang terjadi di tiap baris harga, per hari."),
+        _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga."),
+        _switch("Garis POC, VAH, VAL", "Show_Levels", "Garis level profil yang sedang ditampilkan."),
+        _number(
+            "Tick per baris",
+            "Profile_Ticks",
+            str(lp.DEFAULT_TICKS_PER_ROW),
+            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 200 = 20 USDT).",
+        ),
+        _number("Value area (%)", "VA_Percent", str(lp.DEFAULT_VA_PERCENT), "Angka bebas 1 sampai 100. Bawaan 70."),
+        _section("Cara baca singkat"),
+        _note(
+            "Satu profil = satu hari (mulai 08.00 WITA), menempel di tepi kiri harinya. Oranye = TPO, hijau dan "
+            "merah = Volume Profile (candle naik dan turun). Baris paling pekat = POC, agak pekat = value area. "
+            "Penjelasan lengkap ada di kartu paling bawah."
+        ),
+        rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
+    )
+
+
+def _flow_card() -> rx.Component:
+    return _card(
+        "Order flow",
+        "arrow-left-right",
+        _section("Per candle"),
+        _switch("Volume delta", "Show_Delta", "Beli agresif dikurangi jual agresif per candle, di panel sendiri."),
+        _switch(
+            "Footprint",
+            "Show_Footprint",
+            "Isi tiap candle per baris harga: jual agresif di kiri, beli agresif di kanan. Dari tiap transaksi.",
+        ),
+        _section("Setting Footprint"),
+        _number(
+            "Tick per baris",
+            "FP_Ticks",
+            str(tf.DEFAULT_TICKS_PER_ROW),
+            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 100 = 10 USDT, minimal 10).",
+        ),
+        _number(
+            "Imbalance (banding)",
+            "FP_Ratio",
+            f"{tf.DEFAULT_RATIO:g}",
+            "Angka bebas minimal 1. 3 = satu sisi minimal 3 kali sisi lawannya di baris sebelah (diagonal).",
+        ),
+        _section("Cara baca singkat"),
+        _note(
+            "Delta di atas nol = pembeli lebih agresif. Footprint: kiri merah = jual agresif, kanan hijau = beli "
+            "agresif; makin pekat makin besar volumenya dibanding sel terbesar di candle itu. Kotak kuning = baris "
+            "bervolume terbesar (POC candle). Garis terang di tepi sel dan angka tebal = imbalance. Saat "
+            f"Footprint dinyalakan chart ditinggikan dan menampilkan {FOOTPRINT_VISIBLE_BARS} candle terakhir "
+            "supaya selnya terbaca. Angka muncul bila selnya cukup besar; bila belum, baris Footprint di pojok "
+            "kiri atas chart menyebut angka Tick per baris yang perlu diisi."
+        ),
+        rx.cond(S.Show_Footprint & (S.Footprint_Note != ""), _note(S.Footprint_Note)),
     )
 
 
@@ -455,8 +542,54 @@ def _usage() -> rx.Component:
             line(
                 "Batasan",
                 _note(
-                    "Akun tiruan: tidak ada order ke bursa, tanpa antrean, funding tidak dihitung. Chart hanya "
-                    "bisa timeframe sesi atau kelipatannya. Halaman ini tidak memulai atau menghentikan sesi."
+                    "Akun tiruan: tidak ada order ke bursa, tanpa antrean, funding tidak dihitung. Timeframe "
+                    "chart di bawah timeframe sesi disusun dari candle 1 menit yang disimpan sesi, jadi riwayatnya "
+                    "sepanjang simpanan itu. Halaman ini tidak memulai atau menghentikan sesi."
+                ),
+            ),
+            line(
+                "Volume Profile",
+                _note(
+                    "Apa: jumlah volume yang terjadi di tiap baris harga selama satu hari. Guna: melihat harga yang "
+                    "paling ramai diperdagangkan (POC) dan rentang tempat sebagian besar volume terjadi (value area, "
+                    "dari VAL sampai VAH). Batasan: dihitung dari candle 1 menit, volume tiap candle dibagi rata ke "
+                    "baris yang dilewatinya, jadi ini perkiraan, bukan data tiap transaksi. Hijau dan merah "
+                    "mengikuti arah candle 1 menit, bukan pembeli atau penjual agresif."
+                ),
+            ),
+            line(
+                "TPO",
+                _note(
+                    "Apa: berapa blok 30 menit yang harganya menyentuh tiap baris harga dalam satu hari. Guna: "
+                    "melihat harga yang paling lama diterima pasar, tanpa melihat volume. Rumusnya sama dengan TPO "
+                    "di tab Research. Batasan: hari yang candle 1 menitnya tidak lengkap ditandai 'sebagian'; "
+                    "profil hari berjalan masih berubah sampai hari tutup."
+                ),
+            ),
+            line(
+                "Volume delta",
+                _note(
+                    "Apa: volume beli agresif dikurangi volume jual agresif dalam satu candle. Guna: melihat sisi "
+                    "mana yang lebih mendesak. Cara baca: batang hijau di atas nol = pembeli lebih agresif, merah di "
+                    "bawah nol = penjual. Batasan: diambil dari angka taker buy pada candle Binance (jumlahnya "
+                    "sama dengan delta Footprint bila transaksinya lengkap); delta besar tidak menjamin harga ikut "
+                    "bergerak."
+                ),
+            ),
+            line(
+                "Footprint",
+                _note(
+                    "Apa: isi satu candle dipecah per baris harga. Tiap baris punya dua angka: volume jual agresif "
+                    "(kiri) dan volume beli agresif (kanan). Guna: melihat di harga mana pembeli atau penjual "
+                    "menyerang di dalam candle, yang tidak terlihat dari bentuk candle maupun delta totalnya. Cara "
+                    "baca: sel makin pekat = volumenya makin besar; kotak kuning = baris teramai; garis terang di "
+                    "tepi sel dan angka tebal = imbalance diagonal (beli di satu baris minimal sekian kali jual di "
+                    "baris bawahnya, atau jual minimal sekian kali beli di baris atasnya), rumus yang sama dengan "
+                    "Footprint tab Research; "
+                    "angka di bawah candle = delta candle itu. Batasan: dihitung dari stream transaksi (aggTrade) "
+                    "Binance, jadi hanya terisi selama proses sesi hidup; candle sebelum sesi dijalankan tidak "
+                    "punya footprint. Candle yang transaksinya tidak lengkap ditandai 'sebagian'. Hanya tampilan: "
+                    "strategi tidak membaca footprint, dan imbalance bukan sinyal yang sudah teruji."
                 ),
             ),
             line(
@@ -493,15 +626,20 @@ def index() -> rx.Component:
         rx.cond(
             S.Has_View,
             rx.vstack(
-                rx.flex(
+                # Kisi 3 kolom: enam kartu menjadi dua baris berisi tiga, sama lebar (layar sempit: 2 lalu 1 kolom).
+                rx.box(
                     _session_card(),
                     _account_card(),
                     _risk_card(),
                     _settings_card(),
-                    spacing="3",
-                    wrap="wrap",
+                    _indicator_card(),
+                    _flow_card(),
+                    display="grid",
+                    grid_template_columns=rx.breakpoints(
+                        initial="minmax(0, 1fr)", sm="repeat(2, minmax(0, 1fr))", lg="repeat(3, minmax(0, 1fr))"
+                    ),
+                    gap="12px",
                     width="100%",
-                    align="stretch",
                 ),
                 _tables(),
                 spacing="3",

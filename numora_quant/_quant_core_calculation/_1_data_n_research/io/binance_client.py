@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .base import DataSourceError, RateLimitError, SymbolNotFoundError
-from .binance_endpoints import INTERVAL_MS, BinanceMarket, get_market
+from .binance_endpoints import AGG_TRADES_MAX_LIMIT, INTERVAL_MS, BinanceMarket, get_market
 
 try:
     import requests
@@ -246,6 +246,43 @@ class BinanceRestClient:
         rows = self.get("klines", params, weight=self.market.klines_weight(limit))
         if not isinstance(rows, list):
             raise DataSourceError(f"Jawaban klines tidak terduga: {str(rows)[:200]}")
+        return rows
+
+    def agg_trades(
+        self,
+        symbol: str,
+        *,
+        from_id: int | None = None,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        limit: int = AGG_TRADES_MAX_LIMIT,
+    ) -> list[dict[str, Any]]:
+        """Satu halaman aggTrades mentah (daftar objek `a, p, q, f, l, T, m`, urut id naik).
+
+        Args:
+            symbol: Nama simbol, mis. "BTCUSDT".
+            from_id: Id aggTrade pertama yang diminta (ikut terambil). Tidak boleh dicampur dengan waktu.
+            start_time, end_time: Rentang waktu transaksi (milidetik epoch UTC, keduanya ikut). Di USD-M
+                Futures selisihnya harus kurang dari 1 jam dan hanya 48 jam terakhir yang tersedia; batas itu
+                diperiksa server, bukan di sini.
+            limit: Jumlah aggTrade, 1 sampai 1000.
+
+        Bobot 20 (futures) atau 4 (spot) dihitung sebelum permintaan dikirim.
+        """
+        if from_id is not None and (start_time is not None or end_time is not None):
+            raise ValueError("from_id tidak boleh dicampur dengan start_time/end_time (anjuran resmi Binance).")
+        if not 1 <= limit <= AGG_TRADES_MAX_LIMIT:
+            raise ValueError(f"limit harus 1 sampai {AGG_TRADES_MAX_LIMIT}")
+        params: dict[str, Any] = {"symbol": symbol.upper(), "limit": limit}
+        if from_id is not None:
+            params["fromId"] = int(from_id)
+        if start_time is not None:
+            params["startTime"] = int(start_time)
+        if end_time is not None:
+            params["endTime"] = int(end_time)
+        rows = self.get("aggTrades", params, weight=self.market.agg_trades_weight())
+        if not isinstance(rows, list):
+            raise DataSourceError(f"Jawaban aggTrades tidak terduga: {str(rows)[:200]}")
         return rows
 
     def iter_klines(
