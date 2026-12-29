@@ -57,11 +57,14 @@ from .engine import (
 from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
 from .replay import RecordingConnection, ReplayFinished, replay_bars
 from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
+from .trade_flow import DEFAULT_GRACE_MS, FlowBuilder
+from .trade_stream import FetchTrades, TradeGap, TradeStream
 
 MODES = ("replay", "paper", "parity", "demo")
 LIVE_VERSION = 1
 DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
 DEMO_MAX_MINUTES = 10.0
+_DRAIN_TURNS = 1_000  # putaran event loop paling banyak saat menunggu transaksi buatan habis dibaca
 BASE_BACKFILL_LIMIT = 10_080  # candle dasar yang diisi mundur untuk sesi lama (7 hari candle 1 menit)
 PAPER_MARKETS = ("futures", "futures_testnet", "spot", "spot_testnet")
 EXIT_OK, EXIT_INPUT, EXIT_STREAM = 0, 2, 3
@@ -110,6 +113,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--warmup-bars", type=int, default=300, help="Candle strategi yang diunduh sebelum mulai")
     s.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR, help="Folder akar sesi")
     s.add_argument("--record-ws", type=Path, default=None, help="Rekam pesan WebSocket mentah ke file ini")
+    s.add_argument(
+        "--no-footprint",
+        action="store_true",
+        help="Jangan buka stream transaksi (aggTrade). Footprint di chart live tidak terisi; sesi tetap jalan",
+    )
     s.add_argument(
         "--heartbeat-seconds",
         type=float,
@@ -381,8 +389,142 @@ def _summary_lines(engine: LiveEngine) -> list[str]:
     ]
 
 
+class TradeFlow:
+    """Jalur Footprint: stream transaksi -> `FlowBuilder` -> `flow.jsonl`. HANYA UNTUK LAYAR.
+
+    Jalur ini sengaja terpisah dari engine dan dari stream kline. Apa pun yang gagal di sini (koneksi ditolak,
+    file tidak bisa ditulis, pesan aneh) hanya membuat Footprint berhenti terisi; sesi dan strategi jalan terus.
+
+    `pending` (hanya sumber buatan seperti demo) mengembalikan jumlah transaksi yang sudah dibuat tetapi belum
+    dibaca, supaya `drain` bisa menunggunya sebelum sesi ditutup.
+    """
+
+    def __init__(
+        self,
+        stream: TradeStream,
+        builder: FlowBuilder,
+        store: SessionStore,
+        out: Callable[[str], None],
+        clock: Callable[[], float],
+        *,
+        pending: Callable[[], int] | None = None,
+    ) -> None:
+        self.stream = stream
+        self.builder = builder
+        self.store = store
+        self.out = out
+        self.clock = clock
+        self.pending = pending
+        self.error = ""  # terisi bila jalur ini berhenti
+        self.written = 0  # menit yang berhasil ditulis ke flow.jsonl
+        self.unsaved = 0  # menit yang gagal ditulis (hilang dari Footprint)
+        self._closed = False
+
+    def _write(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        try:
+            self.store.append_flow(rows)
+        except (OSError, ValueError) as exc:
+            if not self.unsaved:  # cukup sekali; kegagalan berikutnya hanya dihitung
+                self.out(f"[footprint] flow.jsonl tidak bisa ditulis ({type(exc).__name__}: {exc}). Sesi tetap jalan.")
+                with contextlib.suppress(OSError, ValueError):
+                    self.store.log("flow_write_failed", int(self.clock() * 1000), error=f"{type(exc).__name__}: {exc}")
+            self.unsaved += len(rows)
+            return
+        self.written += len(rows)
+
+    def tick(self) -> None:
+        """Tutup menit yang sudah lewat walau belum ada transaksi baru (dipanggil tiap denyut).
+
+        Hanya saat stream utuh (`settled`). Selama koneksi putus atau transaksi yang terlewat belum selesai
+        ditambal, menit itu dibiarkan terbuka: transaksi tambalan untuk menit yang sudah ditutup akan terbuang
+        dan menitnya tertulis seolah-olah lengkap.
+        """
+        if self.error or self._closed or not (self.stream.connected and self.stream.settled):
+            return
+        self._write(self.builder.flush(int(self.clock() * 1000)))
+
+    def forming(self) -> dict[str, Any] | None:
+        """Ringkasan menit yang sedang berjalan untuk `live.json`; diberi `open` bila stream sedang tidak utuh."""
+        row = self.builder.forming()
+        if row is not None and not (self.stream.connected and self.stream.settled):
+            row["open"] = True
+        return row
+
+    async def drain(self) -> None:
+        """Beri kesempatan pembaca menghabiskan transaksi buatan yang sudah dibuat (tidak berlaku di stream asli)."""
+        if self.pending is None:
+            return
+        for _ in range(_DRAIN_TURNS):
+            if self.error or self.pending() <= 0:
+                break
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    def close(self) -> None:
+        """Sesi berhenti: tulis menit yang sedang ditumpuk supaya tidak hilang. Dipanggil sekali setelah pembaca
+        dihentikan. Menit yang belum berakhir (atau stream sedang tidak utuh) ditulis dengan `open: true` dan
+        dilanjutkan `FlowBuilder.restore` saat --resume."""
+        if self._closed:
+            return
+        self._closed = True
+        with contextlib.suppress(Exception):  # jalur layar: tidak boleh mengganggu penutupan sesi
+            # Sumber buatan sudah dihabiskan `drain`, jadi tidak ada transaksi yang masih di jalan.
+            grace = 0 if self.pending is not None else None
+            self._write(
+                self.builder.finish(int(self.clock() * 1000), complete=bool(self.stream.settled), grace_ms=grace)
+            )
+
+    def payload(self) -> dict[str, Any]:
+        """Status jalur ini untuk `live.json`."""
+        return {
+            "connected": bool(self.stream.connected) and not self.error,
+            "reconnects": self.stream.reconnects,
+            "backfilled": self.stream.backfilled,
+            "gaps": self.stream.gaps,
+            "late": self.builder.late,
+            "minutes": self.written,
+            "unsaved": self.unsaved,
+            "last_trade_ms": self.builder.last_trade_time,
+            "error": self.error,
+        }
+
+    async def run(self) -> None:
+        """Baca stream sampai dibatalkan. Tidak pernah melempar exception selain pembatalan."""
+        try:
+            async for item in self.stream.events():
+                if isinstance(item, TradeGap):
+                    self.builder.mark_gap(item.end_ms)
+                    with contextlib.suppress(OSError, ValueError):
+                        self.store.log(
+                            "flow_gap",
+                            int(self.clock() * 1000),
+                            after_id=item.after_id,
+                            before_id=item.before_id,
+                            start_ms=item.start_ms,
+                            end_ms=item.end_ms,
+                        )
+                else:
+                    self._write(self.builder.add(item))
+            self.error = "stream transaksi selesai"
+        except Exception as exc:  # jalur layar: apa pun yang gagal tidak boleh menghentikan sesi
+            self.error = f"{type(exc).__name__}: {exc}"
+        with contextlib.suppress(Exception):  # stream berhenti di tengah menit: menit itu tidak lengkap
+            self._write(self.builder.finish(int(self.clock() * 1000), complete=False))
+        with contextlib.suppress(OSError, ValueError):
+            self.store.log("flow_stopped", int(self.clock() * 1000), error=self.error)
+        self.out(f"[footprint] stream transaksi berhenti ({self.error}). Sesi tetap jalan; Footprint tidak terisi.")
+
+
 def live_payload(
-    engine: LiveEngine, stream: KlineStream, now_ms: int, *, running: bool = True, reason: str = ""
+    engine: LiveEngine,
+    stream: KlineStream,
+    now_ms: int,
+    *,
+    running: bool = True,
+    reason: str = "",
+    flow: TradeFlow | None = None,
 ) -> dict[str, Any]:
     """Isi `live.json`: denyut untuk chart live dan panel status. Hanya untuk ditampilkan.
 
@@ -391,6 +533,9 @@ def live_payload(
     sendiri, dipakai layar saat chart memakai timeframe yang disusun dari candle dasar (mis. 1 menit di sesi 15
     menit). `equity_mark` adalah ekuitas akun paper bila posisi dinilai di harga terakhir. Semuanya masih berubah
     dan tidak pernah dipakai engine mengambil keputusan.
+
+    Bila jalur Footprint aktif, `flow` berisi status stream transaksinya dan `forming_flow` berisi ringkasan
+    transaksi menit yang sedang berjalan (belum ditulis ke `flow.jsonl`).
     """
     base = stream.forming
     last = engine.last_base_time
@@ -413,6 +558,9 @@ def live_payload(
         }
 
     heard = stream.last_message_at
+    extra: dict[str, Any] = {}
+    if flow is not None:
+        extra = {"flow": flow.payload(), "forming_flow": flow.forming() if running else None}
     return {
         "version": LIVE_VERSION,
         "running": running,
@@ -426,6 +574,7 @@ def live_payload(
         "equity_mark": engine.status()["equity"] if price is None else engine.broker.equity(price),
         "forming": shown(bar),
         "forming_base": shown(base),
+        **extra,
     }
 
 
@@ -437,10 +586,11 @@ def _beat(
     *,
     running: bool = True,
     reason: str = "",
+    flow: TradeFlow | None = None,
 ) -> None:
     """Tulis `live.json`. Gagal menulis tidak boleh menghentikan sesi: file ini hanya untuk layar."""
     with contextlib.suppress(OSError, ValueError):
-        store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason))
+        store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason, flow=flow))
 
 
 def _keep_base(store: SessionStore, bar: Bar, equity: float | None = None) -> None:
@@ -482,17 +632,23 @@ async def _paper_loop(
     *,
     clock: Callable[[], float] = time.time,
     heartbeat_seconds: float = 0.0,
+    flow: TradeFlow | None = None,
 ) -> str:
     """Putaran sesi paper. Mengembalikan alasan berhenti.
 
     Bila `heartbeat_seconds` lebih dari 0, `live.json` ditulis tiap candle dasar tutup dan tiap sekian detik
     di antaranya, supaya chart live bisa menggambar candle yang sedang berjalan.
+
+    `flow` adalah jalur Footprint (stream transaksi). Ia berjalan sebagai tugas terpisah; berhentinya jalur itu
+    tidak menghentikan putaran ini.
     """
     beating = heartbeat_seconds > 0
 
     async def ticker() -> None:
         while True:
-            _beat(engine, store, stream, clock)
+            if flow is not None:
+                flow.tick()
+            _beat(engine, store, stream, clock, flow=flow)
             await asyncio.sleep(heartbeat_seconds)
 
     async def pump() -> None:
@@ -501,7 +657,7 @@ async def _paper_loop(
             _keep_base(store, bar, engine.status()["equity"])  # ekuitas setelah candle ini diproses
             store.save(engine, events)
             if beating:
-                _beat(engine, store, stream, clock)
+                _beat(engine, store, stream, clock, flow=flow)
             for event in events:
                 line = _describe(event)
                 if line is None:
@@ -512,6 +668,7 @@ async def _paper_loop(
                 out(line)
 
     task = asyncio.create_task(ticker()) if beating else None
+    reader = asyncio.create_task(flow.run()) if flow is not None else None
     try:
         async with asyncio.timeout(max_seconds):
             await pump()
@@ -522,10 +679,15 @@ async def _paper_loop(
     except ReplayFinished:
         return "rekaman pesan habis"
     finally:
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        if flow is not None:
+            await flow.drain()
+        for job in (task, reader):
+            if job is not None:
+                job.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await job
+        if flow is not None:
+            flow.close()
     return "stream selesai"
 
 
@@ -552,6 +714,10 @@ def _run_paper(
     clock: Callable[[], float],
     *,
     data_source: str = "binance",
+    connect_trades: Connect | None = None,
+    fetch_trades: FetchTrades | None = None,
+    flow_grace_ms: int = DEFAULT_GRACE_MS,
+    trades_pending: Callable[[], int] | None = None,
 ) -> int:
     if not args.session or not args.session.strip():
         raise ValueError(f"--mode {args.mode} butuh --session NAMA")
@@ -662,11 +828,58 @@ def _run_paper(
         on_status=on_status,
         now=clock,
     )
+    # Jalur Footprint butuh denyut (menit berjalan dikirim lewat live.json). Bila koneksi kline disuntikkan (tes,
+    # demo) tanpa koneksi transaksi, jalur ini tidak dibuka supaya tidak ada sambungan jaringan sungguhan.
+    flow: TradeFlow | None = None
+    if not args.no_footprint and args.heartbeat_seconds > 0 and (connect is None or connect_trades is not None):
+
+        def on_flow(kind: str, fields: dict[str, Any]) -> None:
+            with contextlib.suppress(OSError, ValueError):
+                store.log(f"flow_{kind}", int(clock() * 1000), **fields)
+            if kind == "connected":
+                out(f"[footprint] stream transaksi tersambung ke {fields.get('url')}.")
+
+        try:
+            builder = FlowBuilder(config.base_ms, grace_ms=flow_grace_ms, first_partial=True)
+            last_trade_id: int | None = None
+            last_row = store.last_flow_row() if args.resume else None
+            if last_row is not None and builder.restore(last_row):  # menit terakhir dilanjutkan, bukan ditimpa
+                last_trade_id = int(last_row["last_id"])
+            flow = TradeFlow(
+                TradeStream(
+                    args.symbol,
+                    market=args.market,
+                    last_trade_id=last_trade_id,
+                    connect=connect_trades,
+                    fetch_trades=fetch_trades,
+                    on_status=on_flow,
+                    now=clock,
+                ),
+                builder,
+                store,
+                out,
+                clock,
+                pending=trades_pending,
+            )
+        except Exception as exc:  # jalur layar: gagal menyiapkannya tidak boleh membatalkan sesi
+            flow = None
+            out(
+                f"[footprint] jalur Footprint tidak bisa disiapkan ({type(exc).__name__}: {exc}). Sesi jalan tanpa itu."
+            )
     code = EXIT_OK
     max_seconds = None if args.max_minutes is None else args.max_minutes * 60.0
     try:
         reason = asyncio.run(
-            _paper_loop(engine, store, stream, out, max_seconds, clock=clock, heartbeat_seconds=args.heartbeat_seconds)
+            _paper_loop(
+                engine,
+                store,
+                stream,
+                out,
+                max_seconds,
+                clock=clock,
+                heartbeat_seconds=args.heartbeat_seconds,
+                flow=flow,
+            )
         )
     except KeyboardInterrupt:
         reason = "dihentikan pemilik (Ctrl+C)"
@@ -675,7 +888,7 @@ def _run_paper(
         code = EXIT_STREAM
     store.log("stop", int(clock() * 1000), reason=reason, status=engine.status())
     if args.heartbeat_seconds > 0:
-        _beat(engine, store, stream, clock, running=False, reason=reason)
+        _beat(engine, store, stream, clock, running=False, reason=reason, flow=flow)
     out(f"Berhenti: {reason}")
     for line in _summary_lines(engine):
         out(line)
@@ -721,7 +934,19 @@ def _run_demo(
         anchor_ms=int(clock() * 1000),
     )
     out("Candle di sesi ini BUATAN (jalan acak). Hasilnya tidak berarti apa pun dan tidak masuk test tracker.")
-    return _run_paper(args, out, now, feed.connect, feed.fetch, feed.now, data_source="synthetic")
+    return _run_paper(
+        args,
+        out,
+        now,
+        feed.connect,
+        feed.fetch,
+        feed.now,
+        data_source="synthetic",
+        connect_trades=feed.connect_trades,
+        fetch_trades=feed.fetch_trades,
+        flow_grace_ms=feed.step // 2,  # jam demo dipercepat; menit ditutup oleh transaksi menit berikutnya
+        trades_pending=feed.pending_trades,
+    )
 
 
 def main(
@@ -732,6 +957,8 @@ def main(
     connect: Connect | None = None,
     fetch_bars: FetchBars | None = None,
     clock: Callable[[], float] = time.time,
+    connect_trades: Connect | None = None,
+    fetch_trades: FetchTrades | None = None,
 ) -> int:
     """Kode keluar: 0 selesai, 2 masukan salah atau tidak bisa dijalankan, 3 stream berhenti karena error."""
     args = build_parser().parse_args(argv)
@@ -742,7 +969,9 @@ def main(
             return _run_parity(args, out, now)
         if args.mode == "demo":
             return _run_demo(args, out, now, clock)
-        return _run_paper(args, out, now, connect, fetch_bars, clock)
+        return _run_paper(
+            args, out, now, connect, fetch_bars, clock, connect_trades=connect_trades, fetch_trades=fetch_trades
+        )
     except (
         ValueError,
         KeyError,
@@ -759,4 +988,4 @@ def main(
         return EXIT_INPUT
 
 
-__all__ = ["LIVE_VERSION", "base_interval", "build_parser", "compare_results", "live_payload", "main"]
+__all__ = ["LIVE_VERSION", "TradeFlow", "base_interval", "build_parser", "compare_results", "live_payload", "main"]

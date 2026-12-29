@@ -1208,3 +1208,609 @@ def test_delta_of_a_real_session_matches_the_taker_volume_in_the_bars_file(folde
     tail = bars[-50:]
     assert [r["delta"] for r in rows] == [pytest.approx(2 * b["taker_buy_base"] - b["volume"]) for b in tail]
     assert any(r["delta"] > 0 for r in rows) and any(r["delta"] < 0 for r in rows)
+
+
+# ---------------------------------------------------------------------- flow.jsonl (Footprint)
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_flow_cache():
+    trade_flow.clear_cache()
+    yield
+    trade_flow.clear_cache()
+
+
+def flow_line(k, buy=1.0, sell=0.5, *, prices=(100,), last_id=None, partial=False):
+    """Satu baris flow.jsonl untuk menit ke-k dari T0 (teks dengan baris baru)."""
+    row = {
+        "open_time": T0 + k * MINUTE,
+        "step": 1,
+        "prices": list(prices),
+        "buy": [buy] * len(prices),
+        "sell": [sell] * len(prices),
+        "trades": 2,
+        "first_id": k,
+        "last_id": k if last_id is None else last_id,
+        "partial": partial,
+    }
+    return json.dumps(row) + "\n"
+
+
+def write_flow(path, *lines, mode="w"):
+    with path.open(mode, encoding="utf-8") as handle:
+        handle.write("".join(lines))
+
+
+def bump(path, seconds=1):
+    """Majukan mtime supaya perubahan dengan ukuran sama tetap terlihat."""
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + seconds * 1_000_000_000))
+
+
+def counting(monkeypatch):
+    seen = []
+    real = sv.clean_minute
+
+    def spy(row):
+        seen.append(row.get("open_time"))
+        return real(row)
+
+    monkeypatch.setattr(sv, "clean_minute", spy)
+    return seen
+
+
+def test_flow_rows_missing_file(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    assert sv._flow_rows(path) is None
+    write_flow(path, flow_line(0))
+    assert len(sv._flow_rows(path)) == 1
+    path.unlink()
+    assert sv._flow_rows(path) is None and str(path) not in sv._TAILS
+
+
+def test_flow_rows_parse_only_new_bytes_and_return_the_same_list_when_unchanged(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    seen = counting(monkeypatch)
+    write_flow(path, flow_line(0), flow_line(1))
+    first = sv._flow_rows(path)
+    assert [r["open_time"] for r in first] == [T0, T0 + MINUTE] and seen == [T0, T0 + MINUTE]
+    assert sv._flow_rows(path) is first and len(seen) == 2  # tidak berubah: objek yang sama, tidak diurai
+    write_flow(path, flow_line(2), mode="a")
+    bump(path)
+    rows = sv._flow_rows(path)
+    assert [r["open_time"] for r in rows] == [T0 + k * MINUTE for k in range(3)]
+    assert seen == [T0, T0 + MINUTE, T0 + 2 * MINUTE]  # hanya baris baru yang diurai
+    assert rows[0] is first[0]
+
+
+def test_flow_rows_leave_an_unfinished_last_line_for_later(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    seen = counting(monkeypatch)
+    whole = flow_line(1)
+    write_flow(path, flow_line(0), whole[:25])  # baris kedua baru separuh tertulis
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0]
+    write_flow(path, whole[25:], mode="a")
+    rows = sv._flow_rows(path)
+    assert [r["open_time"] for r in rows] == [T0, T0 + MINUTE]
+    assert seen == [T0, T0 + MINUTE]  # baris kedua diurai sekali, setelah utuh
+    write_flow(path, flow_line(2)[:-1], mode="a")  # tanpa baris baru di akhir
+    assert len(sv._flow_rows(path)) == 2
+
+
+def test_flow_rows_read_again_when_the_file_shrinks_or_is_replaced(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0), flow_line(1), flow_line(2))
+    assert len(sv._flow_rows(path)) == 3
+    write_flow(path, flow_line(5))  # lebih kecil: dibaca ulang dari awal
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0 + 5 * MINUTE]
+
+    other = tmp_path / "baru.jsonl"
+    write_flow(other, flow_line(7), flow_line(8), flow_line(9))  # lebih besar dan file lain
+    os.replace(other, path)
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0 + k * MINUTE for k in (7, 8, 9)]
+
+
+def test_flow_rows_last_written_row_of_a_minute_wins_and_bad_lines_are_skipped(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0), flow_line(2), "rusak\n", "[1]\n", "\n", '{"open_time": "x"}\n')
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0, T0 + 2 * MINUTE]
+    write_flow(path, flow_line(1, buy=7.0), flow_line(2, buy=9.0), mode="a")
+    bump(path)
+    rows = sv._flow_rows(path)
+    assert [r["open_time"] for r in rows] == [T0, T0 + MINUTE, T0 + 2 * MINUTE]
+    assert rows[1]["buy"] == [7.0] and rows[2]["buy"] == [9.0]
+
+
+def test_flow_rows_read_only_the_tail_of_a_big_file_and_keep_a_bounded_number_of_minutes(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    lines = [flow_line(k) for k in range(50)]
+    write_flow(path, *lines)
+    size = len(lines[-1].encode())  # 10 baris terakhir sama panjang
+    monkeypatch.setattr(sv, "FLOW_TAIL_BYTES", size * 10 + 5)  # ekor memotong satu baris di depannya
+    rows = sv._flow_rows(path)
+    assert [r["open_time"] for r in rows] == [T0 + k * MINUTE for k in range(40, 50)]
+
+    sv.clear_cache()
+    assert sv._TAILS == {}
+    monkeypatch.setattr(sv, "FLOW_TAIL_BYTES", 10**9)
+    monkeypatch.setattr(sv, "FLOW_KEEP_MINUTES", 7)
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0 + k * MINUTE for k in range(43, 50)]
+    write_flow(path, flow_line(50), mode="a")
+    assert [r["open_time"] for r in sv._flow_rows(path)] == [T0 + k * MINUTE for k in range(44, 51)]
+
+
+def test_flow_rows_keep_the_last_reading_when_the_file_cannot_be_opened(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0))
+    first = sv._flow_rows(path)
+    write_flow(path, flow_line(1), mode="a")
+    real = type(path).open
+
+    def refuse(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("terkunci")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "open", refuse)
+    assert sv._flow_rows(path) is first
+    sv.clear_cache()
+    assert sv._flow_rows(path) is None  # belum pernah terbaca: dianggap tidak ada
+    monkeypatch.undo()
+    assert len(sv._flow_rows(path)) == 2
+
+
+def footprint_view(folder, ticks=100, **kwargs):
+    return sv.load_view(folder, footprint_ticks=ticks, **kwargs)
+
+
+def test_footprints_are_off_unless_asked_for(folder):
+    view = sv.load_view(folder)
+    assert view["footprints"] == [] and view["footprint_note"] == "" and view["footprint_error"] == ""
+
+
+def test_footprints_of_a_demo_session_cover_its_live_candles(folder):
+    base = {r["open_time"]: r for r in lines_of(folder / "base.jsonl")}
+    view = footprint_view(folder)
+    prints = view["footprints"]
+    times = [c["open_time"] for c in view["candles"]]
+    assert prints and view["footprint_error"] == ""
+    assert {p["open_time"] for p in prints} <= set(times)
+    assert prints[0]["open_time"] == T0 + 100 * MINUTE  # candle live pertama; candle pemanasan tanpa transaksi
+    assert prints[0]["partial"] is True  # stream baru tersambung di tengah menit pertama
+    assert view["footprint_note"].startswith(f"Footprint terisi di {len(prints)} dari ")
+    assert "ditandai 'sebagian'" in view["footprint_note"]
+    for item in prints[1:-1]:
+        volume = sum(base[item["open_time"] + k * MINUTE]["volume"] for k in range(5))
+        taker = sum(base[item["open_time"] + k * MINUTE]["taker_buy_base"] for k in range(5))
+        assert item["partial"] is False and item["coverage"] == pytest.approx(1.0, abs=1e-4)
+        assert item["buy_total"] + item["sell_total"] == pytest.approx(volume, abs=1e-4)
+        assert item["buy_total"] == pytest.approx(taker, abs=1e-4)
+        assert item["row_size"] == 10 and item["minutes"] == 5
+
+
+def test_footprints_follow_ticks_and_ratio(folder):
+    fine = footprint_view(folder, 100)["footprints"]
+    coarse = footprint_view(folder, 1000)["footprints"]
+    assert [p["open_time"] for p in fine] == [p["open_time"] for p in coarse]
+    assert coarse[-1]["row_size"] == 100 and all(p % 100 == 0 for p in coarse[-1]["prices"])
+    assert coarse[-1]["buy_total"] == pytest.approx(fine[-1]["buy_total"], abs=1e-5)
+    loose = footprint_view(folder, 100, footprint_ratio=1.0)["footprints"]
+    assert sum(len(p["buy_marks"]) for p in loose) >= sum(len(p["buy_marks"]) for p in fine)
+
+
+@pytest.mark.parametrize(
+    ("ticks", "ratio", "needle"),
+    [(5, 3.0, "terlalu kecil untuk BTCUSDT"), (0, 3.0, "minimal 1"), (10, 0.5, "Perbandingan imbalance")],
+)
+def test_bad_footprint_settings_give_a_message_not_an_exception(folder, ticks, ratio, needle):
+    view = footprint_view(folder, ticks, footprint_ratio=ratio)
+    assert view["footprints"] == [] and needle in view["footprint_error"] and view["footprint_note"] == ""
+    assert view["candles"]  # sisa tampilan tetap ada
+
+
+def test_a_candle_with_too_many_rows_is_skipped_and_the_others_stay(folder):
+    before = footprint_view(folder, 100)["footprints"]
+    wide = flow_line(100, prices=(90_000, 90_000 + 10 * trade_flow.MAX_ROWS_PER_CANDLE))  # menggantikan menit 100
+    write_flow(folder / "flow.jsonl", wide, mode="a")
+    view = footprint_view(folder, 100)
+    times = [item["open_time"] for item in view["footprints"]]
+    assert view["footprint_error"] == ""
+    assert T0 + 100 * MINUTE not in times and times == [item["open_time"] for item in before[1:]]
+    assert view["footprint_note"].startswith(
+        f"1 candle dilewati karena menjadi lebih dari {trade_flow.MAX_ROWS_PER_CANDLE} baris harga"
+    )
+    assert "Footprint terisi di " in view["footprint_note"]
+
+
+def test_all_candles_with_too_many_rows_give_a_message(folder):
+    wide = flow_line(100, prices=(90_000, 90_000 + 10 * trade_flow.MAX_ROWS_PER_CANDLE))
+    write_flow(folder / "flow.jsonl", wide, flow_line(105, prices=(80_000, 80_000 + 10 * 500)))
+    view = footprint_view(folder, 100)
+    assert view["footprints"] == [] and view["footprint_note"] == ""
+    assert view["footprint_error"].startswith("Baris footprint terlalu kecil: 2 candle menjadi lebih dari ")
+    assert "Perbesar tick per baris footprint" in view["footprint_error"]
+    assert view["candles"]
+
+
+def test_session_without_flow_file_explains_why(folder):
+    (folder / "flow.jsonl").unlink()
+    view = footprint_view(folder)
+    assert view["footprints"] == [] and view["footprint_note"] == sv.NO_FLOW_NOTE
+    assert view["footprint_error"] == ""
+    (folder / "flow.jsonl").write_text("", encoding="utf-8")
+    assert footprint_view(folder)["footprint_note"] == "Belum ada candle di chart yang punya transaksi tersimpan."
+
+
+def _next_minute(folder):
+    return max(r["open_time"] for r in lines_of(folder / "base.jsonl")) + MINUTE
+
+
+def _running_minute(open_time, price=90_000.0, volume=2.0):
+    return {
+        "open_time": open_time,
+        "open": price,
+        "high": price + 5,
+        "low": price - 5,
+        "close": price,
+        "volume": volume,
+        "taker_buy_base": 1.5,
+    }
+
+
+def test_forming_flow_from_the_heartbeat_fills_the_running_candle(folder):
+    start = _next_minute(folder)
+    status = {"connected": True, "error": "", "late": 0}
+    forming_flow = json.loads(flow_line(0, buy=1.5, sell=0.3, prices=(90_001,)))
+    forming_flow["open_time"] = start
+    set_live(folder, running=True, forming_base=_running_minute(start), flow=status, forming_flow=forming_flow)
+    view = footprint_view(folder, chart_minutes=1)
+    assert view["forming"]["open_time"] == start
+    last = view["footprints"][-1]
+    assert last["open_time"] == start and last["buy_total"] == 1.5 and last["sell_total"] == 0.3
+    assert last["coverage"] == 0.9 and last["partial"] is False  # candle berjalan: batas 0,9
+    assert "tidak tersambung" not in view["footprint_note"] and "berhenti" not in view["footprint_note"]
+
+
+def test_forming_flow_of_a_minute_already_in_the_file_is_not_counted_twice(folder):
+    rows = lines_of(folder / "flow.jsonl")
+    before = footprint_view(folder)["footprints"][-1]
+    sv.clear_cache()
+    trade_flow.clear_cache()
+    set_live(folder, running=True, forming_flow=rows[-1], flow={"connected": True, "error": ""})
+    after = footprint_view(folder)["footprints"][-1]
+    assert after["buy_total"] == before["buy_total"] and after["sell_total"] == before["sell_total"]
+    set_live(folder, forming_flow={"open_time": "rusak"})
+    assert footprint_view(folder)["footprints"][-1]["buy_total"] == before["buy_total"]
+
+
+@pytest.mark.parametrize(
+    ("live", "needle"),
+    [
+        (
+            {"running": True, "flow": {"connected": False, "error": "StreamBlockedError: HTTP 451"}},
+            "Stream transaksi berhenti (StreamBlockedError: HTTP 451)",
+        ),
+        ({"running": True, "flow": {"connected": False, "error": ""}}, "Stream transaksi sedang tidak tersambung."),
+        ({"running": True, "flow": None}, "Proses sesi berjalan tanpa stream transaksi"),
+        ({"running": False, "flow": {"connected": False, "error": "x"}}, None),
+    ],
+)
+def test_footprint_note_reports_the_trade_stream_status(folder, live, needle):
+    set_live(folder, **live)
+    note = footprint_view(folder)["footprint_note"]
+    assert note.startswith("Footprint terisi di ")
+    if needle is None:
+        assert "Stream transaksi" not in note and "Proses sesi" not in note
+    else:
+        assert needle in note
+
+
+def test_chart_footprints_and_footprint_marks(folder):
+    view = footprint_view(folder, chart_minutes=1)
+    items = sv.chart_footprints(view)
+    assert len(items) == len(view["footprints"])
+    first, source = items[0], view["footprints"][0]
+    assert first["time"] == source["open_time"] // 1000
+    assert set(first) == {"time", *sv._FOOTPRINT_KEYS}
+    assert first["buy"] == source["buy"] and first["coverage"] == source["coverage"]
+    assert sv.chart_footprints({"footprints": []}) == []
+    assert not hasattr(sv, "footprint_key")
+    marks = sv.footprint_marks(view)
+    assert list(marks) == [item["time"] for item in items]
+    assert sv.footprint_marks(footprint_view(folder, chart_minutes=1)) == marks  # isi sama, sidik sama
+    assert sv.footprint_marks({"footprints": []}) == {}
+
+    # Belum ada yang terkirim: semuanya baru. Tidak ada perubahan: kosong.
+    assert sv.footprint_changes(view, {}, marks) == (items, [])
+    assert sv.footprint_changes(view, marks, marks) == ([], [])
+
+    start = _next_minute(folder)
+    extra = json.loads(flow_line(0, buy=4.0))
+    extra["open_time"] = start
+    set_live(folder, running=True, forming_base=_running_minute(start), forming_flow=extra)
+    grown = footprint_view(folder, chart_minutes=1)
+    now = sv.footprint_marks(grown)
+    changed, removed = sv.footprint_changes(grown, marks, now)
+    assert [row["time"] for row in changed] == [start // 1000]
+    # Candle berjalan menggeser jendela MAX_CANDLES: footprint tertua keluar dan masuk daftar hapus.
+    assert len(items) == trade_flow.MAX_CANDLES and removed == [items[0]["time"]]
+
+
+def test_footprint_changes_catch_an_old_candle_whose_content_changed(folder):
+    view = footprint_view(folder, chart_minutes=1)
+    sent = sv.footprint_marks(view)
+    rows = lines_of(folder / "flow.jsonl")
+    old = rows[len(rows) // 2]  # candle lama di tengah chart
+    smaller = {**old, "buy": [value * 0.5 for value in old["buy"]], "partial": False}
+    write_flow(folder / "flow.jsonl", json.dumps(smaller) + "\n", mode="a")
+    again = footprint_view(folder, chart_minutes=1)
+    marks = sv.footprint_marks(again)
+    changed, removed = sv.footprint_changes(again, sent, marks)
+    assert [row["time"] for row in changed] == [old["open_time"] // 1000] and removed == []
+    assert changed[0]["coverage"] < 1.0
+
+
+def _drawn(**overrides):
+    item = {key: 0 for key in sv._FOOTPRINT_KEYS}
+    item.update(
+        open_time=T0,
+        row_size=10,
+        prices=[100, 110],
+        buy=[1.0, 2.0],
+        sell=[0.5, 0.0],
+        buy_marks=[1],
+        sell_marks=[],
+        poc=110,
+        coverage=1.0,
+        partial=False,
+    )
+    item.update(overrides)
+    return item
+
+
+def test_footprint_changes_with_only_the_coverage_changed_and_a_removed_footprint():
+    before = {"footprints": [_drawn(), _drawn(open_time=T0 + MINUTE)]}
+    sent = sv.footprint_marks(before)
+    after = {"footprints": [_drawn(coverage=0.9091)]}
+    marks = sv.footprint_marks(after)
+    changed, removed = sv.footprint_changes(after, sent, marks)
+    assert [row["time"] for row in changed] == [T0 // 1000] and changed[0]["coverage"] == 0.9091
+    assert removed == [(T0 + MINUTE) // 1000]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"row_size": 20},
+        {"prices": [90, 100]},
+        {"buy": [1.0, 2.5]},
+        {"sell": [0.5, 0.1]},
+        {"buy_marks": []},
+        {"sell_marks": [0]},
+        {"poc": 100},
+        {"coverage": 0.99},
+        {"coverage": None},
+        {"partial": True},
+    ],
+)
+def test_footprint_marks_follow_what_is_drawn(overrides):
+    assert sv.footprint_marks({"footprints": [_drawn(**overrides)]}) != sv.footprint_marks({"footprints": [_drawn()]})
+
+
+def test_footprint_changes_list_removed_times_sorted():
+    sent = {300: 1, 100: 2, 200: 3}
+    assert sv.footprint_changes({"footprints": []}, sent, {}) == ([], [100, 200, 300])
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("7", 7),
+        ("007", 7),
+        (" 42 ", 42),
+        ("0", 0),
+        ("999999999", 999_999_999),
+        ("0000000000123", 123),
+        ("", None),
+        ("   ", None),
+        ("²", None),
+        ("1²", None),
+        ("١٢", None),
+        ("1.5", None),
+        ("-1", None),
+        ("+1", None),
+        ("1e3", None),
+        ("1_000", None),
+        ("1000000000", None),
+        ("9" * 5000, None),
+    ],
+)
+def test_whole_number(text, number):
+    assert sv.whole_number(text) == number
+
+
+def test_whole_number_max_digits():
+    assert sv.whole_number("12345", max_digits=4) is None
+    assert sv.whole_number("1234", max_digits=4) == 1234
+
+
+def test_signature_changes_when_the_flow_file_changes(folder):
+    before = sv.signature(folder)
+    write_flow(folder / "flow.jsonl", "\n", mode="a")
+    assert sv.signature(folder) != before
+
+
+def test_flow_journal_rows_are_described(folder):
+    extra = [
+        {"type": "flow_connected", "time_ms": T0, "url": "wss://x"},
+        {"type": "flow_reconnect", "time_ms": T0, "reason": "putus"},
+        {"type": "flow_backfill", "time_ms": T0, "count": 12, "complete": True},
+        {"type": "flow_backfill", "time_ms": T0, "count": 3, "complete": False},
+        {"type": "flow_gap", "time_ms": T0, "start_ms": T0, "end_ms": T0 + 61_500},
+        {"type": "flow_stopped", "time_ms": T0, "error": "StreamError: habis"},
+    ]
+    with (folder / "journal.jsonl").open("a", encoding="utf-8") as handle:
+        handle.writelines(json.dumps(item) + "\n" for item in extra)
+    texts = [r["text"] for r in sv.load_view(folder)["journal_rows"][: len(extra)]][::-1]
+    assert texts == [
+        "Stream transaksi (Footprint) tersambung.",
+        "Stream transaksi (Footprint) putus, menyambung ulang (putus).",
+        "Transaksi yang terlewat ditambal dari REST: 12 transaksi, lengkap.",
+        "Transaksi yang terlewat ditambal dari REST: 3 transaksi, TIDAK lengkap.",
+        f"Footprint berlubang: transaksi dari {sv.wita(T0, seconds=True)} sampai {sv.wita(T0 + 61_500, seconds=True)} "
+        "WITA tidak didapat. Candle di rentang itu ditandai sebagian.",
+        "Stream transaksi (Footprint) berhenti: StreamError: habis. Sesi tetap jalan.",
+    ]
+
+
+def test_diagonal_imbalance_moved_but_both_names_are_the_same_function():
+    from numora_quant._quant_core_calculation._1_data_n_research.features.footprint import diagonal_imbalance
+    from numora_quant._quant_core_visual._1_data_n_research.figures import tpo_figures
+
+    assert tpo_figures.diagonal_imbalance is diagonal_imbalance
+    assert trade_flow.diagonal_imbalance is diagonal_imbalance
+
+
+# ---------------------------------------------------------------------- putaran perbaikan: flow.jsonl dan footprint
+def test_flow_rows_see_a_same_size_rewrite_in_place(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0, prices=(100,)))
+    assert sv._flow_rows(path)[0]["prices"] == [100]
+    info = path.stat()
+    write_flow(path, flow_line(0, prices=(123,)))  # ukuran sama, inode sama
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))  # cap file pun sama
+    assert path.stat().st_size == info.st_size and path.stat().st_ino == info.st_ino
+    assert [row["prices"] for row in sv._flow_rows(path)] == [[123]]
+
+
+def test_flow_rows_see_a_bigger_rewrite_on_the_same_inode(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0), flow_line(1))
+    assert len(sv._flow_rows(path)) == 2
+    inode = path.stat().st_ino
+    write_flow(path, flow_line(5), flow_line(6), flow_line(7))
+    assert path.stat().st_ino == inode
+    assert [row["open_time"] for row in sv._flow_rows(path)] == [T0 + k * MINUTE for k in (5, 6, 7)]
+
+
+def test_flow_rows_read_again_when_a_bigger_file_replaces_the_old_one_with_the_same_ending(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, *[flow_line(k) for k in range(6)])
+    assert sv._flow_rows(path)[0]["prices"] == [100]
+    inode = path.stat().st_ino
+    other = tmp_path / "baru.jsonl"  # menit 0 lain, menit 1 sampai 5 sama persis (penjaga cocok), tambah menit 6
+    write_flow(other, flow_line(0, prices=(123,)), *[flow_line(k) for k in range(1, 7)])
+    os.replace(other, path)
+    assert path.stat().st_ino != inode
+    rows = sv._flow_rows(path)
+    assert len(rows) == 7 and rows[0]["prices"] == [123]  # file lain: dibaca dari awal, bukan disambung
+
+
+def test_flow_rows_read_again_when_the_file_changes_without_growing(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, *[flow_line(k) for k in range(6)])
+    assert sv._flow_rows(path)[0]["prices"] == [100]
+    size = path.stat().st_size
+    with path.open("r+b") as handle:  # menit 0 ditulis ulang di tempat, jauh di depan byte penjaga
+        handle.write(flow_line(0, prices=(123,)).encode())
+    bump(path)
+    assert path.stat().st_size == size
+    assert sv._flow_rows(path)[0]["prices"] == [123]
+
+
+def test_flow_rows_never_parse_the_cut_first_line_of_the_tail(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    glued = "x" * 40 + flow_line(0)  # baris rusak yang ekornya kebetulan berupa ringkasan menit yang sah
+    rest = "".join(flow_line(k) for k in range(1, 4))
+    write_flow(path, glued, rest)
+    monkeypatch.setattr(sv, "FLOW_TAIL_BYTES", len(flow_line(0).encode()) + len(rest.encode()) - 1)
+    assert [row["open_time"] for row in sv._flow_rows(path)] == [T0 + k * MINUTE for k in (1, 2, 3)]
+
+
+def test_flow_rows_tail_cut_exactly_at_a_line_start_keeps_that_line(tmp_path, monkeypatch):
+    path = tmp_path / "flow.jsonl"
+    lines = [flow_line(k) for k in range(50)]
+    write_flow(path, *lines)
+    size = len(lines[-1].encode())
+    assert all(len(line.encode()) == size for line in lines[-11:])
+    monkeypatch.setattr(sv, "FLOW_TAIL_BYTES", size * 10)  # ekor mulai tepat di awal baris ke-40
+    assert [row["open_time"] for row in sv._flow_rows(path)] == [T0 + k * MINUTE for k in range(40, 50)]
+
+
+def test_flow_rows_remember_a_bounded_number_of_files(tmp_path):
+    paths = [tmp_path / f"s{k}" / "flow.jsonl" for k in range(sv._TAILS_MAX + 3)]
+    for path in paths:
+        path.parent.mkdir()
+        write_flow(path, flow_line(0))
+        assert len(sv._flow_rows(path)) == 1
+    assert len(sv._TAILS) == sv._TAILS_MAX
+    assert list(sv._TAILS) == [str(path) for path in paths[-sv._TAILS_MAX :]]
+    assert [row["open_time"] for row in sv._flow_rows(paths[0])] == [T0]  # dilepas tadi: dibaca ulang dari awal
+    assert len(sv._TAILS) == sv._TAILS_MAX and list(sv._TAILS)[-1] == str(paths[0])
+
+
+@pytest.mark.parametrize("junk", ["[" * 100_000 + "]" * 100_000, '{"a":' * 100_000 + "1" + "}" * 100_000])
+def test_flow_rows_skip_very_deep_json_lines(tmp_path, junk):
+    path = tmp_path / "flow.jsonl"
+    write_flow(path, flow_line(0), junk + "\n", flow_line(1))
+    assert [row["open_time"] for row in sv._flow_rows(path)] == [T0, T0 + MINUTE]
+
+
+def test_flow_rows_treat_an_open_row_as_partial(tmp_path):
+    path = tmp_path / "flow.jsonl"
+    row = json.loads(flow_line(0))
+    row["open"] = True
+    write_flow(path, json.dumps(row) + "\n")
+    assert sv._flow_rows(path)[0]["partial"] is True
+
+
+def test_running_session_without_flow_file_uses_the_forming_minute(folder):
+    (folder / "flow.jsonl").unlink()
+    start = _next_minute(folder)
+    forming_flow = json.loads(flow_line(0, buy=1.5, sell=0.3, prices=(90_001,)))
+    forming_flow["open_time"] = start
+    set_live(
+        folder,
+        running=True,
+        forming_base=_running_minute(start),
+        flow={"connected": True, "error": "", "late": 0, "unsaved": 0},
+        forming_flow=forming_flow,
+    )
+    view = footprint_view(folder, chart_minutes=1)
+    assert view["footprint_note"] != sv.NO_FLOW_NOTE and view["footprint_error"] == ""
+    (only,) = view["footprints"]
+    assert only["open_time"] == start and only["buy_total"] == 1.5
+    assert view["footprint_note"].startswith("Footprint terisi di 1 dari ")
+    # Tanpa status `flow` (proses lama) atau proses sudah berhenti: catatan lama tetap dipakai.
+    set_live(folder, flow=None)
+    assert footprint_view(folder, chart_minutes=1)["footprint_note"] == sv.NO_FLOW_NOTE
+    set_live(folder, running=False, flow={"connected": False, "error": ""})
+    assert footprint_view(folder, chart_minutes=1)["footprint_note"] == sv.NO_FLOW_NOTE
+
+
+@pytest.mark.parametrize(("unsaved", "shown"), [(3, True), (0, False), (True, False), ("3", False), (None, False)])
+def test_footprint_note_reports_unsaved_minutes(folder, unsaved, shown):
+    set_live(folder, running=True, flow={"connected": True, "error": "", "unsaved": unsaved})
+    note = footprint_view(folder)["footprint_note"]
+    assert ("3 menit ringkasan transaksi gagal ditulis ke flow.jsonl dan tidak punya footprint." in note) is shown
+    assert ("gagal ditulis" in note) is shown
+
+
+@pytest.mark.parametrize(("forming_id", "expected"), [(2, 1000.0), (1, 999.0), (None, 999.0)])
+def test_forming_minute_of_the_last_stored_minute_replaces_it_only_when_newer(folder, forming_id, expected):
+    start = _next_minute(folder)
+    stored = json.loads(flow_line(0, buy=999.0, sell=0.0, prices=(90_001,), last_id=1))
+    stored.update(open_time=start, open=True)
+    write_flow(folder / "flow.jsonl", json.dumps(stored) + "\n", mode="a")
+    forming = {**stored, "buy": [1000.0], "last_id": forming_id}
+    forming.pop("open")
+    set_live(
+        folder,
+        running=True,
+        forming_base=_running_minute(start, volume=1000.0),
+        flow={"connected": True, "error": ""},
+        forming_flow=forming,
+    )
+    last = footprint_view(folder, chart_minutes=1)["footprints"][-1]
+    assert last["open_time"] == start and last["buy_total"] == expected

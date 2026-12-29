@@ -1,4 +1,4 @@
-# Halaman Execution: chart live sesi paper (M7 bagian 1 dan 2)
+# Halaman Execution: chart live sesi paper (M7 bagian 1, 2, dan 3)
 
 Halaman `/terminal/execution` menampilkan sesi paper yang dijalankan `scripts/run_live.py`. Panduan mesinnya
 ada di `docs/LIVE_ENGINE.md`. Dokumen ini menjelaskan layarnya: untuk apa, cara membacanya, dan batasannya.
@@ -13,6 +13,7 @@ itu sekali per detik dan menggambar:
 
 - candle yang sedang berjalan dan candle yang sudah tutup,
 - Volume Profile dan TPO per hari, serta volume delta per candle (M7 bagian 2),
+- Footprint per candle dari tiap transaksi (M7 bagian 3),
 - tempat engine masuk dan keluar, serta letak stop posisi yang terbuka,
 - keadaan akun tiruan (ekuitas, posisi, biaya),
 - aturan risiko mana yang sedang memblokir order,
@@ -50,12 +51,13 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Bagian | Isi |
 |---|---|
 | Baris atas | Pilihan sesi, tombol muat ulang daftar, lencana keadaan (Berjalan, Diam, Berhenti, Tidak diketahui), lencana DEMO, lencana KILL |
-| Chart | Candle, volume, Volume Profile dan TPO per hari, penanda trade, garis posisi, panel ekuitas dan panel delta di bawahnya |
+| Chart | Candle, volume, Volume Profile dan TPO per hari, Footprint per candle, penanda trade, garis posisi, panel ekuitas dan panel delta di bawahnya |
 | Kartu Sesi & koneksi | Strategi, simbol, timeframe, sumber candle, catatan tracker, keadaan stream |
 | Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
 | Kartu Setting chart | Timeframe chart, jumlah candle, saklar volume, ekuitas, penanda, garis |
-| Kartu Indikator chart | Saklar Volume Profile, TPO, garis POC/VAH/VAL, volume delta; angka tick per baris dan value area |
+| Kartu Indikator chart | Saklar Volume Profile, TPO, garis POC/VAH/VAL; angka tick per baris dan value area |
+| Kartu Order flow | Saklar volume delta dan Footprint; angka tick per baris footprint dan perbandingan imbalance |
 | Tabel | Sub tab Trade, Order ditolak, Jurnal; tiap tabel punya panduan baca di atasnya |
 | Tentang halaman ini | Ringkasan kegunaan, cara baca, batasan, perintah terminal |
 
@@ -100,6 +102,37 @@ Cara membaca profil di chart:
 Profil dan delta adalah alat baca. Tidak ada yang diuji sebagai sinyal, dan engine tidak memakainya untuk
 mengambil keputusan.
 
+## Footprint per candle
+
+Footprint memecah satu candle menjadi baris harga. Tiap baris punya dua angka: volume jual agresif (kiri) dan
+volume beli agresif (kanan). Sumbernya stream transaksi `aggTrade` Binance, bukan kline, jadi sisi agresornya
+diketahui per transaksi. Bawaan mati, karena saat menyala tampilan candle berubah.
+
+| Hal | Isi |
+|---|---|
+| Apa itu | Isi satu candle per baris harga: jual agresif di kiri (merah), beli agresif di kanan (hijau) |
+| Gunanya | Melihat di harga mana pembeli atau penjual menyerang di dalam candle. Bentuk candle dan delta totalnya tidak menunjukkan itu |
+| Cara baca | Sel makin pekat = volumenya makin besar dibanding sel terbesar di candle itu. Kotak kuning = baris bervolume terbesar (POC candle). Garis terang di tepi sel dan angka tebal = imbalance diagonal. Angka di bawah candle = delta candle itu. Tulisan "sebagian" di atas candle = transaksinya tidak lengkap |
+| Imbalance diagonal | Beli di satu baris minimal sekian kali jual di baris di bawahnya, atau jual di satu baris minimal sekian kali beli di baris di atasnya. Sekian = angka "Imbalance (banding)", bawaan 3. Rumusnya `features.footprint.diagonal_imbalance`, sama dengan Footprint tab Research |
+| Batasan | Hanya terisi selama proses sesi hidup dan stream transaksinya tersambung. Candle sebelum sesi dijalankan dengan kode ini tidak punya footprint. Hanya tampilan: engine dan strategi tidak membacanya, dan imbalance belum pernah diuji sebagai sinyal |
+
+Cara memakainya:
+
+- Nyalakan saklar Footprint di kartu Order flow. Chart ditinggikan (520 menjadi 860 piksel) dan menampilkan 12
+  candle terakhir, karena sel butuh ruang. Mematikan saklar mengembalikan tampilan biasa.
+- Angka volume ditulis bila selnya cukup besar (lebar minimal 26 piksel, tinggi baris minimal 10 piksel). Bila
+  belum, baris "Footprint" di pojok kiri atas chart menyebut sebabnya: candle terlalu rapat (pakai tombol +),
+  atau baris terlalu tipis. Untuk baris terlalu tipis ia menyebut angka Tick per baris yang perlu diisi; pilihan
+  lain adalah menyeret sumbu harga untuk meregangkannya.
+- Di bawah 14 piksel per candle footprint tidak digambar sama sekali (candle biasa yang tampil).
+- Baris "Footprint" itu juga memuat angka candle di bawah kursor: total beli, total jual, delta, jumlah
+  imbalance beli dan jual (dan yang beruntun), serta cakupan.
+- Cakupan = volume transaksi yang tersimpan dibagi volume kline candle itu. Candle tutup dengan cakupan di
+  bawah 99,5% ditandai "sebagian" (candle berjalan: di bawah 90%, karena kline dan transaksi tidak tiba
+  bersamaan). Candle yang menitnya tidak lengkap (stream baru tersambung di tengah menit, atau sempat putus dan
+  tidak tertambal) juga ditandai. Candle "sebagian" tetap digambar dari transaksi yang ada, tidak diisi tebakan.
+- Bila transaksinya lengkap, delta footprint sama dengan batang di panel volume delta.
+
 ## Keadaan sesi
 
 | Lencana | Arti |
@@ -135,13 +168,27 @@ demo (yang jamnya buatan) tetap dinilai benar.
 
 Kartu Indikator chart:
 
-- Saklar Volume Profile, TPO, Garis POC/VAH/VAL, Volume delta. Semuanya bawaan menyala.
+- Saklar Volume Profile, TPO, Garis POC/VAH/VAL. Semuanya bawaan menyala.
 - Tick per baris: angka bebas, bawaan 200. Tinggi satu baris harga = tick dasar simbol x angka ini (BTCUSDT:
   tick dasar 0,1, jadi 200 = 20 USDT). Angka yang membuat baris di bawah 1 satuan harga ditolak (BTCUSDT:
   minimal 10) dan chart tetap memakai nilai sah terakhir.
 - Value area: angka bebas 1 sampai 100 persen, bawaan 70. Angka di luar itu ditolak dengan cara yang sama.
 - Angka tick yang sah tetapi membuat satu hari lebih dari 800 baris harga: profil tidak digambar dan
   pesannya tampil di atas chart. Perbesar angkanya.
+
+Kartu Order flow:
+
+- Saklar Volume delta (bawaan menyala) dan Footprint (bawaan mati).
+- Tick per baris: angka bebas, bawaan 100 (BTCUSDT: 10 USDT per baris), terpisah dari tick profil harian.
+  Aturan penolakannya sama (BTCUSDT: minimal 10). Baris footprint memakai pembulatan yang sama dengan Volume
+  Profile, jadi pada angka tick yang sama barisnya sejajar.
+- Imbalance (banding): angka bebas 1 sampai 100, boleh desimal dengan koma atau titik (2,5). Bawaan 3.
+- Candle yang pada angka tick itu menjadi lebih dari 400 baris harga dilewati (candle lain tetap digambar) dan
+  jumlahnya disebut di catatan kartu. Bila semua candle begitu, muncul pesan di atas chart: perbesar angkanya.
+- Isian angka hanya menerima deretan angka 0 sampai 9, paling banyak 9 digit.
+- Footprint dihitung untuk paling banyak 300 candle chart terakhir.
+
+Keenam kartu disusun tiga kolom dua baris (layar sempit: dua kolom, lalu satu).
 
 Candle chart yang datanya tidak lengkap (ada candle sesi yang hilang di dalamnya) tidak digambar. Jumlahnya
 ditulis di bawah chart.
@@ -157,8 +204,9 @@ Posisi yang sudah terbuka TIDAK ditutup; stop dan take profit tetap bekerja.
 ```
 run_live.py (terminal)  ->  runtime/live/<sesi>/  ->  session_view.load_view  ->  Execution_State  ->  chart
    engine + stream           state.json, bars.jsonl,     (logika murni)           (Reflex, 1x/detik)   (browser)
-                             base.jsonl, trades.jsonl,
-                             journal.jsonl, live.json, KILL
+                             base.jsonl, flow.jsonl,
+                             trades.jsonl, journal.jsonl,
+                             live.json, KILL
 ```
 
 - `live.json` adalah denyut: ditulis engine tiap candle dasar tutup dan tiap `--heartbeat-seconds` (bawaan 1
@@ -174,6 +222,18 @@ run_live.py (terminal)  ->  runtime/live/<sesi>/  ->  session_view.load_view  ->
   itu hanya 4 candle terakhir yang dikirim tiap detik. Profil hanya dikirim ulang saat isinya berubah (sekali
   per candle dasar).
 - Profil digambar langsung di kanvas chart lewat primitive Lightweight Charts, di belakang candle.
+- Footprint: proses sesi membuka koneksi kedua untuk stream `aggTrade` (`trade_stream.py`), menumpuk transaksi
+  menjadi ringkasan per candle dasar (harga, volume beli agresif, volume jual agresif) pada langkah 1 satuan
+  harga, lalu menulisnya ke `flow.jsonl` tiap menit tutup. Menit yang sedang berjalan ikut di `live.json`
+  (`forming_flow`). Layar menggabung ringkasan itu menjadi footprint per candle chart pada tinggi baris pilihan
+  (`trade_flow.py`, logika murni). Candle yang sudah tutup disimpan di ingatan; hanya candle berjalan yang
+  dihitung ulang. Karena disimpan per menit pada langkah kecil, tick per baris, perbandingan imbalance, dan
+  timeframe chart bisa diganti tanpa menjalankan ulang sesi.
+- Footprint digambar lewat primitive kedua, di depan candle: kolom candle ditutup latar, sel digambar, lalu
+  candle tipis digambar ulang di celah tengah. Saat pengaturan footprint berganti semua footprint dikirim ulang;
+  selain itu hanya footprint 4 candle terakhir, dan hanya bila isinya berubah.
+- Stream transaksi terpisah dari stream kline dan hanya untuk layar. Bila ia putus, gagal, atau berlubang,
+  sesi dan engine tetap jalan; lubangnya dicatat di jurnal dan candlenya ditandai "sebagian".
 - `assets/numora_live_chart.js` membungkus TradingView Lightweight Charts 5.4.0 (`assets/lightweight_chart.js`,
   disajikan dari aplikasi sendiri, tanpa CDN).
 
@@ -218,8 +278,30 @@ punya arti apa pun tentang strategi.
 - Satu keanehan mesin TPO lama diteruskan apa adanya: pada profil yang hampir rata, VAH bisa jatuh satu baris
   di atas baris tertinggi.
 - `base.jsonl` tumbuh terus (sekitar 1.440 baris per hari) dan belum dirotasi.
-- Volume Profile, TPO, dan delta di chart live belum punya Footprint dan Aggression; keduanya tetap hanya di
-  tab Research.
+- Footprint hanya ada sejak sesi dijalankan dengan kode M7 bagian 3 dan tanpa `--no-footprint`. Riwayat
+  sebelum itu tidak diisi mundur (REST aggTrade hanya menyimpan 48 jam dan bobotnya 20 per permintaan). Sesi
+  lama perlu dilanjutkan dengan `--resume`.
+- Transaksi yang hilang di tengah satu koneksi tidak terdeteksi dari nomornya, karena dokumentasi Binance tidak
+  menjamin nomor aggTrade naik tepat 1. Yang menangkapnya adalah cakupan volume terhadap kline.
+- Lubang setelah sambung ulang ditambal lewat REST paling banyak 20 halaman (20.000 transaksi); sisanya menjadi
+  candle "sebagian".
+- Footprint terkecil = candle dasar sesi (bawaan 1 menit), dan baris terkecil 1 satuan harga.
+- Footprint di chart live adalah tampilan per candle. Fitur Footprint tab Research (kolom fitur per candle
+  untuk penelitian) tidak diubah dan tidak diisi dari sini. Belum ada delta kumulatif (CVD). Aggression tetap
+  hanya di tab Research.
+- `flow.jsonl` tumbuh terus dan belum dirotasi. Di sesi demo sekitar 1 kB per menit; untuk pasar asli belum
+  diukur. Saat halaman dibuka paling banyak 24 MB terakhir yang dibaca.
+- Footprint belum pernah diuji dengan stream Binance asli; di lingkungan pengembangan hanya dengan transaksi
+  buatan sesi demo dan koneksi tiruan di tes.
+- `flow.jsonl` dianggap file yang hanya ditambah. Pembaca mengenali file yang diganti, mengecil, atau berubah
+  tanpa bertambah besar, dan mencocokkan 256 byte terakhir sebelum posisi bacanya. Tulis ulang di tengah file
+  yang terjadi bersamaan dengan penambahan baris, di luar 256 byte itu, tidak terdeteksi sampai halaman dibuka
+  ulang.
+- Transaksi yang tiba setelah menitnya ditulis (terlambat lebih dari 2 detik) dibuang dan hanya dihitung di
+  keterangan stream.
+- Cakupan di atas 100% (volume transaksi melebihi volume kline) tidak ditandai "sebagian".
+- Setelah `--resume`, nomor transaksi pertama menit yang dilanjutkan dan waktu transaksi terakhir di keterangan
+  stream kosong sampai transaksi baru pertama masuk. Hanya keterangan; footprint tidak terpengaruh.
 - Sesi yang dimulai sebelum pembaruan ini (misalnya `coba1`) tidak punya `live.json`: keadaannya "Tidak
   diketahui" dan tidak ada candle berjalan. Lanjutkan sesinya dengan `--resume` memakai kode baru supaya
   denyutnya ditulis.
@@ -255,6 +337,24 @@ halaman ini", sesuai syarat atribusi pustaka itu. Isi NOTICE pustakanya disalin 
 - `test_aggregator.py`, `test_stream.py`, `test_journal.py`: candle berjalan, keterangan stream, tulis
   `live.json` dan `base.jsonl`.
 - `tests/test_rxconfig.py`: `live.json` dan `demo_tracker.jsonl` tidak memicu hot reload.
+
+Footprint (M7 bagian 3):
+
+- `test_trade_flow.py`: penumpukan transaksi per menit, sisi agresor, menit sebagian dan lubang, penggabungan
+  ke candle chart, baris harga, imbalance dibandingkan dengan `diagonal_imbalance`, cakupan, batas baris dan
+  candle, cache.
+- `test_trade_stream.py`, `_1_data_n_research/tests/test_binance_agg_trades.py`: stream aggTrade (sambung
+  ulang, penambalan lewat REST, lubang dilaporkan tanpa menghentikan apa pun, penolakan tetap) dan permintaan
+  REST `aggTrades`.
+- `test_demo_trades.py`: transaksi buatan sesi demo (jumlah volumenya sama dengan candle buatan).
+- `test_journal.py`, `test_live_cli.py`, `test_session_view.py`: `flow.jsonl`, `forming_flow`, `--no-footprint`,
+  kegagalan stream transaksi tidak menghentikan sesi, footprint di view.
+
+Footprint diperiksa di browser dengan sesi demo (30 Des 2026): saklar nyala dan mati (tinggi chart dan jumlah
+candle ikut berganti), sel dan angka, petunjuk tick ikut berganti saat tick diganti, tick 250 dan 500
+diterima, `abc`, 5, `²`, dan angka 20 digit ditolak dengan pesan, perbandingan 0,5 dan 1000 ditolak, footprint
+bertambah tiap candle baru, roda mouse menggulir halaman, 6 kartu dalam 3 kolom 2 baris. Pemeriksaan diulang
+setelah dua putaran tinjauan kode.
 
 Layar diperiksa di browser dengan sesi demo (29 Des 2026): chart, candle berjalan, zoom lewat tombol, roda
 mouse menggulir halaman, timeframe 15 dan 60 diterima dan 7 ditolak, saklar, tombol KILL, sub tab tabel,

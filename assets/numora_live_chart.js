@@ -13,6 +13,11 @@
  * candle. Angkanya dihitung di Python (rumus TPO dan Volume Profile yang sama dengan tab Research); file ini
  * hanya menggambar. Volume delta digambar sebagai batang di panel sendiri.
  *
+ * Footprint per candle digambar di depan candle lewat primitive kedua: jual agresif di kiri, beli agresif di
+ * kanan, satu sel per baris harga. Besar volume ditunjukkan kepekatan warna. Angkanya (termasuk tanda imbalance)
+ * dihitung di Python dari tiap transaksi. Footprint butuh candle yang lebar: di bawah FP_MIN_SPACING piksel per
+ * candle ia tidak digambar, dan angka baru muncul bila selnya cukup besar.
+ *
  * Roda mouse sengaja TIDAK men-zoom dan tidak menggeser chart, supaya halaman tetap bisa digulir.
  * Geser chart dengan menyeret; zoom dengan tombol + dan - atau menyeret sumbu waktu.
  */
@@ -27,6 +32,12 @@
   var TPO_RGB = "245,166,35";
   var VP_LINE = "#e0e3eb";
   var DAY_SECONDS = 86400;
+  var BG = "#131722";
+  var POC_RGB = "242,255,56"; // sama dengan warna POC Footprint di tab Research
+  var FP_MIN_SPACING = 14; // piksel per candle; di bawah ini footprint tidak digambar
+  var FP_TEXT_WIDTH = 26; // lebar sel minimal supaya angka ditulis
+  var FP_DELTA_SPACING = 48; // piksel per candle minimal supaya delta ditulis di bawah candle
+  var FP_TEXT_HEIGHT = 10; // tinggi sel minimal supaya angka ditulis
   var charts = {};
 
   function lib() {
@@ -105,11 +116,67 @@
     return parts.join("   ");
   }
 
+  function amount(value) {
+    var size = Math.abs(value);
+    if (size >= 1000) return (value / 1000).toFixed(1) + "K";
+    if (size >= 100) return value.toFixed(0);
+    if (size >= 10) return value.toFixed(1);
+    return value.toFixed(2);
+  }
+
+  function footprintText(held, time) {
+    if (!held.options.footprint) return "";
+    var bar = time !== undefined && time !== null ? held.byTime[time] : null;
+    if (!bar && held.candles.length) bar = held.candles[held.candles.length - 1];
+    var print = bar ? held.footprints[bar.time] : null;
+    if (!print) return bar ? "Footprint: candle ini tidak punya transaksi tersimpan" : "";
+    var spacing = held.chart.timeScale().options().barSpacing;
+    var text =
+      "Footprint   Beli " + amount(print.buy_total) + "   Jual " + amount(print.sell_total) +
+      "   Delta " + (print.delta > 0 ? "+" : "") + amount(print.delta) +
+      "   Imbalance beli " + print.buy_marks.length + " (beruntun " + print.stacked_buy + ")" +
+      "   jual " + print.sell_marks.length + " (beruntun " + print.stacked_sell + ")";
+    if (print.coverage !== null && print.coverage !== undefined) {
+      text += "   Cakupan " + (print.coverage * 100).toFixed(1) + "%";
+    }
+    if (print.partial) text += "   (sebagian)";
+    return text + footprintHint(held, spacing);
+  }
+
+  // Angka "bagus" terdekat di atas nilai (1, 2, 2.5, 5 kali pangkat sepuluh), untuk saran tick per baris.
+  function niceUp(value) {
+    var power = Math.pow(10, Math.floor(Math.log(value) / Math.LN10));
+    var steps = [1, 2, 2.5, 5, 10];
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i] * power >= value) return steps[i] * power;
+    }
+    return 10 * power;
+  }
+
+  // Mengapa sel atau angkanya belum terlihat, dan apa yang perlu diubah.
+  function footprintHint(held, spacing) {
+    if (spacing < FP_MIN_SPACING) return "   | candle terlalu rapat: perbesar chart (tombol +) untuk melihat selnya";
+    var stats = held.printed;
+    if (!stats.candles || stats.text) return "";
+    if (stats.rowPx < FP_TEXT_HEIGHT) {
+      var ticks = Number(held.options.footprint_ticks) || 0;
+      var hint = "   | baris terlalu tipis untuk angka";
+      if (ticks > 0 && stats.rowPx > 0) {
+        // Cadangan 25%: skala harga ikut bergeser saat candle baru masuk.
+        hint += ": isi Tick per baris " + niceUp((ticks * FP_TEXT_HEIGHT * 1.25) / stats.rowPx) + " atau lebih";
+      }
+      return hint + ", atau seret sumbu harga untuk meregangkan";
+    }
+    return "   | sel terlalu sempit untuk angka: perbesar chart (tombol +)";
+  }
+
   function paintLegend(held, time) {
     var node = document.getElementById(held.id + "-legend");
     if (node) node.textContent = legendText(held, time);
     var second = document.getElementById(held.id + "-profile");
     if (second) second.textContent = profileText(held, time);
+    var third = document.getElementById(held.id + "-footprint");
+    if (third) third.textContent = footprintText(held, time);
   }
 
   // ---------------------------------------------------------------- Volume Profile dan TPO (kanvas)
@@ -269,6 +336,176 @@
     };
   }
 
+  // ---------------------------------------------------------------- Footprint per candle (kanvas)
+  function drawPrint(held, ctx, bar, print, x, spacing, stats) {
+    var series = held.candle;
+    var count = print.prices.length;
+    var half = spacing / 2 - 1;
+    var gap = spacing >= 60 ? 5 : 3; // celah tengah untuk candle tipis
+    var cell = half - gap;
+    if (cell < 2 || !count) return;
+    var top = series.priceToCoordinate(print.prices[count - 1]);
+    var bottom = series.priceToCoordinate(print.prices[0] - print.row_size);
+    if (top === null || bottom === null) return;
+    var i;
+    var most = 0;
+    for (i = 0; i < count; i++) {
+      if (print.buy[i] > most) most = print.buy[i];
+      if (print.sell[i] > most) most = print.sell[i];
+    }
+    if (most <= 0) return;
+    var high = series.priceToCoordinate(bar.high);
+    var low = series.priceToCoordinate(bar.low);
+    // Tutup candle bawaan pustaka di kolom ini; candle tipis digambar ulang di celah tengah.
+    var coverTop = Math.min(top, high === null ? top : high) - 1;
+    var coverBottom = Math.max(bottom, low === null ? bottom : low) + 1;
+    ctx.fillStyle = BG;
+    ctx.fillRect(x - half, coverTop, half * 2, coverBottom - coverTop);
+
+    var buyMark = {};
+    var sellMark = {};
+    print.buy_marks.forEach(function (index) {
+      buyMark[index] = true;
+    });
+    print.sell_marks.forEach(function (index) {
+      sellMark[index] = true;
+    });
+    var rowHeight = (bottom - top) / count;
+    var line = rowHeight >= 4 ? 1 : 0;
+    var writes = cell >= FP_TEXT_WIDTH && rowHeight >= FP_TEXT_HEIGHT;
+    var font = Math.max(Math.min(Math.floor(rowHeight) - 2, 11), 8);
+    for (i = 0; i < count; i++) {
+      var y = series.priceToCoordinate(print.prices[i]);
+      var yLow = series.priceToCoordinate(print.prices[i] - print.row_size);
+      if (y === null || yLow === null) continue;
+      var height = Math.max(yLow - y - line, 1);
+      var sell = print.sell[i];
+      var buy = print.buy[i];
+      // Kepekatan = besar volume dibanding sel terbesar di candle ini.
+      ctx.fillStyle = "rgba(" + DOWN_RGB + "," + (0.1 + 0.8 * (sell / most)).toFixed(3) + ")";
+      ctx.fillRect(x - half, y + line, cell, height);
+      ctx.fillStyle = "rgba(" + UP_RGB + "," + (0.1 + 0.8 * (buy / most)).toFixed(3) + ")";
+      ctx.fillRect(x + gap, y + line, cell, height);
+      // Imbalance diagonal: garis terang di tepi luar sel.
+      if (sellMark[i]) {
+        ctx.fillStyle = "#ff8a80";
+        ctx.fillRect(x - half, y + line, 2, height);
+      }
+      if (buyMark[i]) {
+        ctx.fillStyle = "#69f0ae";
+        ctx.fillRect(x + half - 2, y + line, 2, height);
+      }
+      if (print.prices[i] === print.poc) {
+        ctx.strokeStyle = "rgba(" + POC_RGB + ",0.9)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - half + 0.5, y + line + 0.5, half * 2 - 1, Math.max(height - 1, 1));
+      }
+      if (writes) {
+        var middle = y + line + height / 2;
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#ffffff";
+        ctx.font = (sellMark[i] ? "bold " : "") + font + "px sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillText(amount(sell), x - gap - 3, middle);
+        ctx.font = (buyMark[i] ? "bold " : "") + font + "px sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(amount(buy), x + gap + 3, middle);
+      }
+      stats.cells += 2;
+    }
+    // Candle tipis di celah tengah.
+    var open = series.priceToCoordinate(bar.open);
+    var close = series.priceToCoordinate(bar.close);
+    if (high !== null && low !== null && open !== null && close !== null) {
+      ctx.fillStyle = bar.close >= bar.open ? UP : DOWN;
+      ctx.fillRect(Math.round(x) - 0.5, high, 1, Math.max(low - high, 1));
+      ctx.fillRect(x - gap + 1, Math.min(open, close), gap * 2 - 2, Math.max(Math.abs(close - open), 1));
+    }
+    if (spacing >= FP_DELTA_SPACING) {
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      var label = "\u0394 " + (print.delta > 0 ? "+" : "") + amount(print.delta);
+      // Latar gelap di belakang label supaya tetap terbaca di atas profil harian.
+      ctx.fillStyle = "rgba(19,23,34,0.85)";
+      ctx.fillRect(x - half, coverBottom, half * 2, 14);
+      ctx.fillStyle = print.delta >= 0 ? UP : DOWN;
+      ctx.fillText(label, x, coverBottom + 2);
+      if (print.partial) {
+        ctx.fillStyle = "rgba(255,255,255,0.6)";
+        ctx.textBaseline = "bottom";
+        ctx.fillText("sebagian", x, coverTop - 2);
+      }
+    }
+    stats.candles++;
+    stats.rowPx = rowHeight;
+    if (writes) stats.text = true;
+  }
+
+  function drawFootprints(held, ctx, size) {
+    var stats = { candles: 0, cells: 0, text: false, spacing: 0, rowPx: 0 };
+    held.printed = stats;
+    if (!held.options.footprint) return;
+    var scale = held.chart.timeScale();
+    var spacing = scale.options().barSpacing;
+    stats.spacing = spacing;
+    var range = scale.getVisibleLogicalRange();
+    if (!range || spacing < FP_MIN_SPACING) return;
+    var from = Math.max(Math.floor(range.from), 0);
+    var to = Math.min(Math.ceil(range.to), held.candles.length - 1);
+    for (var index = from; index <= to; index++) {
+      var bar = held.candles[index];
+      var print = held.footprints[bar.time];
+      if (!print) continue;
+      var x = scale.timeToCoordinate(bar.time);
+      if (x === null || x < -spacing || x > size.width + spacing) continue;
+      drawPrint(held, ctx, bar, print, x, spacing, stats);
+    }
+  }
+
+  function footprintPrimitive(held) {
+    var renderer = {
+      draw: function (target) {
+        target.useMediaCoordinateSpace(function (scope) {
+          drawFootprints(held, scope.context, scope.mediaSize);
+        });
+      },
+    };
+    var view = {
+      zOrder: function () {
+        return "top"; // di depan candle
+      },
+      renderer: function () {
+        return renderer;
+      },
+    };
+    return {
+      attached: function (param) {
+        held.redrawPrints = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawPrints = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return [view];
+      },
+    };
+  }
+
+  // Footprint dari kiriman Python -> peta waktu candle (sudah digeser ke WITA) -> footprint.
+  function addFootprints(held, rows, payload) {
+    (rows || []).forEach(function (row) {
+      held.footprints[shift(row.time, payload)] = row;
+    });
+  }
+
+  function pruneFootprints(held) {
+    Object.keys(held.footprints).forEach(function (time) {
+      if (!held.byTime[time]) delete held.footprints[time];
+    });
+  }
+
   function toProfiles(payload) {
     return (payload.profiles || []).map(function (day) {
       var copy = {};
@@ -325,9 +562,12 @@
       equity: null,
       delta: null,
       profiles: [],
+      footprints: {},
       chartSeconds: payload.chart_seconds || 60,
       redraw: null,
+      redrawPrints: null,
       drawn: { days: 0, rows: 0 },
+      printed: { candles: 0, cells: 0, text: false, spacing: 0, rowPx: 0 },
       markers: L.createSeriesMarkers(candle, []),
       lines: [],
       candles: [],
@@ -366,6 +606,7 @@
       panes[index].setHeight(Math.round(el.clientHeight * share));
     }
     if (options.vp || options.tpo) candle.attachPrimitive(profilePrimitive(held));
+    if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
       paintLegend(held, param && param.time !== undefined ? param.time : null);
     });
@@ -489,6 +730,7 @@
       held.byTime[bar.time] = bar;
     });
     held.profiles = toProfiles(payload);
+    addFootprints(held, payload.footprints, payload);
     pushAll(held);
     decorate(held, payload);
     var scale = held.chart.timeScale();
@@ -567,6 +809,25 @@
       held.profiles = toProfiles(payload);
       if (held.redraw) held.redraw();
     }
+    // Footprint: `footprints` mengganti semuanya (pengaturan berubah), `footprint_tail` menambah atau menimpa
+    // candle yang berubah, `footprint_drop` menghapus yang sudah tidak ada di Python.
+    var prints = payload.footprints !== undefined && payload.footprints !== null;
+    var tail = payload.footprint_tail !== undefined && payload.footprint_tail !== null;
+    var drop = payload.footprint_drop !== undefined && payload.footprint_drop !== null;
+    if (payload.footprint_ticks !== undefined && payload.footprint_ticks !== null) {
+      held.options.footprint_ticks = payload.footprint_ticks; // dipakai petunjuk "isi Tick per baris ..."
+    }
+    if (prints) held.footprints = {};
+    if (drop) {
+      payload.footprint_drop.forEach(function (time) {
+        delete held.footprints[shift(time, payload)];
+      });
+    }
+    if (prints || tail || drop) {
+      addFootprints(held, prints ? payload.footprints : payload.footprint_tail, payload);
+      pruneFootprints(held);
+      if (held.redrawPrints) held.redrawPrints();
+    }
     decorate(held, payload);
     paintLegend(held, null);
     return "ok";
@@ -615,6 +876,9 @@
       profiles: held.profiles.length,
       lastProfile: held.profiles.length ? held.profiles[held.profiles.length - 1] : null,
       drawn: held.drawn,
+      footprints: Object.keys(held.footprints).length,
+      printed: held.printed,
+      spacing: held.chart.timeScale().options().barSpacing,
     };
   }
 

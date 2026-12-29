@@ -17,6 +17,7 @@ Catatan:
 import pandas as pd
 from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import footprint_candle_shapes
 from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import session_median
+from numora_quant._quant_core_calculation._1_data_n_research.features.footprint import diagonal_imbalance  # dipindah ke calculation; dipakai juga chart live
 import string
 import numpy as np
 import plotly.graph_objects as go
@@ -56,18 +57,6 @@ def line_style(styles, kind, color, width, dash, keep_color: bool = False) -> di
         dash_ = dash
     out_color = color if keep_color else _hex_rgba(st.get("color", "#ffffff"), st.get("opacity", 1.0))
     return dict(color=out_color, width=float(st.get("width", width)), dash=dash_)
-
-
-def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list]:
-    """Imbalance diagonal footprint. Level harga urut naik.
-
-    Bearish di P: Bear[P] >= ratio x Bull[P+1]. Bullish di P: Bull[P] >= ratio x Bear[P-1].
-    Kedua sisi pembanding harus bervolume (> 0).
-    """
-    n = min(len(bear), len(bull))
-    bear_flags = [i < n - 1 and bear[i] > 0 and bull[i + 1] > 0 and bear[i] >= ratio * bull[i + 1] for i in range(n)]
-    bull_flags = [i > 0 and bull[i] > 0 and bear[i - 1] > 0 and bull[i] >= ratio * bear[i - 1] for i in range(n)]
-    return bear_flags, bull_flags
 
 
 def imbalance_zones(item: dict, ratio: float, end_time) -> list[tuple]:

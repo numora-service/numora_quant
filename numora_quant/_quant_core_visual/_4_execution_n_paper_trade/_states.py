@@ -14,11 +14,15 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
 
 CHART_ID = "numora-live-chart"
 TABLE_TABS = ["Trade", "Order ditolak", "Jurnal"]
 TAIL_BARS = 3  # candle tutup terakhir yang ikut dikirim tiap detik (menutup celah bila satu detik terlewat)
+VISIBLE_BARS = 150  # candle yang terlihat saat chart dibuka
+FOOTPRINT_VISIBLE_BARS = 12  # saat Footprint menyala: candle harus lebar supaya selnya terbaca
+MAX_FOOTPRINT_RATIO = 100.0
 FLAGS = (
     "Show_Volume",
     "Show_Equity",
@@ -28,8 +32,9 @@ FLAGS = (
     "Show_TPO",
     "Show_Levels",
     "Show_Delta",
+    "Show_Footprint",
 )
-VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent")
+VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent", "FP_Ticks", "FP_Ratio")
 
 
 class Execution_State(rx.State):
@@ -47,6 +52,9 @@ class Execution_State(rx.State):
     Show_TPO: bool = True  # TPO harian
     Show_Levels: bool = True  # garis POC, VAH, VAL
     Show_Delta: bool = True  # panel volume delta
+    Show_Footprint: bool = False  # footprint per candle (mengubah tampilan candle, jadi bawaan mati)
+    FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
+    FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
     Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
     VA_Percent: str = str(lp.DEFAULT_VA_PERCENT)
     Table_Tab: str = TABLE_TABS[0]
@@ -58,6 +66,7 @@ class Execution_State(rx.State):
     Kill_File: bool = False
     Chart_Note: str = ""
     Profile_Note: str = ""
+    Footprint_Note: str = ""
     Head: dict[str, str] = {}
     Account: dict[str, str] = {}
     Risk: dict[str, str] = {}
@@ -71,6 +80,10 @@ class Execution_State(rx.State):
     _ticks: int = lp.DEFAULT_TICKS_PER_ROW  # tick per baris yang terakhir sah
     _va: int = lp.DEFAULT_VA_PERCENT
     _profile_key: str = ""  # sidik profil yang terakhir dikirim ke chart
+    _fp_ticks: int = tf.DEFAULT_TICKS_PER_ROW  # tick per baris footprint yang terakhir sah
+    _fp_ratio: float = tf.DEFAULT_RATIO
+    _fp_setting: str = ""  # pengaturan footprint yang terakhir dikirim (ganti = kirim semua footprint)
+    _fp_marks: dict[int, int] = {}  # sidik tiap footprint yang sudah dikirim ke chart (waktu candle -> sidik)
     _sent_last: int = -1  # waktu candle terakhir yang dikirim ke chart (-1 = kiriman terakhir kosong)
     _sent_dropped: int = 0  # jumlah candle dibuang pada kiriman terakhir
 
@@ -89,6 +102,7 @@ class Execution_State(rx.State):
         self.Trade_Rows, self.Rejection_Rows, self.Journal_Rows = [], [], []
         self._chart_key = ""
         self.Profile_Note = ""
+        self.Footprint_Note = ""
 
     def _numbers(self, identity: dict, has_base: bool) -> str:
         """Baca input angka bebas. Yang tidak sah tidak dipakai: chart tetap di nilai sah terakhir."""
@@ -103,24 +117,40 @@ class Execution_State(rx.State):
         )
         if problem:
             problems.append(problem)
-        text = self.Max_Bars.strip()
-        if text.isdigit() and 10 <= int(text) <= sv.MAX_BARS_LIMIT:
-            self._bars = int(text)
+        number = sv.whole_number(self.Max_Bars)
+        if number is not None and 10 <= number <= sv.MAX_BARS_LIMIT:
+            self._bars = number
         else:
             problems.append(f"Jumlah candle harus angka 10 sampai {sv.MAX_BARS_LIMIT}.")
-        text = self.Profile_Ticks.strip()
+        number = sv.whole_number(self.Profile_Ticks)
         try:
-            if not text.isdigit():
-                raise lp.ProfileError("Tick per baris harus angka bulat.")
-            lp.row_size(symbol, int(text))
-            self._ticks = int(text)
+            if number is None:
+                raise lp.ProfileError("Tick per baris harus angka bulat (paling banyak 9 digit).")
+            lp.row_size(symbol, number)
+            self._ticks = number
         except lp.ProfileError as exc:
             problems.append(str(exc))
-        text = self.VA_Percent.strip()
-        if text.isdigit() and 1 <= int(text) <= 100:
-            self._va = int(text)
+        number = sv.whole_number(self.VA_Percent)
+        if number is not None and 1 <= number <= 100:
+            self._va = number
         else:
             problems.append("Value area harus angka 1 sampai 100 (persen).")
+        number = sv.whole_number(self.FP_Ticks)
+        try:
+            if number is None:
+                raise lp.ProfileError("Tick per baris footprint harus angka bulat (paling banyak 9 digit).")
+            lp.row_size(symbol, number)
+            self._fp_ticks = number
+        except lp.ProfileError as exc:
+            problems.append(f"Footprint: {exc}")
+        try:
+            ratio = float(self.FP_Ratio.strip().replace(",", "."))
+            tf.check_settings(tf.STORE_STEP, ratio)
+            if ratio > MAX_FOOTPRINT_RATIO:
+                raise ValueError
+            self._fp_ratio = ratio
+        except (ValueError, OverflowError, tf.FlowError):
+            problems.append(f"Perbandingan imbalance harus angka 1 sampai {MAX_FOOTPRINT_RATIO:g}, mis. 3 atau 2,5.")
         return " ".join(problems)
 
     def _refresh(self, *, full: bool = False, keep_view: bool = False):
@@ -142,6 +172,8 @@ class Execution_State(rx.State):
                 max_bars=self._bars,
                 profile_ticks=self._ticks if want_profile else None,
                 va_percent=self._va,
+                footprint_ticks=self._fp_ticks if self.Show_Footprint else None,
+                footprint_ratio=self._fp_ratio,
             )
         except (sv.ViewError, OSError) as exc:
             self._clear(str(exc))
@@ -153,8 +185,10 @@ class Execution_State(rx.State):
         self.Rejection_Rows = view["rejection_rows"]
         self.Journal_Rows = view["journal_rows"]
         self.Health, self.Synthetic, self.Kill_File = view["health"], view["synthetic"], view["kill_file"]
-        self.Has_View, self.Error = True, " ".join(part for part in (problems, view["profile_error"]) if part)
+        errors = (problems, view["profile_error"], view["footprint_error"])
+        self.Has_View, self.Error = True, " ".join(part for part in errors if part)
         self.Profile_Note = view["profile_note"]
+        self.Footprint_Note = view["footprint_note"]
         self.Chart_Note = view["chart_note"]
         dropped = view["dropped_candles"]
 
@@ -163,6 +197,8 @@ class Execution_State(rx.State):
         key = f"{view_key}|{self._bars}|{flags}"
         rows = sv.chart_rows(view)
         profile_key = f"{self._ticks}|{self._va}|{sv.profile_key(view)}"
+        fp_setting = f"{self._fp_ticks}|{self._fp_ratio}"
+        fp_marks = sv.footprint_marks(view)
         payload = {
             "key": key,
             "view_key": view_key,
@@ -181,12 +217,14 @@ class Execution_State(rx.State):
             keep_view = keep_view or (stale and not full and key == self._chart_key)
             self._chart_key = key
             self._profile_key = profile_key
+            self._fp_setting, self._fp_marks = fp_setting, fp_marks
             payload.update(
                 candles=rows,
                 profiles=sv.chart_profiles(view),
+                footprints=sv.chart_footprints(view),
                 chart_seconds=self._minutes * 60,
                 keep_view=keep_view,
-                visible_bars=150,
+                visible_bars=FOOTPRINT_VISIBLE_BARS if self.Show_Footprint else VISIBLE_BARS,
                 options={
                     "volume": self.Show_Volume,
                     "equity": self.Show_Equity,
@@ -196,6 +234,8 @@ class Execution_State(rx.State):
                     "tpo": self.Show_TPO,
                     "levels": self.Show_Levels,
                     "delta": self.Show_Delta,
+                    "footprint": self.Show_Footprint,
+                    "footprint_ticks": self._fp_ticks,
                 },
             )
             call = "setData"
@@ -204,6 +244,15 @@ class Execution_State(rx.State):
             if profile_key != self._profile_key:  # profil hanya berubah sekali per candle dasar
                 self._profile_key = profile_key
                 payload.update(profiles=sv.chart_profiles(view))
+            if fp_setting != self._fp_setting:  # tinggi baris atau perbandingan berganti: semua footprint berubah
+                payload.update(footprints=sv.chart_footprints(view), footprint_ticks=self._fp_ticks)
+            else:  # biasanya hanya candle yang sedang berjalan; tambalan dan penghapusan ikut terkirim
+                changed, gone = sv.footprint_changes(view, self._fp_marks, fp_marks)
+                if changed:
+                    payload.update(footprint_tail=changed)
+                if gone:
+                    payload.update(footprint_drop=gone)
+            self._fp_setting, self._fp_marks = fp_setting, fp_marks
             call = "update"
         script = (
             f"(window.NumoraLive ? window.NumoraLive.{call}({json.dumps(CHART_ID)}, "
@@ -249,7 +298,7 @@ class Execution_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        """Input angka bebas (timeframe chart, jumlah candle, tick per baris, value area)."""
+        """Input angka bebas (timeframe chart, jumlah candle, tick per baris, value area, footprint)."""
         if name in VALUES:
             setattr(self, name, str(value))
             return self._refresh()
@@ -259,7 +308,9 @@ class Execution_State(rx.State):
     def set_flag(self, name: str, value: bool):
         if name in FLAGS:
             setattr(self, name, bool(value))
-            return self._refresh(full=True, keep_view=True)
+            # Footprint butuh candle lebar: saat dinyalakan atau dimatikan, jumlah candle terlihat ikut diatur
+            # ulang. Pilihan lain mempertahankan posisi gulir.
+            return self._refresh(full=True, keep_view=name != "Show_Footprint")
         return None
 
     @rx.event
