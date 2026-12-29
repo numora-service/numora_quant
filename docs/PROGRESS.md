@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M3).
+Pembaruan terakhir: 29 Des 2026 (sesi M4).
 
 ## Status milestone
 
@@ -11,8 +11,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M3).
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
 | M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` juga sudah di `main` (PR #14). REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai, sudah di `main` (PR #15). 9 indikator; TPO, VP, Footprint tetap batch saja |
-| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
-| M4 | Backtest, walk-forward, test tracker | Belum |
+| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4; live di M6. Aturan bawaan masih asumsi |
+| M4 | Backtest, walk-forward, test tracker | Selesai di PR M4 (menunggu review pemilik). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
 | M7 | Chart live dan halaman UI | Belum |
@@ -259,6 +259,79 @@ Belum ada atau belum terverifikasi:
 - Letak file keadaan engine dan file aturan bursa belum diputuskan (keputusan M6). Bila ditaruh di dalam
   folder project, polanya harus ditambahkan ke `rxconfig.py` supaya tidak memicu hot reload.
 
+## M4: backtest, walk-forward, test tracker (29 Des 2026)
+
+Penjelasan untuk pemilik dan cara pakai: `docs/BACKTEST.md`. Kode baru di `_3_backtest_n_optimizing/` dan
+`_2_strategy/strategies/`. File lama yang diubah hanya `rxconfig.py` (pola `.jsonl` supaya file tracker tidak
+memicu hot reload), tesnya, dan dokumen.
+
+Selesai:
+
+- `_2_strategy/strategies/`: kontrak sinyal (`side`, `stop`, `take_profit`, `exit_long`, `exit_short`; sinyal
+  di baris t hanya memakai data sampai tutup candle t), pemeriksa sinyal, registry, dan dua strategi acuan:
+  `donchian_breakout` dan `random_entry` (pembanding acak). `_2_strategy/_common.py`: ATR dan Donchian batch
+  dari registry fitur M2.
+- `bars.py`: candle timeframe bebas (menit) dari candle 1 menit tersimpan; candle gabungan yang tidak lengkap
+  dibuang dan dihitung. `holdout.py`: rentang holdout proyek dan penjaganya.
+- `engine.py`: mesin backtest candle demi candle. Masuk di harga buka candle t+1; ukuran posisi dan semua
+  batas dari `RiskEngine` yang sama dengan M3; fee dan slippage dari `RiskConfig`; stop menang bila stop dan
+  target tersentuh di candle yang sama; harga yang melompati stop terisi di harga buka (rugi lebih besar dari
+  rencana); funding opsional.
+- `walkforward.py`: jendela latih dan uji bergulir atau berjangkar, embargo, pemilihan parameter hanya di
+  jendela latih, ekuitas dirantai antar lipatan.
+- `tracker.py`: `research/test_tracker.jsonl`, hanya bisa ditambah. `runner.py`: satu pintu yang menjalankan
+  uji look-ahead, backtest, statistik, checklist, lalu mencatat ke tracker. `lookahead.py`: sinyal dihitung
+  ulang pada data yang dipotong; bila berubah, strategi ditolak dan tidak dicatat sebagai hasil.
+- `stats.py`, `metrics.py`, `checklist.py`, `report.py`: uji t satu sisi, Bonferroni dan Holm, Sharpe dan
+  Deflated Sharpe, drawdown, rincian per tahun, tujuh butir checklist dari ATURAN WAJIB, dan laporan teks.
+- `cli.py` + `scripts/run_backtest.py`: perintah sekali jalan.
+- 136 tes baru, tanpa jaringan. Di antaranya: trade dihitung tangan (qty, fee, slippage, net cocok sampai
+  desimal), paritas "data masa depan tidak mengubah trade lama", strategi curang yang harus ditolak, dan
+  pembukaan holdout yang tercatat sebelum data dibaca.
+- Uji mutasi: 60 perubahan sengaja-salah pada rumus dan penjaga. Putaran pertama 57 tertangkap, 3 lolos.
+  Tiga tes ditambahkan untuk menutupnya (drawdown dari rugi mengambang saat posisi masih terbuka, high dan low
+  candle gabungan di tengah candle, koreksi jumlah pengujian di checklist). Putaran kedua: 60 dari 60 tertangkap.
+
+Yang gagal di tengah jalan:
+
+- Uji look-ahead menangkap bug sungguhan di `random_entry`: arah acaknya diambil dari deret acak kedua yang
+  panjangnya bergantung pada jumlah sinyal, sehingga arah trade lama berubah saat data bertambah. Diperbaiki
+  (satu deret acak dua kolom per candle) dan diberi tes regresi.
+- Tiga tes gagal pada putaran pertama karena kesalahan di sisi tes (ekuitas di bawah minimum notional, salah
+  hitung candle 7 menit yang dibuang, argumen posisi `ChecklistRules`). Bukan bug kode.
+- Tiga mutasi lolos pada putaran pertama (lihat di atas): tesnya memang kurang, sekarang sudah ditambah.
+
+Hasil pengujian di data asli (dua pengujian, masing-masing satu kali; rincian di `docs/BACKTEST.md`):
+
+Belum dijalankan saat commit ini dibuat. Hipotesis kedua pengujian sudah tertulis di `docs/BACKTEST.md`.
+
+Keputusan dan asumsi M4 (perlu dikonfirmasi pemilik):
+
+- Satu walk-forward dihitung 1 pengujian, karena parameter dipilih hanya dari jendela latih dan yang dinilai
+  hanya jendela uji. Jumlah kombinasi dan jumlah backtest latih tetap dicatat di tracker. Pencarian parameter
+  polos (tanpa walk-forward) sengaja tidak dibuat.
+- Koreksi pengujian berganda: Bonferroni per kelompok (`--family`). p dikali semua pengujian di tracker juga
+  ditampilkan sebagai pembanding yang lebih keras.
+- Ambang checklist: minimal 30 trade (di bawah 100 diberi peringatan), alpha 0,05, minimal 3 periode, minimal
+  2/3 periode positif, peringatan bila satu periode menyumbang lebih dari 50% hasil. Biaya dianggap realistis
+  bila fee minimal 0,05% dan slippage di atas nol per sisi.
+- Perintah baris selalu menjawab BELUM LAYAK sampai butir "ada tes" dan "ada dokumentasi" dikonfirmasi manusia.
+- Kill switch direset di awal tiap lipatan walk-forward (ini menguntungkan strategi; dicatat sebagai batasan).
+- Ekuitas awal 10.000 USDT dan aturan bursa hari ini (step 0,001, minimum qty 0,001, minimum notional 50)
+  dipakai untuk seluruh sejarah.
+- Pembukaan holdout tercatat walau pengujiannya kemudian gagal jalan.
+
+Belum ada atau belum terverifikasi:
+
+- Funding tidak dihitung (bawaan 0) karena data funding historis belum ada di store. Untuk posisi yang
+  dibawa berhari-hari, hasil backtest terlalu optimis atau terlalu pesimis sebesar funding itu.
+- Drawdown dan batas rugi harian hanya diamati di tutup candle, bukan di dalam candle. Order selalu dianggap
+  terisi penuh di harga buka dengan slippage tetap; tidak ada antrean, likuiditas, atau likuidasi.
+- Target terisi di harga target dikurangi slippage (dianggap order market saat tersentuh), bukan order limit.
+- Git sha kode tidak dicatat di tracker.
+- Perintah `run_backtest.py` belum dijalankan di mesin pemilik (Python 3.12.12). Di sandbox lulus di 3.12 dan 3.14.
+- Mesin belum dibandingkan dengan backtester lain (misalnya vectorbt) pada strategi yang sama.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -301,11 +374,14 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   model (sekitar 15 varian model dan gabungan). Jadi untuk model volatilitas periode itu bukan lagi holdout
   murni. Bukti baru untuk semua temuan hanya bisa datang dari data sesudah 25 Des 2026.
 - Hitungan pengujian arah: 289 + 73 + 2.243 aturan harian, 3 model klasifikasi, 5 keluarga setup 1 jam.
-- Sampai test tracker ada (M4), setiap pengujian baru dicatat manual di bagian ini.
+- Sejak M4 (29 Des 2026) hitungan pengujian ada di `research/test_tracker.jsonl`, bukan di bagian ini. Riset
+  lama dimasukkan sebagai empat catatan `legacy`: arah harian 2.605, klasifikasi arah 3, setup 1 jam 5,
+  prediksi volatilitas 15 (perkiraan). Total awal 2.628.
 - M2 (29 Des 2026): uji paritas indikator memakai candle 1 Jan 2020–30 Apr 2026 saja dan hanya membandingkan
   nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 - M3 (29 Des 2026): angka deskriptif ATR dibanding biaya memakai candle 1 Jan 2024–30 Apr 2026 saja. Tidak ada
   strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
+- M4 (29 Des 2026): dua pengujian demo direncanakan pada data sampai 30 Apr 2026; hasil dicatat sesudah dijalankan.
 
 ## Keputusan
 

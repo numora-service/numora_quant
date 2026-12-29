@@ -10,6 +10,8 @@ reflex_exec.HOTRELOAD_IGNORE_PATTERNS = (
     *reflex_exec.HOTRELOAD_IGNORE_PATTERNS,
     r"^.*\.parquet$",
     r"^.*\.tmp$",
+    # Test tracker (research/test_tracker.jsonl) ditambah satu baris setiap ada pengujian.
+    r"^.*\.jsonl$",
 )
 
 config = rx.Config(

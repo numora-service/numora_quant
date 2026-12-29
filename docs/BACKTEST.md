@@ -1,0 +1,215 @@
+# Backtest, walk-forward, dan test tracker (M4)
+
+Dokumen ini untuk pemilik. Bahasanya sengaja sederhana. Kode ada di
+`numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/` dan kontrak strategi di
+`_2_strategy/strategies/`.
+
+## Apa ini dan untuk apa
+
+| Bagian | Apa itu | Gunanya |
+|---|---|---|
+| Backtest | Memutar ulang candle masa lalu, satu per satu, seolah-olah strategi berdagang saat itu | Tahu apa yang akan terjadi pada aturan dagang tertentu, termasuk biayanya, sebelum uang sungguhan dipakai |
+| Walk-forward | Parameter dipilih di satu potong masa lalu, lalu diuji di potong sesudahnya yang belum pernah dilihat. Diulang bergeser maju | Mencegah hasil yang bagus hanya karena parameternya dicocok-cocokkan ke data yang sama |
+| Test tracker | Buku catatan semua pengujian yang pernah dijalankan (`research/test_tracker.jsonl`) | Makin banyak yang dicoba, makin besar peluang salah satunya tampak bagus karena kebetulan. Tanpa hitungan, itu tidak bisa dikoreksi |
+| Uji look-ahead | Sinyal dihitung ulang dengan data yang dipotong; hasilnya harus sama | Menangkap strategi yang tanpa sengaja mengintip candle masa depan |
+| Checklist | Enam syarat dari aturan proyek, dinilai otomatis | Kesimpulan "LAYAK" atau "BELUM LAYAK" tidak bergantung pada perasaan |
+
+Backtest tidak mengirim order ke mana pun dan tidak butuh API key.
+
+## Cara menjalankan
+
+Angka aturan bursa (`--step`, `--min-qty`, `--min-notional`) diambil dari keluaran
+`python scripts/risk_check.py` di mesin sendiri. Angkanya tidak ditulis tetap di kode karena bisa berubah.
+
+Satu backtest dengan satu set parameter:
+
+```bash
+python scripts/run_backtest.py --strategy donchian_breakout --tf 60 \
+    --start 2024-01-01 --end 2026-04-30 \
+    --step 0.001 --min-qty 0.001 --min-notional 50 \
+    --hypothesis "Breakout Donchian 60 menit menutup biaya; lulus bila checklist LAYAK"
+```
+
+Walk-forward (parameter dipilih otomatis di jendela latih):
+
+```bash
+python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --walk-forward \
+    --grid entry_period=24,48,96 --grid atr_mult=2,3 --param exit_period=12 \
+    --train-days 365 --test-days 90 \
+    --start 2020-01-01 --end 2026-04-30 \
+    --step 0.001 --min-qty 0.001 --min-notional 50 \
+    --family "setup 1 jam" --hypothesis "..."
+```
+
+Hal yang perlu diketahui:
+
+- `--tf` adalah menit, angka bebas (15, 45, 60, 240, dan seterusnya). Candle dibentuk dari candle 1 menit
+  tersimpan. Candle gabungan yang ada menitnya hilang dibuang, dan jumlahnya dilaporkan.
+- `--hypothesis` wajib. Tulis apa yang diharapkan dan kapan dianggap lulus sebelum melihat hasil.
+- `--family` mengelompokkan pengujian yang menguji gagasan yang sama. Koreksi dihitung per kelompok.
+- Setiap kali perintah ini selesai, satu baris ditambahkan ke `research/test_tracker.jsonl`. Tidak ada pilihan
+  untuk menjalankan tanpa mencatat. Commit file itu bersama hasilnya.
+- Tanggal yang menyentuh holdout (1 Mei–25 Des 2026) ditolak. Lihat bagian holdout di bawah.
+- Daftar lengkap argumen: `python scripts/run_backtest.py --help`.
+
+## Aturan mesin backtest
+
+1. Keputusan diambil saat candle tutup. Order terisi di harga buka candle berikutnya.
+2. Harga isi digeser slippage ke arah yang merugikan, lalu dipotong fee. Bawaan: fee 0,05% dan slippage 0,02%
+   per sisi (dari `RiskConfig`, sama dengan yang dipakai risk engine).
+3. Stop dan take profit diperiksa terhadap high dan low candle. Bila keduanya tersentuh di candle yang sama,
+   stop dianggap kena lebih dulu.
+4. Bila harga buka sudah melewati stop (gap), stop terisi di harga buka itu. Ruginya bisa lebih dari rencana.
+5. Ukuran posisi tidak ditentukan strategi. Setiap order lewat `RiskEngine` (M3): ukuran dari risiko per trade,
+   batas rugi harian, rugi beruntun, leverage, dan kill switch berlaku persis seperti nanti di live.
+6. Sinyal masuk yang datang saat masih ada posisi diabaikan dan dihitung. Sinyal yang ditolak risk engine
+   juga dihitung per alasan.
+7. Posisi yang masih terbuka di candle terakhir ditutup di harga tutupnya, dengan biaya.
+
+## Cara membaca laporan
+
+- Jumlah trade: banyaknya posisi yang sudah ditutup. Di bawah 30 dianggap belum cukup; di bawah 100 diberi
+  peringatan.
+- Biaya total: fee + slippage + funding dalam USDT. Bandingkan dengan untung rugi kotor: strategi yang untung
+  kotornya lebih kecil dari biayanya pasti rugi.
+- Rata-rata per trade: persen terhadap ekuitas, dan dalam R. 1 R = jumlah yang direncanakan hilang bila stop
+  kena. Trade yang kena stop biasa hasilnya −1 R.
+- Profit factor: total untung dibagi total rugi. Di bawah 1 berarti rugi.
+- Drawdown terdalam: penurunan terbesar dari puncak ekuitas, dilihat di setiap tutup candle.
+- Uji t dan p: p menjawab "seberapa mungkin rata-rata positif ini muncul hanya dari kebetulan". Makin kecil
+  makin meyakinkan. Untuk hasil yang rugi, p mendekati 1.
+- Jumlah pengujian dan p terkoreksi: p dikalikan jumlah pengujian di kelompoknya (koreksi Bonferroni). Laporan
+  juga menampilkan p yang dikalikan seluruh pengujian di tracker sebagai pembanding yang lebih ketat.
+- Deflated Sharpe Ratio: peluang Sharpe yang terlihat itu nyata setelah memperhitungkan jumlah percobaan.
+  Di atas 0,95 baru meyakinkan.
+- Per tahun: hasil dipecah per tahun kalender. Hasil yang hanya datang dari satu tahun tidak stabil.
+- Per lipatan (walk-forward): parameter yang terpilih dan hasil di tiap jendela uji.
+
+## Checklist kelayakan
+
+| Syarat | Cara menilainya | Ambang bawaan (asumsi, bisa diubah) |
+|---|---|---|
+| Tanpa look-ahead | Uji potong data pada tabel sinyal; mesin mengeksekusi di candle berikutnya | harus lulus |
+| Biaya realistis | Fee dan slippage yang dipakai | fee minimal 0,05% per sisi, slippage di atas nol |
+| Trade cukup | Jumlah trade tertutup | di bawah 30 gagal, 30–99 peringatan |
+| Signifikan setelah koreksi | p uji t dikali jumlah pengujian di kelompoknya | di bawah 0,05, dan rata-rata harus positif |
+| Stabil lintas periode | Bagian tahun yang hasil bersihnya positif | minimal 3 tahun, minimal 2/3 positif; peringatan bila lebih dari 50% untung dari satu tahun |
+| Ada tes dan dokumentasi | Diisi manusia | belum dikonfirmasi = belum layak |
+
+"LAYAK" hanya muncul bila tidak ada yang gagal dan tidak ada yang belum diperiksa. Dua butir terakhir tidak
+bisa dinilai mesin, jadi keluaran perintah selalu "BELUM LAYAK" sampai manusia mengonfirmasinya lewat kode
+(`has_tests`, `has_docs` di `run_strategy`). Itu disengaja.
+
+## Walk-forward lebih rinci
+
+Contoh dengan latih 365 hari dan uji 90 hari:
+
+```
+lipatan 0:  [---- latih 365 hari ----][uji 90]
+lipatan 1:           [---- latih 365 hari ----][uji 90]
+lipatan 2:                    [---- latih 365 hari ----][uji 90]
+```
+
+- Di tiap lipatan semua kombinasi `--grid` dijalankan di jendela latih. Yang nilainya terbaik (bawaan: return
+  bersih) dan punya cukup trade (bawaan 30) dipakai di jendela uji. Bila tidak ada yang punya cukup trade,
+  lipatan itu tidak berdagang.
+- Yang dilaporkan hanya gabungan jendela uji. Ekuitasnya disambung berantai dari lipatan ke lipatan.
+- Tiap jendela mulai dengan risk engine baru. Artinya kill switch yang aktif di satu lipatan tidak terbawa ke
+  lipatan berikutnya. Di dunia nyata kill switch harus direset manual, jadi ini asumsi yang menguntungkan
+  strategi dan perlu diingat saat membaca hasil.
+- Walk-forward dicatat sebagai 1 pengujian, karena pemilihan parameternya tidak pernah melihat jendela uji.
+  Jumlah kombinasi dan jumlah backtest di jendela latih tetap dicatat (`n_configs`, `n_train_runs`).
+  Menjalankan walk-forward lagi dengan grid lain adalah pengujian baru dan menambah hitungan.
+- Pencarian parameter biasa tanpa walk-forward sengaja tidak disediakan.
+
+## Test tracker
+
+File `research/test_tracker.jsonl`: satu baris JSON per catatan, hanya ditambah, tidak pernah diubah.
+Isi tiap baris: nomor, waktu, jenis, kelompok hipotesis, hipotesis, parameter, rentang data, jumlah trade,
+biaya, metrik, p, checklist, dan apakah menyentuh holdout.
+
+- Baris yang rusak menghentikan perintah. Melewatinya berarti jumlah pengujian terhitung kurang.
+- Pengujian sebelum M4 dimasukkan sebagai catatan `legacy` dari `docs/PROGRESS.md`, supaya hitungannya tidak
+  mulai dari nol.
+- Mengedit atau menghapus baris secara manual merusak tujuan file ini.
+
+## Holdout
+
+Holdout (1 Mei–25 Des 2026) dijaga di tiga tempat: saat membaca candle, di mesin backtest, dan di walk-forward.
+Tanpa izin, ketiganya menolak dengan pesan yang jelas.
+
+Izin hanya bisa didapat dari `TestTracker.open_holdout`, yang menulis catatan pembukaan lebih dulu baru memberi
+izin. Dari perintah:
+
+```bash
+python scripts/run_backtest.py ... --start 2026-05-01 --end 2026-12-25 \
+    --open-holdout --holdout-reason "Evaluasi final strategi X setelah lolos validasi"
+```
+
+Lakukan hanya untuk evaluasi final, satu kali per strategi, dan salin hasilnya ke `docs/PROGRESS.md`.
+Pembukaan tetap tercatat walaupun pengujiannya kemudian gagal jalan.
+
+## Menambah strategi
+
+Strategi adalah fungsi murni `(candle, parameter) -> tabel sinyal`, didaftarkan dengan `register_strategy`.
+Contoh: `_2_strategy/strategies/reference.py`. Tabel sinyal punya satu baris per candle:
+
+| Kolom | Isi |
+|---|---|
+| `side` | 1 = buka LONG, −1 = buka SHORT, 0 = tidak ada |
+| `stop` | Harga stop loss; wajib ada saat `side` bukan 0 |
+| `take_profit` | Harga ambil untung; boleh kosong |
+| `exit_long`, `exit_short` | True = tutup posisi yang sedang terbuka |
+
+Baris t hanya boleh memakai data sampai candle t. Pakai fungsi batch dari registry indikator (M2) supaya
+nilainya sama dengan yang nanti dihitung live. Setiap strategi terdaftar otomatis ikut tes look-ahead.
+
+Dua strategi yang ada sekarang hanya acuan untuk menguji mesin, bukan rekomendasi:
+
+- `donchian_breakout`: masuk searah saat harga tutup menembus level tertinggi atau terendah N candle terakhir.
+- `random_entry`: masuk acak. Pembanding: tanpa keunggulan, hasil bersihnya harus mendekati minus biaya.
+
+## Batasan yang perlu diketahui
+
+- Tidak dimodelkan: order terisi sebagian, antrean order limit, likuidasi, dan dampak order sendiri ke harga.
+- Funding tidak dihitung (bawaan 0) karena data funding historis belum ada di store. `--funding-pct` hanya
+  menerima satu tarif tetap. Posisi yang dipegang lama di futures akan tampak sedikit lebih baik atau lebih
+  buruk dari kenyataan.
+- Urutan gerak harga di dalam satu candle tidak diketahui. Stop didahulukan dari take profit (merugikan
+  strategi); take profit terisi tepat di harganya lalu digeser slippage.
+- Drawdown dan batas rugi harian diperiksa di tutup candle, bukan di setiap perubahan harga di dalam candle.
+- Aturan ukuran order bursa hari ini dipakai untuk seluruh sejarah. Aturan lama bisa berbeda.
+- Timeframe yang tidak membagi habis 1.440 menit (misalnya 45) tidak sejajar dengan awal hari 08.00 WITA.
+- Uji look-ahead hanya memeriksa titik potong yang dicoba. Lulus uji bukan bukti mutlak.
+- Hasil backtest adalah simulasi masa lalu. Ini bukan janji hasil di masa depan.
+
+## Pengujian yang dijalankan di M4
+
+Hipotesis di bawah ditulis dan di-commit sebelum perintahnya dijalankan. Hasilnya ditambahkan sesudahnya, apa
+adanya. Semua memakai BTCUSDT futures, ekuitas awal 10.000 USDT (asumsi), aturan risiko bawaan `RiskConfig`,
+fee 0,05% dan slippage 0,02% per sisi, funding tidak dihitung, dan aturan bursa hasil pembacaan pemilik pada
+29 Des 2026 (step 0,001, minimum qty 0,001, minimum notional 50). Holdout tidak dibuka.
+
+### Pengujian 1: pembanding acak (memeriksa mesin, bukan mencari untung)
+
+- Perintah: `random_entry`, 60 menit, 1 Jan 2024–30 Apr 2026, parameter bawaan, `--max-hold-bars 24`.
+- Kelompok: `pembanding acak`.
+- Hipotesis: masuk acak tidak punya keunggulan, jadi rata-rata hasil bersih per trade negatif dan kira-kira
+  sebesar biaya. Bila hasilnya untung secara meyakinkan (p di bawah 0,05), mesin backtest dicurigai salah.
+- Kriteria lulus sebagai strategi: checklist LAYAK. Perkiraan sebelum diuji: gagal.
+
+### Pengujian 2: walk-forward breakout Donchian 60 menit
+
+- Perintah: `donchian_breakout`, 60 menit, 1 Jan 2020–30 Apr 2026, walk-forward latih 365 hari dan uji 90 hari,
+  grid `entry_period` 24, 48, 96 dan `atr_mult` 2, 3 (6 kombinasi), `exit_period` 12, pemilihan menurut return
+  bersih, minimal 30 trade di jendela latih.
+- Kelompok: `setup 1 jam` (sama dengan 5 keluarga setup 1 jam di riset lama, supaya koreksinya ikut
+  menghitung yang sudah pernah dicoba).
+- Hipotesis: breakout Donchian 60 menit dengan parameter pilihan walk-forward menghasilkan rata-rata return
+  bersih per trade di atas nol setelah biaya.
+- Kriteria lulus: p terkoreksi di bawah 0,05, minimal 30 trade, minimal 2/3 tahun positif.
+- Perkiraan sebelum diuji: gagal, karena riset lama tidak menemukan setup 1 jam yang menutup biaya 0,1%.
+
+### Hasil
+
+Belum dijalankan saat bagian ini ditulis.
