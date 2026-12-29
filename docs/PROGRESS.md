@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M6 bagian 1).
+Pembaruan terakhir: 29 Des 2026 (sesi M7 bagian 1).
 
 ## Status milestone
 
@@ -15,7 +15,7 @@ Pembaruan terakhir: 29 Des 2026 (sesi M6 bagian 1).
 | M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) selesai di PR M6, menunggu review pemilik. Belum pernah tersambung ke server Binance asli. Bagian 2 (order ke testnet) BELUM dibuat |
-| M7 | Chart live dan halaman UI | Belum |
+| M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) selesai di PR M7, menunggu review pemilik. Hanya diuji dengan sesi demo (candle buatan). Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Belum |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
@@ -528,6 +528,89 @@ Belum terverifikasi dan batasan:
 - Akun paper tidak meniru antrean order, isi sebagian, penolakan bursa, atau funding.
 - `journal.jsonl` bisa memuat kejadian ganda di sekitar titik program mati.
 
+## M7 bagian 1: chart live dan halaman Execution (29 Des 2026)
+
+Panduan: `docs/LIVE_UI.md`. PR M7 ditumpuk di atas PR #22 (perbaikan keluaran terminal sesi paper), yang saat
+PR ini dibuka belum di-merge. Tidak ada order sungguhan, tidak ada API key, holdout tidak dibuka, dan hitungan
+pengujian tidak bertambah (tetap 2.635 di repo; T000014 dan T000015 masih hanya di mesin pemilik).
+
+Yang selesai:
+
+- Halaman `/terminal/execution` (`_quant_core_visual/_4_execution_n_paper_trade/`): penampil sesi paper. Chart
+  candle dengan candle berjalan, volume, penanda masuk/keluar/ditolak, garis masuk/stop/take profit, panel
+  ekuitas; empat kartu (Sesi & koneksi, Akun & posisi, Risiko & tombol darurat, Setting chart); tabel bersub
+  tab (Trade, Order ditolak, Jurnal) dengan panduan baca; kartu penjelasan kegunaan, cara baca, dan batasan.
+- Chart live memakai TradingView Lightweight Charts 5.4.0 (keputusan pemilik 29 Des: chart live pakai pustaka
+  ini, chart riset tetap Plotly). Pustakanya disajikan dari `assets/`, tanpa CDN. Pembungkusnya
+  `assets/numora_live_chart.js`. Roda mouse tidak men-zoom chart. Timeframe chart input angka bebas (menit).
+- `session_view.py` (logika murni): membaca folder sesi, menggabung candle ke timeframe chart, menyusun
+  penanda dan garis, menilai kesehatan sesi, memformat angka (gaya Indonesia) dan waktu (WITA). Status risiko
+  dihitung `RiskEngine.status()` dari keadaan tersimpan; tidak ada rumus baru.
+- `live.json`: denyut yang ditulis engine tiap candle dasar tutup dan tiap `--heartbeat-seconds` (bawaan 1
+  detik). Berisi candle strategi yang sedang berjalan (`BarAggregator.preview`), harga terakhir, ekuitas di
+  harga itu, dan keadaan stream (`KlineStream.connected`, `last_message_at`). Hanya untuk ditampilkan; engine
+  tidak membacanya dan `--resume` tidak bergantung padanya.
+- Mode `demo` di `run_live.py` (`demo.py`): engine yang sama dengan paper, candle buatan (jalan acak) yang
+  dipercepat, supaya layar bisa dicoba tanpa internet. Catatannya ke `<sesi>/demo_tracker.jsonl`, bukan ke
+  test tracker asli. Berhenti sendiri setelah 10 menit.
+- Tombol KILL di halaman membuat atau menghapus file `KILL` di folder sesi. Itu satu-satunya yang ditulis
+  halaman.
+- Catatan `start` di jurnal sesi sekarang memuat `data_source` (`binance` atau `synthetic`) dan `market`.
+- Utang lint berkurang: `_4_execution_n_paper_trade/index.py` (dulu halaman kosong) keluar dari daftar
+  pengecualian lint dan format.
+
+Hasil pemeriksaan (bukan hasil strategi):
+
+- Diperiksa di browser dengan sesi demo: chart tampil dan candle berjalan berubah tiap detik; roda mouse
+  menggulir halaman dan tidak mengubah rentang chart; tombol perbesar, perkecil, tampilkan semua bekerja;
+  timeframe 15 dan 60 diterima, 7 ditolak dengan pesan dan chart tetap di nilai sah terakhir; saklar ekuitas
+  dan garis posisi bekerja; tombol KILL membuat dan menghapus file dan engine lalu menolak order; sub tab
+  tabel berganti; pindah halaman lalu kembali, chart terisi lagi.
+- Seluruh repo: 1017 tes lulus, 1 dilewati, di Python 3.12 dan 3.14; cakupan 87,67%; ruff, format, dan mypy
+  lulus. Kode UI (`_quant_core_visual`) tidak punya tes otomatis.
+- Uji mutasi ringan pada kode baru (ubah satu baris, lihat apakah ada tes yang gagal): 36 mutasi. Putaran
+  pertama 31 tertangkap dan 5 lolos. Kelimanya ditutup dengan tes baru. Putaran akhir 36 dari 36 tertangkap.
+
+Yang ketemu dan diperbaiki di sesi ini:
+
+- Nama sesi datang dari browser dan dipakai sebagai nama folder. Tanpa penjagaan, nama seperti `../x` bisa
+  membuat file `KILL` di luar folder sesi. Sekarang semua jalur lewat `session_view.session_dir`, yang hanya
+  menerima nama folder polos dari sesi yang benar-benar ada. Ada tesnya.
+- Keluaran mode demo dulu menyarankan `--resume`, padahal sesi demo tidak bisa dilanjutkan. Kalimatnya diganti.
+- Perintah paper di kartu penjelasan menunjuk file `research/symbol_filters.json` yang tidak ada. Diganti
+  dengan argumen `--step`, `--min-qty`, `--min-notional` seperti di dokumen.
+- Catatan proses: uji mutasi dijalankan bersamaan dengan suntingan kode dan sempat menghapus suntingan itu
+  (skrip mutasi mengembalikan isi file lama). Ketahuan dari tes yang gagal, lalu diulang. Uji mutasi jangan
+  dijalankan sambil menyunting file yang sama.
+
+Keputusan dan asumsi M7 (perlu dikonfirmasi pemilik):
+
+- Halaman Execution hanya penampil. Memulai dan menghentikan sesi tetap dari terminal. Alasannya: proses yang
+  dimulai dari aplikasi ikut mati saat backend Reflex restart, dan aturan "tidak ada order tanpa izin" lebih
+  mudah dijaga bila layar tidak bisa menjalankan apa pun.
+- Layar membaca folder sesi sekali per detik (bukan sambungan langsung ke engine). Lebih lambat dari aliran
+  tick, tetapi engine dan layar tidak saling bergantung: layar boleh mati tanpa mengganggu sesi.
+- Chart hanya timeframe sesi dan kelipatannya. Candle chart yang tidak lengkap dibuang dan dihitung.
+- Kesehatan sesi dinilai dari waktu ubah `live.json` (jam komputer), batas diam 10 detik.
+- Sesi demo bukan pengujian strategi dan tidak dihitung.
+- `live.json` ditulis tanpa fsync (boleh hilang saat listrik mati; isinya hanya tampilan).
+- Jumlah candle di chart dibatasi 5000 (bawaan 500), karena biaya memperbarui chart naik mengikuti panjang
+  riwayat.
+- M7 dibagi: bagian 1 (sesi ini) halaman Execution. Sisanya (tampilan ML dari M5, halaman pilar lain) belum.
+
+Belum terverifikasi dan batasan:
+
+- Halaman belum pernah dilihat dengan sesi paper yang tersambung ke Binance asli; hanya sesi demo.
+- Sesi lama tanpa `live.json` (misalnya `coba1`) tampil "Tidak diketahui" dan tanpa candle berjalan sampai
+  dilanjutkan dengan kode baru.
+- Kecepatan chart belum diukur dengan angka.
+- Kode UI (`_states.py`, `index.py`, `numora_live_chart.js`) tidak punya tes otomatis; hanya diperiksa di
+  browser. Logika yang dipakainya (`session_view`) punya tes.
+- `rx.moment` butuh paket npm `moment` dan `react-moment`, dipasang Reflex saat `reflex run` pertama (butuh
+  internet sekali). `reflex.lock/` sengaja tidak diubah di PR ini karena versi paket di sandbox berbeda dari
+  mesin pemilik; `reflex run` di mesin pemilik akan memperbaruinya sendiri.
+- Pustaka chart (sekitar 200 kB) dimuat di semua halaman.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -645,6 +728,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - 29 Des 2026 (M6): lihat "Keputusan dan asumsi M6" di bagian M6. Ringkasnya: M6 dibagi dua (order testnet
   ditunda), tidak ada mode LIVE, folder sesi di `runtime/live/` memuat keadaan risk engine, live engine
   memakai fungsi strategi yang sama dengan backtest dan dijaga tes paritas.
+- 29 Des 2026 (M7, pemilik): chart live memakai TradingView Lightweight Charts; Plotly tetap untuk chart
+  riset. Rincian lain di "Keputusan dan asumsi M7".
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -680,6 +765,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   timeframe menit; strategi inkremental murni belum ada. Replay rentang panjang jadi lambat.
 - M6: `journal.jsonl` tumbuh terus dan tidak dirotasi; `bars.jsonl` dibaca seluruhnya saat `--resume`.
 - M6: stream hanya satu simbol dan satu jenis (kline). aggTrade, depth, dan stream akun belum ada.
+- M7: candle dasar 1 menit tidak disimpan di folder sesi, jadi chart live tidak bisa lebih halus dari
+  timeframe sesi. Menyimpannya (file baru di folder sesi) adalah lanjutan yang ditawarkan.
+- M7: kode UI halaman Execution tanpa tes otomatis. Judul templat tetap "Dashboard" bila URL halaman dibuka
+  langsung (perilaku lama templat, judul baru berganti saat menu samping diklik).
+- M7: belum ada indikator (EMA, Donchian, dan sejenisnya) di chart live.
 
 ## Langkah berikutnya
 
@@ -710,6 +800,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    paper boleh berasal dari periode holdout atau tidak (lihat asumsi M6).
    Sesi berikutnya (menunggu jawaban a): M7 chart live dan halaman UI di atas `LiveEngine` dan `KlineStream`,
    atau M6 bagian 2.
+   Lanjutan M7 (29 Des 2026): pemilik review dan merge PR #22 lalu PR M7. Di mesin sendiri:
+   `python scripts/run_live.py --mode demo --strategy random_entry --tf 5 --session demo` di satu terminal,
+   `reflex run` di terminal lain, buka `/terminal/execution`. Lalu coba dengan sesi paper asli (lanjutkan
+   `coba1` dengan `--resume`, atau sesi baru) dan laporkan bila lencana keadaan atau candle berjalan tidak
+   sesuai. Pertanyaan M7: (d) perlu tidak candle dasar 1 menit disimpan supaya chart bisa lebih halus dari
+   timeframe sesi; (e) indikator apa yang ingin ada di chart live; (f) setelah ini M7 bagian 2 (tampilan ML
+   dan halaman lain), M6 bagian 2 (order testnet), atau M8.
 9. Utang M4 yang bisa diambil kapan saja: data funding historis ke store, git sha di tracker, pembanding acak
    dengan kill switch yang tidak mengunci (supaya pemeriksaan mesin mencakup seluruh periode).
 10. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau

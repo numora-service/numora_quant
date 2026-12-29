@@ -1,0 +1,736 @@
+"""Pembaca folder sesi untuk layar: mengubah file di `runtime/live/<sesi>/` menjadi data siap tampil.
+
+Halaman Execution hanyalah PENAMPIL. Sesi dijalankan proses lain (`scripts/run_live.py`) yang menulis folder
+sesinya; modul ini membaca folder itu dan tidak pernah mengubahnya. Tidak ada rumus trading di sini: ekuitas,
+untung rugi, biaya, dan keadaan risiko diambil dari angka yang sudah dihitung engine (status risiko dihitung
+`RiskEngine.status()` di atas keadaan tersimpan, bukan ditulis ulang).
+
+Yang dihasilkan `load_view`:
+
+- candle chart pada timeframe pilihan (timeframe sesi atau kelipatannya), termasuk candle yang sedang berjalan,
+- garis ekuitas, penanda masuk/keluar/order ditolak, dan garis harga posisi terbuka,
+- status sesi (hidup, berhenti, atau diam), koneksi, akun, risiko,
+- baris tabel trade, order ditolak, dan jurnal dengan waktu WITA.
+
+Batasan: candle dasar (mis. 1 menit) tidak disimpan di folder sesi, jadi chart tidak bisa lebih halus dari
+timeframe strategi.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .._2_strategy.risk.engine import RiskEngine
+from .._2_strategy.risk.models import REASON_TEXT, RiskConfig
+
+MINUTE_MS = 60_000
+WITA_OFFSET_SECONDS = 8 * 3600
+DEFAULT_MAX_BARS = 500
+MAX_BARS_LIMIT = 5000
+MAX_JOURNAL_ROWS = 200
+STALE_SECONDS = 10.0  # denyut lebih tua dari ini = proses dianggap diam
+
+HEALTH_RUNNING = "running"  # denyut segar
+HEALTH_STALE = "stale"  # mestinya jalan tapi denyut berhenti (proses mati atau macet)
+HEALTH_STOPPED = "stopped"  # berhenti dengan rapi
+HEALTH_UNKNOWN = "unknown"  # folder lama tanpa live.json
+
+_WITA_DELTA = timedelta(seconds=WITA_OFFSET_SECONDS)
+
+Row = dict[str, Any]
+_CACHE: dict[str, tuple[tuple[int, int], Any]] = {}
+
+
+class ViewError(ValueError):
+    """Folder sesi tidak bisa ditampilkan (tidak ada, rusak, atau timeframe chart tidak cocok)."""
+
+
+# ---------------------------------------------------------------------- pembaca file (dengan cache)
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _cached(path: Path, parse: Callable[[str], Any], default: Any) -> Any:
+    """Isi file yang sudah diurai; diurai ulang hanya bila waktu ubah atau ukurannya berganti."""
+    stamp = _stamp(path)
+    key = str(path)
+    if stamp is None:
+        _CACHE.pop(key, None)
+        return default
+    hit = _CACHE.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    try:
+        value = parse(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default if hit is None else hit[1]  # sedang ditulis proses lain: pakai bacaan sebelumnya
+    _CACHE[key] = (stamp, value)
+    return value
+
+
+def _parse_lines(text: str) -> list[Row]:
+    """JSON Lines; baris yang tidak utuh dilewati (penampil tidak boleh gagal karena satu baris)."""
+    rows: list[Row] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _parse_object(text: str) -> Row:
+    value = json.loads(text)
+    if not isinstance(value, dict):
+        raise ValueError("bukan objek JSON")
+    return value
+
+
+def clear_cache() -> None:
+    """Kosongkan cache bacaan file (dipakai tes)."""
+    _CACHE.clear()
+
+
+# ---------------------------------------------------------------------- format tampilan
+def wita(time_ms: int | float | None, *, seconds: bool = False) -> str:
+    """Waktu WITA (UTC+8) sebagai teks 'YYYY-MM-DD HH:MM'. None menjadi '-'."""
+    if time_ms is None:
+        return "-"
+    moment = datetime.fromtimestamp(int(time_ms) / 1000, tz=UTC) + _WITA_DELTA
+    return moment.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+
+
+def num(value: Any, digits: int = 2, *, signed: bool = False) -> str:
+    """Angka gaya Indonesia: titik pemisah ribuan, koma desimal. Bukan angka menjadi '-'."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return "-"
+    text = f"{value:+,.{digits}f}" if signed else f"{value:,.{digits}f}"
+    return text.replace(",", "\u00a0").replace(".", ",").replace("\u00a0", ".")
+
+
+def _reasons(codes: Any) -> str:
+    if not isinstance(codes, (list, tuple)) or not codes:
+        return "-"
+    return " ".join(REASON_TEXT.get(str(code), str(code)) for code in codes)
+
+
+# ---------------------------------------------------------------------- daftar sesi
+def list_sessions(runtime_dir: str | Path) -> list[Row]:
+    """Sesi yang ada di `runtime_dir`, terbaru di atas. Folder tanpa `state.json` dilewati."""
+    root = Path(runtime_dir)
+    if not root.is_dir():
+        return []
+    found: list[Row] = []
+    for folder in root.iterdir():
+        stamp = _stamp(folder / "state.json")
+        if not folder.is_dir() or stamp is None:
+            continue
+        beat = _stamp(folder / "live.json")
+        found.append({"name": folder.name, "updated_ns": max(stamp[0], beat[0] if beat else 0)})
+    found.sort(key=lambda row: (-row["updated_ns"], row["name"]))
+    return found
+
+
+def session_dir(runtime_dir: str | Path, name: str) -> Path:
+    """Folder sesi bernama `name` di dalam `runtime_dir`.
+
+    Nama datang dari browser, jadi hanya nama folder polos yang diterima: tanpa pemisah folder, bukan `.` atau
+    `..`, dan foldernya harus sesi sungguhan (punya `state.json`). Dengan begitu layar tidak bisa disuruh
+    membaca folder lain atau menulis file `KILL` di luar folder sesi.
+
+    Raises:
+        ViewError: Nama tidak sah atau sesinya tidak ada.
+    """
+    text = str(name)
+    if not text or text in (".", "..") or any(mark in text for mark in ("/", "\\", "\x00")):
+        raise ViewError("Nama sesi tidak sah.")
+    folder = Path(runtime_dir) / text
+    if not folder.is_dir() or _stamp(folder / "state.json") is None:
+        raise ViewError(f"Sesi '{text}' tidak ditemukan.")
+    return folder
+
+
+# ---------------------------------------------------------------------- candle
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    return float(value)
+
+
+def _candle(open_time: int, bars: list[Row]) -> Row:
+    return {
+        "open_time": open_time,
+        "open": float(bars[0]["open"]),
+        "high": max(float(bar["high"]) for bar in bars),
+        "low": min(float(bar["low"]) for bar in bars),
+        "close": float(bars[-1]["close"]),
+        "volume": sum(float(bar.get("volume") or 0.0) for bar in bars),
+        "equity": _number(bars[-1].get("equity")),
+    }
+
+
+def build_candles(
+    bars: list[Row], forming: Mapping[str, Any] | None, *, tf_ms: int, chart_ms: int, equity_mark: float | None = None
+) -> tuple[list[Row], Row | None, int]:
+    """Gabungkan candle sesi ke timeframe chart.
+
+    Batas candle chart dihitung dari epoch UTC, sama seperti penggabung di engine. Mengembalikan
+    `(candle_tutup, candle_berjalan, jumlah_dibuang)`:
+
+    - Kelompok yang tidak lengkap (candle sesi di dalamnya kurang) dibuang dan dihitung, supaya chart tidak
+      menggambar candle yang tampak utuh padahal sebagian datanya tidak ada.
+    - Kelompok TERAKHIR yang belum lengkap tidak dibuang: ia digabung dengan `forming` (candle strategi yang
+      sedang berjalan dari `live.json`) menjadi candle berjalan.
+    """
+    if chart_ms < tf_ms or chart_ms % tf_ms:
+        raise ViewError("Timeframe chart harus sama dengan timeframe sesi atau kelipatannya.")
+    need = chart_ms // tf_ms
+    groups: dict[int, list[Row]] = {}
+    last_open: int | None = None
+    for bar in bars:
+        open_time = int(bar["open_time"])
+        if last_open is not None and open_time <= last_open:
+            continue  # ganda atau mundur: lewati
+        last_open = open_time
+        groups.setdefault(open_time // chart_ms * chart_ms, []).append(bar)
+
+    live: Row | None = None
+    if forming is not None and (last_open is None or int(forming["open_time"]) > last_open):
+        live = {**forming, "equity": equity_mark}
+
+    closed: list[Row] = []
+    dropped = 0
+    tail: list[Row] = []
+    order = sorted(groups)
+    for position, start in enumerate(order):
+        members = groups[start]
+        if len(members) == need:
+            closed.append(_candle(start, members))
+        elif position == len(order) - 1:
+            tail = members
+        else:
+            dropped += 1
+
+    running: Row | None = None
+    if live is not None:
+        start = int(live["open_time"]) // chart_ms * chart_ms
+        same = [bar for bar in tail if int(bar["open_time"]) // chart_ms * chart_ms == start]
+        if tail and not same:
+            dropped += 1
+        running = _candle(start, [*same, live])
+    elif tail:
+        running = _candle(int(tail[0]["open_time"]) // chart_ms * chart_ms, tail)
+    return closed, running, dropped
+
+
+# ---------------------------------------------------------------------- status
+def _risk_status(saved: Mapping[str, Any], kill_path: Path) -> Row:
+    """Ringkasan risiko dari keadaan tersimpan, dihitung `RiskEngine.status()` (rumus tidak ditulis ulang)."""
+    try:
+        engine = RiskEngine(RiskConfig.from_dict(saved["config"]), kill_file=kill_path)
+        engine.load_state_dict(saved)
+        return {**engine.status().to_dict(), "config": dict(saved["config"])}
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
+def _health(live: Mapping[str, Any] | None, beat_age: float | None) -> str:
+    if live is None or beat_age is None:
+        return HEALTH_UNKNOWN
+    if not live.get("running", False):
+        return HEALTH_STOPPED
+    return HEALTH_RUNNING if beat_age <= STALE_SECONDS else HEALTH_STALE
+
+
+def _start_info(journal: list[Row]) -> Row:
+    start = next((row for row in journal if row.get("type") == "start"), {})
+    stop = next((row for row in reversed(journal) if row.get("type") == "stop"), None)
+    return {
+        "started_ms": start.get("time_ms"),
+        "tracker_id": start.get("tracker_id", ""),
+        "hypothesis": start.get("hypothesis", ""),
+        "data_source": start.get("data_source", "binance"),
+        "market": start.get("market", ""),
+        "resumes": sum(1 for row in journal if row.get("type") == "resume"),
+        "stop_reason": "" if stop is None else str(stop.get("reason", "")),
+    }
+
+
+# ---------------------------------------------------------------------- baris tabel
+def _trade_rows(trades: list[Row]) -> list[Row]:
+    rows = []
+    for number, trade in enumerate(trades, start=1):
+        rows.append(
+            {
+                "no": str(number),
+                "entry_time": wita(trade.get("entry_time")),
+                "exit_time": wita(trade.get("exit_time")),
+                "side": str(trade.get("side", "-")),
+                "qty": num(trade.get("qty"), 3),
+                "entry_price": num(trade.get("entry_price")),
+                "exit_price": num(trade.get("exit_price")),
+                "exit_reason": str(trade.get("exit_reason", "-")),
+                "bars_held": str(trade.get("bars_held", "-")),
+                "costs": num(_costs(trade), 4),
+                "net_pnl": num(trade.get("net_pnl"), 4, signed=True),
+                "r_multiple": num(trade.get("r_multiple"), 2, signed=True),
+            }
+        )
+    rows.reverse()  # terbaru di atas
+    return rows
+
+
+def _costs(trade: Mapping[str, Any]) -> float:
+    return sum(float(trade.get(key) or 0.0) for key in ("fees", "slippage_cost", "funding"))
+
+
+def _rejections(journal: list[Row]) -> list[Row]:
+    """Order ditolak dari jurnal; baris kembar (sesi dilanjutkan lalu menulis ulang) dibuang."""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[Row] = []
+    for row in journal:
+        if row.get("type") != "order_rejected":
+            continue
+        key = (row.get("time_ms"), row.get("side"), tuple(row.get("reasons") or ()))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
+def _rejection_rows(rejections: list[Row]) -> list[Row]:
+    rows = [
+        {
+            "time": wita(row.get("time_ms")),
+            "side": str(row.get("side", "-")),
+            "price": num(row.get("price")),
+            "stop": num(row.get("stop")),
+            "codes": ", ".join(str(code) for code in row.get("reasons") or ()) or "-",
+            "reasons": _reasons(row.get("reasons")),
+        }
+        for row in rejections
+    ]
+    rows.reverse()
+    return rows
+
+
+def _journal_text(row: Mapping[str, Any]) -> str | None:
+    """Satu kalimat Indonesia untuk kejadian jurnal; None untuk kejadian yang tidak perlu ditampilkan."""
+    kind = row.get("type")
+    if kind == "start":
+        source = "candle BUATAN (demo)" if row.get("data_source") == "synthetic" else "data pasar langsung"
+        return f"Sesi dimulai dengan {source}. Catatan tracker {row.get('tracker_id', '-')}."
+    if kind == "resume":
+        return "Sesi dilanjutkan dari keadaan tersimpan."
+    if kind == "stop":
+        return f"Sesi berhenti: {row.get('reason', '-')}."
+    if kind == "stream_connected":
+        return "Stream tersambung."
+    if kind == "stream_reconnect":
+        return f"Stream putus, menyambung ulang ({row.get('reason', '-')})."
+    if kind == "stream_backfill":
+        return f"Candle yang terlewat diisi dari REST: {row.get('count', '-')} candle."
+    if kind == "stream_rotate":
+        return "Koneksi diganti sebelum batas umur 24 jam."
+    if kind == "signal":
+        side = {1: "LONG", -1: "SHORT"}.get(int(row.get("side") or 0))
+        if side is None:
+            return None
+        return f"Sinyal {side} dari strategi (stop {num(row.get('stop'))}). Diabaikan bila sudah ada posisi."
+    if kind == "entry":
+        return (
+            f"MASUK {row.get('side')} qty {num(row.get('qty'), 3)} di {num(row.get('fill_price'))} "
+            f"(stop {num(row.get('stop'))}, biaya {num(row.get('fee'), 4)})."
+        )
+    if kind == "exit":
+        return (
+            f"KELUAR {row.get('side')} karena {row.get('exit_reason')} di {num(row.get('exit_price'))}; "
+            f"bersih {num(row.get('net_pnl'), 4, signed=True)} (biaya {num(_costs(row), 4)})."
+        )
+    if kind == "order_rejected":
+        return f"ORDER DITOLAK risk engine: {_reasons(row.get('reasons'))}"
+    if kind == "kill_switch":
+        return f"KILL SWITCH AKTIF: {row.get('reason', '')} {row.get('detail', '')}".strip()
+    return None
+
+
+def _journal_rows(journal: list[Row]) -> list[Row]:
+    rows: list[Row] = []
+    for row in reversed(journal):
+        text = _journal_text(row)
+        if text is None:
+            continue
+        rows.append({"time": wita(row.get("time_ms"), seconds=True), "kind": str(row.get("type")), "text": text})
+        if len(rows) >= MAX_JOURNAL_ROWS:
+            break
+    return rows
+
+
+# ---------------------------------------------------------------------- penanda dan garis
+def _markers(
+    trades: list[Row], held: Mapping[str, Any] | None, rejections: list[Row], times: set[int], ms: int
+) -> list[Row]:
+    """Penanda chart. Waktu dibulatkan ke awal candle chart; penanda di luar rentang chart dibuang."""
+
+    def at(time_ms: Any) -> int | None:
+        if not isinstance(time_ms, (int, float)):
+            return None
+        start = int(time_ms) // ms * ms
+        return start if start in times else None
+
+    marks: list[Row] = []
+
+    def entry(time_ms: Any, side: str, price: Any) -> None:
+        start = at(time_ms)
+        if start is not None:
+            marks.append({"time_ms": start, "kind": "entry", "side": side, "text": side, "price": _number(price)})
+
+    for trade in trades:
+        side = str(trade.get("side", ""))
+        entry(trade.get("entry_time"), side, trade.get("entry_price"))
+        start = at(trade.get("exit_time"))
+        if start is not None:
+            text = f"Keluar {trade.get('exit_reason', '')} {num(trade.get('net_pnl'), 2, signed=True)}"
+            marks.append({"time_ms": start, "kind": "exit", "side": side, "text": text})
+    if held is not None:
+        entry(held.get("entry_time"), "LONG" if held.get("side") == 1 else "SHORT", held.get("entry_price"))
+    for row in rejections:
+        start = at(row.get("time_ms"))
+        if start is not None:
+            marks.append({"time_ms": start, "kind": "rejected", "side": str(row.get("side", "")), "text": "Ditolak"})
+    marks.sort(key=lambda mark: mark["time_ms"])
+    return marks
+
+
+def _lines(held: Mapping[str, Any] | None) -> list[Row]:
+    if held is None:
+        return []
+    out = [{"kind": "entry", "price": float(held["entry_price"]), "title": "Masuk"}]
+    for kind, key, title in (("stop", "stop", "Stop"), ("take_profit", "take_profit", "TP")):
+        price = _number(held.get(key))
+        if price is not None:
+            out.append({"kind": kind, "price": price, "title": title})
+    return out
+
+
+# ---------------------------------------------------------------------- pintu utama
+def signature(directory: str | Path) -> str:
+    """Teks pendek yang berubah bila ada file sesi yang berubah. Dipakai layar untuk tahu perlu memuat ulang."""
+    folder = Path(directory)
+    names = ("state.json", "bars.jsonl", "trades.jsonl", "journal.jsonl", "live.json", "KILL")
+    return "|".join(str(_stamp(folder / name)) for name in names)
+
+
+def load_view(
+    directory: str | Path,
+    *,
+    chart_minutes: int | None = None,
+    max_bars: int = DEFAULT_MAX_BARS,
+    now: float | None = None,
+) -> Row:
+    """Baca satu folder sesi dan susun semua yang dibutuhkan halaman Execution.
+
+    Args:
+        directory: Folder sesi (`runtime/live/<nama>`).
+        chart_minutes: Timeframe chart dalam menit; kosong = timeframe sesi. Harus kelipatan timeframe sesi.
+        max_bars: Jumlah candle chart terakhir yang dikirim ke layar.
+        now: Jam nyata (detik) untuk menilai apakah denyut masih segar. Kosong = jam sistem.
+
+    Raises:
+        ViewError: Folder bukan sesi yang sah, atau timeframe chart tidak cocok.
+    """
+    folder = Path(directory)
+    state = _cached(folder / "state.json", _parse_object, None)
+    if not isinstance(state, dict) or not isinstance(state.get("engine"), dict):
+        raise ViewError(f"{folder} bukan folder sesi (state.json tidak ada atau tidak terbaca).")
+    engine = state["engine"]
+    try:
+        identity = engine["identity"]
+        tf_minutes = int(identity["timeframe_minutes"])
+        broker = engine["broker"]
+        counters = engine.get("counters", {})
+        initial = float(identity["initial_equity"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ViewError(f"{folder}: isi state.json tidak dikenali ({exc}).") from exc
+
+    chart_minutes = tf_minutes if chart_minutes is None else int(chart_minutes)
+    if chart_minutes < 1:
+        raise ViewError("Timeframe chart minimal 1 menit.")
+    if chart_minutes % tf_minutes:
+        raise ViewError(
+            f"Timeframe chart {chart_minutes} menit bukan kelipatan timeframe sesi ({tf_minutes} menit). "
+            "Candle yang lebih kecil dari timeframe sesi tidak disimpan."
+        )
+    max_bars = max(10, min(int(max_bars), MAX_BARS_LIMIT))
+    tf_ms, chart_ms = tf_minutes * MINUTE_MS, chart_minutes * MINUTE_MS
+
+    bars: list[Row] = _cached(folder / "bars.jsonl", _parse_lines, [])
+    trades: list[Row] = _cached(folder / "trades.jsonl", _parse_lines, [])
+    journal: list[Row] = _cached(folder / "journal.jsonl", _parse_lines, [])
+    live: Row | None = _cached(folder / "live.json", _parse_object, None)
+
+    held = broker.get("position") if isinstance(broker.get("position"), dict) else None
+    last_equity = _number(engine.get("last_equity"))
+    equity_mark = _number(live.get("equity_mark")) if live else None
+    if equity_mark is None:
+        equity_mark = last_equity
+    price = _number(live.get("price")) if live else None
+    if price is None and bars:
+        price = float(bars[-1]["close"])
+
+    forming = live.get("forming") if live and isinstance(live.get("forming"), dict) else None
+    closed, running, dropped = build_candles(bars, forming, tf_ms=tf_ms, chart_ms=chart_ms, equity_mark=equity_mark)
+    closed = closed[-max_bars:]
+    times = {candle["open_time"] for candle in closed}
+    if running is not None:
+        times.add(running["open_time"])
+
+    rejections = _rejections(journal)
+    kill_path = folder / "KILL"
+    beat = _stamp(folder / "live.json")
+    clock = datetime.now(tz=UTC).timestamp() if now is None else float(now)
+    beat_age = None if beat is None else max(clock - beat[0] / 1e9, 0.0)
+    silence = None
+    if live and live.get("last_message_ms") is not None and live.get("written_ms") is not None:
+        silence = max((float(live["written_ms"]) - float(live["last_message_ms"])) / 1000.0, 0.0)
+    cash = _number(broker.get("cash"))
+    info = _start_info(journal)
+
+    return {
+        "session": folder.name,
+        "directory": str(folder),
+        "identity": {
+            "strategy": str(identity.get("strategy", "")),
+            "symbol": str(identity.get("symbol", "")),
+            "timeframe_minutes": tf_minutes,
+            "base_minutes": int(identity.get("base_minutes", 1)),
+            "params": dict(identity.get("params") or {}),
+            "initial_equity": initial,
+            "fee_rate": _number(identity.get("fee_rate")),
+            "slippage_rate": _number(identity.get("slippage_rate")),
+        },
+        "info": info,
+        "synthetic": info["data_source"] == "synthetic",
+        "chart_minutes": chart_minutes,
+        "candles": closed,
+        "forming": running,
+        "dropped_candles": dropped,
+        "markers": _markers(trades, held, rejections, times, chart_ms),
+        "lines": _lines(held),
+        "health": _health(live, beat_age),
+        "beat_age_seconds": beat_age,
+        "connection": {
+            "connected": bool(live and live.get("connected")),
+            "silence_seconds": silence,
+            "reconnects": int(live.get("reconnects") or 0) if live else 0,
+            "backfilled": int(live.get("backfilled") or 0) if live else 0,
+        },
+        "account": {
+            "initial_equity": initial,
+            "equity": last_equity,
+            "equity_mark": equity_mark,
+            "cash": cash,
+            "price": price,
+            "unrealized": None if held is None or equity_mark is None or cash is None else equity_mark - cash,
+            "position": held,
+            "last_bar_ms": engine.get("last_base_time"),
+        },
+        "risk": _risk_status(engine.get("risk") or {}, kill_path),
+        "kill_file": kill_path.exists(),
+        "summary": {
+            "live_bars": int(counters.get("live_bars", 0)),
+            "warmup_bars": int(counters.get("warmup_bars", 0)),
+            "entry_signals": int(counters.get("entry_signals", 0)),
+            "n_trades": len(trades),
+            "costs": sum(_costs(trade) for trade in trades),
+            "net_pnl": sum(float(trade.get("net_pnl") or 0.0) for trade in trades),
+            "rejections": len(rejections),
+        },
+        "trade_rows": _trade_rows(trades),
+        "rejection_rows": _rejection_rows(rejections),
+        "journal_rows": _journal_rows(journal),
+    }
+
+
+# ---------------------------------------------------------------------- teks siap tampil
+HEALTH_TEXT = {
+    HEALTH_RUNNING: "Berjalan",
+    HEALTH_STALE: "Diam",
+    HEALTH_STOPPED: "Berhenti",
+    HEALTH_UNKNOWN: "Tidak diketahui",
+}
+
+
+def _percent(fraction: Any, digits: int = 2, *, signed: bool = False) -> str:
+    value = _number(fraction)
+    return "-" if value is None else f"{num(value * 100.0, digits, signed=signed)}%"
+
+
+def _seconds(value: float | None) -> str:
+    if value is None:
+        return "-"
+    if value < 90:
+        return f"{value:.0f} detik"
+    if value < 5400:
+        return f"{value / 60:.0f} menit"
+    return f"{value / 3600:.1f} jam".replace(".", ",")
+
+
+def display_fields(view: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Teks siap tampil untuk kartu status di halaman Execution, dari hasil `load_view`.
+
+    Mengembalikan tiga kelompok: `head` (sesi dan koneksi), `account` (akun dan posisi), `risk` (aturan
+    risiko). Semua nilai berupa teks; angka memakai format Indonesia dan waktu memakai WITA.
+    """
+    identity, info, account = view["identity"], view["info"], view["account"]
+    connection, summary, risk = view["connection"], view["summary"], view["risk"]
+    health = view["health"]
+
+    if health == HEALTH_RUNNING:
+        detail = f"Denyut terakhir {_seconds(view['beat_age_seconds'])} lalu."
+    elif health == HEALTH_STALE:
+        detail = (
+            f"Denyut terakhir {_seconds(view['beat_age_seconds'])} lalu. Proses run_live kemungkinan mati atau "
+            "macet; periksa terminalnya."
+        )
+    elif health == HEALTH_STOPPED:
+        detail = f"Alasan: {info['stop_reason'] or 'tidak tercatat'}."
+    else:
+        detail = "Folder sesi ini tidak punya live.json (dibuat sebelum chart live ada, atau denyut dimatikan)."
+
+    if health != HEALTH_RUNNING:
+        link = "Tidak tersambung (sesi tidak berjalan)"
+    elif connection["connected"]:
+        link = f"Tersambung; pesan terakhir {_seconds(connection['silence_seconds'])} sebelum denyut"
+    else:
+        link = "Terputus; sedang menyambung ulang"
+
+    params = ", ".join(f"{key}={value}" for key, value in identity["params"].items()) or "-"
+    head = {
+        "strategy": identity["strategy"],
+        "symbol": identity["symbol"],
+        "market": info["market"] or "-",
+        "timeframe": f"{identity['timeframe_minutes']} menit (candle dasar {identity['base_minutes']} menit)",
+        "params": params,
+        "source": "Candle BUATAN (demo), bukan data pasar" if view["synthetic"] else "Data pasar langsung",
+        "started": wita(info["started_ms"]),
+        "tracker_id": str(info["tracker_id"] or "-"),
+        "hypothesis": str(info["hypothesis"] or "-"),
+        "health": HEALTH_TEXT[health],
+        "health_detail": detail,
+        "connection": link,
+        "reconnects": f"{connection['reconnects']} kali; {connection['backfilled']} candle diisi dari REST",
+        "last_bar": wita(account["last_bar_ms"]),
+        "bars": f"{summary['live_bars']} candle sesi, {summary['warmup_bars']} pemanasan",
+    }
+
+    held = account["position"]
+    initial, mark = account["initial_equity"], account["equity_mark"]
+    change = None if mark is None else mark - initial
+    position = "Tidak ada"
+    if held is not None:
+        position = f"{'LONG' if held.get('side') == 1 else 'SHORT'} qty {num(held.get('qty'), 3)}"
+    money = {
+        "equity": num(mark),
+        "equity_change": "-"
+        if change is None
+        else f"{num(change, 2, signed=True)} ({_percent(change / initial, signed=True)})",
+        "initial": num(initial),
+        "cash": num(account["cash"]),
+        "price": num(account["price"]),
+        "position": position,
+        "entry": "-" if held is None else f"{num(held.get('entry_price'))} pada {wita(held.get('entry_time'))}",
+        "stop": "-" if held is None else num(held.get("stop")),
+        "take_profit": "-" if held is None else num(held.get("take_profit")),
+        "unrealized": num(account["unrealized"], 2, signed=True),
+        "n_trades": str(summary["n_trades"]),
+        "costs": num(summary["costs"], 4),
+        "net_pnl": num(summary["net_pnl"], 4, signed=True),
+        "rejections": str(summary["rejections"]),
+        "entry_signals": str(summary["entry_signals"]),
+    }
+
+    config = risk.get("config", {})
+    blocks = risk.get("blocks") or []
+    kill = "Tidak aktif"
+    if view["kill_file"]:
+        kill = "AKTIF lewat file KILL: order pembuka posisi ditolak"
+    elif risk.get("kill_active"):
+        kill = f"AKTIF ({risk.get('kill_reason', '')}): {risk.get('kill_detail', '')}".strip()
+    session_pct = _percent(risk.get("session_pnl_fraction"), signed=True)
+    rules = {
+        "can_open": "-" if not risk else ("Boleh" if risk.get("can_open") else "Diblokir"),
+        "blocks": _reasons(blocks) if blocks else "Tidak ada",
+        "session_pnl": f"{num(risk.get('session_pnl'), 2, signed=True)} ({session_pct})",
+        "daily_loss_room": num(risk.get("daily_loss_room")),
+        "daily_loss_limit": _percent(config.get("daily_loss_limit")),
+        "drawdown": f"{_percent(risk.get('drawdown_fraction'))} dari batas {_percent(config.get('max_drawdown'))}",
+        "risk_per_trade": _percent(config.get("risk_per_trade")),
+        "max_leverage": f"{num(config.get('max_leverage'), 1)}x",
+        "trades_in_session": f"{risk.get('trades_in_session', '-')} dari {config.get('max_trades_per_session', '-')}",
+        "consecutive_losses": f"{risk.get('consecutive_losses', '-')} dari {config.get('max_consecutive_losses', '-')}",
+        "kill": kill,
+    }
+    return {"head": head, "account": money, "risk": rules}
+
+
+def chart_rows(view: Mapping[str, Any]) -> list[Row]:
+    """Candle untuk chart (yang tutup lalu yang sedang berjalan), waktu dalam detik UTC."""
+    candles = list(view["candles"])
+    if view["forming"] is not None:
+        candles.append(view["forming"])
+    return [
+        {
+            "time": candle["open_time"] // 1000,
+            "open": candle["open"],
+            "high": candle["high"],
+            "low": candle["low"],
+            "close": candle["close"],
+            "volume": candle["volume"],
+            "equity": candle["equity"],
+        }
+        for candle in candles
+    ]
+
+
+def chart_markers(view: Mapping[str, Any]) -> list[Row]:
+    """Penanda untuk chart, waktu dalam detik UTC."""
+    return [{**mark, "time": mark["time_ms"] // 1000} for mark in view["markers"]]
+
+
+__all__ = [
+    "HEALTH_TEXT",
+    "chart_markers",
+    "chart_rows",
+    "display_fields",
+    "DEFAULT_MAX_BARS",
+    "HEALTH_RUNNING",
+    "HEALTH_STALE",
+    "HEALTH_STOPPED",
+    "HEALTH_UNKNOWN",
+    "MAX_BARS_LIMIT",
+    "STALE_SECONDS",
+    "WITA_OFFSET_SECONDS",
+    "ViewError",
+    "build_candles",
+    "clear_cache",
+    "list_sessions",
+    "load_view",
+    "num",
+    "session_dir",
+    "signature",
+    "wita",
+]

@@ -159,6 +159,8 @@ class KlineStream:
         self.url = stream_url(market, [kline_stream(symbol, interval)])
         self.last_open_time = last_open_time
         self.forming: Bar | None = None
+        self.connected = False  # True selama koneksi terbuka (untuk layar; bukan untuk keputusan)
+        self.last_message_at: float | None = None  # jam (detik) pesan terakhir diterima
         self.stale_seconds = stale_seconds
         self.max_connection_seconds = max_connection_seconds
         self.max_retries = max_retries
@@ -269,6 +271,7 @@ class KlineStream:
                 await self._sleep(delay)
                 continue
             started = self._now()
+            self.connected = True
             self._emit(STATUS_CONNECTED, url=self.url)
             reason = ""
             try:
@@ -288,6 +291,7 @@ class KlineStream:
                         break
                     raw = await asyncio.wait_for(connection.recv(), timeout=min(self.stale_seconds, remaining))
                     failures = 0
+                    self.last_message_at = self._now()
                     event = self._parse(raw)
                     if event is None:
                         continue
@@ -306,6 +310,7 @@ class KlineStream:
             except Exception as exc:  # koneksi putus, REST gagal, dan sejenisnya: sambung ulang
                 reason = f"koneksi bermasalah: {type(exc).__name__}: {exc}"
             finally:
+                self.connected = False
                 try:
                     await connection.close()
                 except Exception:  # noqa: S110 - menutup koneksi yang sudah mati boleh gagal

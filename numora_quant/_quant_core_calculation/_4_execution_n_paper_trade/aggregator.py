@@ -86,6 +86,32 @@ class BarAggregator:
             return None
         return out
 
+    def preview(self, forming: Bar | None = None) -> Bar | None:
+        """Candle gabungan yang SEDANG berjalan, hanya untuk ditampilkan di chart.
+
+        Menggabung candle dasar yang sudah terkumpul dengan `forming` (candle dasar yang belum tutup, dari
+        stream). Tidak mengubah keadaan penggabung dan tidak boleh dipakai mengambil keputusan: isinya masih
+        bisa berubah sampai candle tutup. Mengembalikan None bila belum ada apa pun untuk digambar.
+        """
+        held: Bar | None = None
+        if self._count and self._bucket is not None:
+            held = Bar(self._bucket * self.bar_ms, self._open, self._high, self._low, self._close, self._volume)
+        if forming is None:
+            return held
+        bucket = forming.open_time // self.bar_ms
+        if held is None or bucket > held.open_time // self.bar_ms:
+            return Bar(bucket * self.bar_ms, forming.open, forming.high, forming.low, forming.close, forming.volume)
+        if bucket < held.open_time // self.bar_ms:
+            return held  # `forming` sudah basi (lebih tua dari candle yang terkumpul)
+        return Bar(
+            held.open_time,
+            held.open,
+            max(held.high, forming.high),
+            min(held.low, forming.low),
+            forming.close,
+            held.volume + forming.volume,
+        )
+
     def state_dict(self) -> dict[str, Any]:
         """Keadaan penggabung, bisa disimpan sebagai JSON."""
         return {

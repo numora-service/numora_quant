@@ -26,10 +26,14 @@ numora_quant/
                                   analytics/ml/ = pembanding, HMM, conformal, penilaian), tests/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
-    _4_execution_n_paper_trade/   live engine, akun paper, stream WebSocket, replay, folder sesi (adapter order: belum)
+    _4_execution_n_paper_trade/   live engine, akun paper, stream WebSocket, replay, demo, folder sesi,
+                                  session_view (pembaca folder sesi untuk layar); adapter order: belum
     _5_evaluation/                rekonsiliasi dan laporan
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
+                                  (_4_execution_n_paper_trade = halaman Execution, chart live)
   _components/                    komponen UI bersama (navigation, card, chart, template)
+assets/                           lightweight_chart.js (TradingView Lightweight Charts 5.4.0, jangan diedit),
+                                  numora_live_chart.js (pembungkus chart live)
 docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
 research/                         test_tracker.jsonl (catatan semua pengujian; hanya ditambah, tidak diedit)
 runtime/                          live/<sesi>/ folder sesi live engine; hasil jalan, tidak di-commit
@@ -171,11 +175,14 @@ python scripts/run_live.py --mode parity --strategy donchian_breakout --tf 60 --
   --step 0.001 --min-qty 0.001 --min-notional 50           # live engine vs backtest; hitungan pengujian 0
 python scripts/run_live.py --mode replay ... --hypothesis "..."     # replay candle tersimpan; menambah 1 pengujian
 python scripts/run_live.py --mode paper --session coba1 ... --hypothesis "..."   # paper di data langsung (mesin pemilik)
+python scripts/run_live.py --mode demo --strategy random_entry --tf 5 --session demo   # candle BUATAN untuk mencoba
+                                                           # halaman Execution; hitungan pengujian 0; berhenti 10 menit
 ```
 
 Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`;
 `ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`); `run_live.py` menambah satu per
-replay dan per sesi paper baru, dan satu catatan berhitungan 0 per cek paritas.
+replay dan per sesi paper baru, dan satu catatan berhitungan 0 per cek paritas. Mode demo tidak menyentuh
+tracker itu.
 Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes, bukan `--tracker` lain.
 
 ## 9. Catatan Reflex 0.9.11
@@ -184,8 +191,21 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
 - `rx.flex` memakai `spacing=`, bukan `gap="2"`. Kotak pembungkus `rx.plotly` diberi `min_height`.
 - Hot reload sering macet setelah kode berubah: matikan lalu jalankan ulang `reflex run`.
 - File data yang ditulis aplikasi ke dalam folder project tidak boleh memicu hot reload. Pola yang diabaikan
-  ada di `rxconfig.py` (`.parquet`, `.tmp`); tambah polanya bila menulis jenis file baru, dan jaga lewat
+  ada di `rxconfig.py` (`.parquet`, `.tmp`, `.jsonl`; `.json` sudah bawaan Reflex); tambah polanya bila menulis jenis file baru, dan jaga lewat
   `tests/test_rxconfig.py`. Tanpa itu backend restart di tengah unduhan.
 - Pekerjaan lama dari tombol (mis. unduhan) ditulis sebagai `@rx.event(background=True)` dan state hanya
   diubah di dalam `async with self`, supaya tampilan tidak terkunci.
 - LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.
+- Chart live (halaman Execution) memakai TradingView Lightweight Charts lewat `assets/numora_live_chart.js`,
+  bukan Plotly. Chart riset tetap Plotly. Panduan: `docs/LIVE_UI.md`. Atribusi TradingView (logo di chart dan
+  tautan di kartu penjelasan) wajib tetap ada.
+- Pewaktu halaman: `rx.moment(interval=1000, on_change=State.tick)` di dalam kotak tersembunyi. Data ke chart
+  dikirim dengan `rx.call_script("window.NumoraLive.update(...)", callback=State.chart_ack)`; chart menjawab
+  `need_full` bila belum memegang data, lalu state mengirim data penuh.
+- Roda mouse di chart live dimatikan (`handleScroll.mouseWheel` dan `handleScale.mouseWheel` = false).
+- Nama yang datang dari browser dan dipakai sebagai nama folder (mis. nama sesi) wajib lewat
+  `session_view.session_dir`, supaya tidak bisa menunjuk ke luar folder sesi.
+- Teks tombol `segmented_control` muncul dua kali di DOM. Saat memeriksa di browser, cari dengan "mengandung"
+  dan klik tombolnya (elemen `button`), bukan labelnya.
+- `reflex run` di sandbox mengubah `reflex.lock/` (versi paket berbeda dari mesin pemilik). Jangan ikut
+  di-commit; kembalikan dengan `git checkout reflex.lock`.

@@ -109,3 +109,60 @@ def test_state_keeps_dropped_count_and_nan_taker():
     clone = BarAggregator(3)
     clone.load_state_dict(state)
     assert clone.dropped == 1 and clone.pending_count == 1
+
+
+# ---------------------------------------------------------------------- preview (candle berjalan untuk chart)
+def _minute(k, price, volume=1.0):
+    return Bar(T0 + k * MINUTE, price, price + 1, price - 1, price + 0.5, volume)
+
+
+def _ohlcv(bar):
+    """Enam kolom utama; `taker_buy_base` kosong (NaN) tidak bisa dibandingkan dengan ==."""
+    return None if bar is None else (bar.open_time, bar.open, bar.high, bar.low, bar.close, bar.volume)
+
+
+def test_preview_is_none_before_anything_arrives():
+    assert BarAggregator(5, 1).preview() is None
+
+
+def test_preview_merges_held_minutes_with_the_forming_one_and_does_not_change_state():
+    agg = BarAggregator(5, 1)
+    for k, price in ((0, 100.0), (1, 110.0), (2, 90.0)):
+        assert agg.push(_minute(k, price)) is None
+    before = json.dumps(agg.state_dict(), sort_keys=True)
+    assert _ohlcv(agg.preview()) == _ohlcv(Bar(T0, 100.0, 111.0, 89.0, 90.5, 3.0))
+    forming = Bar(T0 + 3 * MINUTE, 95.0, 120.0, 94.0, 119.0, 0.25)
+    assert _ohlcv(agg.preview(forming)) == _ohlcv(Bar(T0, 100.0, 120.0, 89.0, 119.0, 3.25))
+    low = Bar(T0 + 3 * MINUTE, 95.0, 96.0, 50.0, 51.0, 0.5)
+    assert _ohlcv(agg.preview(low)) == _ohlcv(Bar(T0, 100.0, 111.0, 50.0, 51.0, 3.5))
+    assert json.dumps(agg.state_dict(), sort_keys=True) == before
+    # Candle yang akhirnya tutup tidak terpengaruh oleh preview.
+    assert agg.push(_minute(3, 95.0)) is None
+    assert _ohlcv(agg.push(_minute(4, 96.0))) == _ohlcv(Bar(T0, 100.0, 111.0, 89.0, 96.5, 5.0))
+
+
+def test_preview_starts_a_new_candle_when_the_forming_minute_is_in_the_next_bucket():
+    agg = BarAggregator(5, 1)
+    for k in range(5):
+        agg.push(_minute(k, 100.0))
+    forming = Bar(T0 + 7 * MINUTE, 200.0, 201.0, 199.0, 200.5, 0.1)  # menit 5 dan 6 belum datang
+    assert _ohlcv(agg.preview(forming)) == _ohlcv(Bar(T0 + 5 * MINUTE, 200.0, 201.0, 199.0, 200.5, 0.1))
+    assert agg.preview() is None  # ember sebelumnya sudah dikeluarkan
+
+    agg.push(_minute(5, 300.0))
+    assert _ohlcv(agg.preview(forming)) == _ohlcv(Bar(T0 + 5 * MINUTE, 300.0, 301.0, 199.0, 200.5, 1.1))
+
+
+def test_preview_ignores_a_stale_forming_minute():
+    agg = BarAggregator(5, 1)
+    agg.push(_minute(5, 100.0))
+    stale = Bar(T0 + 2 * MINUTE, 1.0, 2.0, 0.5, 1.5, 9.0)
+    assert _ohlcv(agg.preview(stale)) == _ohlcv(Bar(T0 + 5 * MINUTE, 100.0, 101.0, 99.0, 100.5, 1.0))
+
+
+def test_preview_drops_an_unfinished_older_candle_when_the_forming_minute_is_in_a_later_bucket():
+    agg = BarAggregator(5, 1)
+    for k in range(3):
+        agg.push(_minute(k, 100.0))  # menit 3 dan 4 tidak pernah datang
+    forming = Bar(T0 + 7 * MINUTE, 200.0, 201.0, 199.0, 200.5, 0.1)
+    assert _ohlcv(agg.preview(forming)) == _ohlcv(Bar(T0 + 5 * MINUTE, 200.0, 201.0, 199.0, 200.5, 0.1))
