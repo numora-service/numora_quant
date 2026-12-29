@@ -14,8 +14,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M7 bagian 1).
 | M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4 dan live engine sejak M6. Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
-| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) selesai di PR M6, menunggu review pemilik. Belum pernah tersambung ke server Binance asli. Bagian 2 (order ke testnet) BELUM dibuat |
-| M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) selesai di PR M7, menunggu review pemilik. Hanya diuji dengan sesi demo (candle buatan). Tampilan ML (M5) dan halaman pilar lain BELUM |
+| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order ke testnet) BELUM dibuat |
+| M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik; di sandbox hanya diuji dengan sesi demo (candle buatan). Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Belum |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
@@ -611,6 +611,94 @@ Belum terverifikasi dan batasan:
   mesin pemilik; `reflex run` di mesin pemilik akan memperbaruinya sendiri.
 - Pustaka chart (sekitar 200 kB) dimuat di semua halaman.
 
+## M7 bagian 2: Volume Profile, TPO, volume delta di chart live (29 Des 2026)
+
+Permintaan pemilik (29 Des malam): indikator di chart live = "Volume Profile, TPO dan volume delta". Panduan:
+`docs/LIVE_UI.md` bagian "Indikator". Tidak ada order sungguhan, tidak ada API key, holdout tidak dibuka, dan
+hitungan pengujian tidak bertambah (tidak ada strategi yang diuji; ketiganya alat baca, bukan sinyal).
+
+Yang selesai:
+
+- `live_profile.py` (logika murni, baru): memotong candle dasar per hari (00.00 UTC = 08.00 WITA) lalu
+  memanggil `Segmented_TPO` milik tab Research untuk tiap hari. Rumus TPO dan Volume Profile TIDAK ditulis
+  ulang (Move, Don't Rewrite). Tiap hari diberi tanda `partial` (candle dasar tidak lengkap) dan `developing`
+  (hari berjalan). Hasil per hari disimpan di ingatan; hanya hari yang berubah yang dihitung ulang.
+- `base.jsonl` (file baru di folder sesi): candle dasar yang sudah tutup, ditulis `run_live.py` saat pemanasan
+  dan tiap candle dasar tutup. Hanya untuk layar; engine dan `--resume` tidak membacanya, jadi hasil sesi
+  tidak berubah. Gagal menulis tidak menghentikan sesi.
+- Isi mundur: sesi yang dibuat sebelum pembaruan ini (misalnya `coba1`) tidak punya `base.jsonl`. Saat
+  dilanjutkan dengan `--resume`, candle dasarnya diunduh ulang lewat REST untuk rentang candle strategi yang
+  tersimpan, paling banyak 10.080 candle terakhir. Dicatat di jurnal (`base_backfill`). Gagal mengunduh tidak
+  menghentikan sesi.
+- Volume delta: `2 x taker buy - volume` per candle chart, dari angka `taker_buy_base` yang sudah ada di
+  `bars.jsonl`. `live.json` kini membawa `taker_buy_base` candle yang sedang berjalan
+  (`BarAggregator.preview`), jadi batang delta candle berjalan ikut bergerak.
+- `session_view.load_view(..., profile_ticks, va_percent)`: menambah `profiles` (dengan waktu candle chart
+  pertama dan terakhir di tiap hari), `profile_note`, `profile_error`; `chart_rows` menambah `delta`;
+  `chart_profiles` dan `profile_key` untuk layar.
+- Chart (`assets/numora_live_chart.js`): profil digambar di kanvas chart lewat primitive Lightweight Charts, di
+  belakang candle. TPO oranye satu warna; Volume Profile hijau (candle naik) dan merah (candle turun). Besar
+  kecil nilai TIDAK memakai warna, hanya kepekatan: POC 0,85, value area 0,5, lainnya 0,22. Garis POC utuh,
+  VAH dan VAL putus-putus. Panel "Delta" sendiri. Legenda kedua berisi level hari di bawah kursor.
+- Kartu baru "Indikator chart" (kartu kelima; batas enam): saklar Volume Profile, TPO, garis level, delta;
+  input angka bebas tick per baris (bawaan 200) dan value area (bawaan 70); cara baca singkat. Tiga baris
+  penjelasan (apa, guna, batasan) di kartu "Tentang halaman ini".
+
+Hasil pemeriksaan (bukan hasil strategi):
+
+- Seluruh repo: 1073 tes lulus, 1 dilewati, di Python 3.12 dan 3.14; cakupan 87,87%; ruff, format, dan mypy lulus.
+- Tes profil membandingkan hasil `live_profile` dengan `Segmented_TPO` yang dipanggil langsung pada candle
+  yang sama, dan satu contoh dihitung tangan.
+- Uji mutasi ringan pada kode baru: 50 mutasi. Putaran pertama 47 tertangkap, 3 lolos. Dua ditutup dengan tes
+  baru (candle tanpa volume yang mengisi lubang; `base.jsonl` di tanda perubahan folder). Satu setara, bukan
+  celah: penjagaan "kurang dari 2 candle" bisa diubah jadi "kurang dari 1" tanpa mengubah hasil, karena
+  `Segmented_TPO` sendiri tidak mengembalikan apa pun untuk satu candle. Akhir: 49 dari 50 tertangkap.
+- Diperiksa di browser dengan sesi demo (candle buatan, 5 menit): profil dua hari tampil; saklar VP, TPO,
+  garis level, dan delta bekerja (delta mati = panel hilang); tick per baris 50 dan 137 diterima, 5 ditolak
+  ("isi minimal 10") dan chart tetap di nilai sah terakhir, 10 ditolak ("lebih dari 800 baris"); value area 0
+  ditolak, 40 mengubah VAH dan VAL; timeframe chart 15 dan 60 menempatkan profil di hari yang benar; legenda
+  berganti saat kursor pindah hari; roda mouse menggulir halaman dan tidak mengubah rentang chart; muat ulang
+  halaman mengisi chart lagi dan candle bertambah.
+- Waktu hitung (sandbox, 2.100 candle dasar): `load_view` dengan profil 0,42 detik pada panggilan pertama,
+  sekitar 9 ms berikutnya; tanpa profil 1,7 ms. Satu hari candle 1 menit 0,08 sampai 0,15 detik per hitung.
+
+Yang ketemu dan diperbaiki di sesi ini:
+
+- Di timeframe kecil profil menutup hampir seluruh layar (lebarnya dihitung dari lebar satu hari). Sekarang
+  lebar jalur dibatasi 36% lebar layar (24% bila hanya satu profil).
+- Bila awal hari sudah tergulir keluar layar, profil ikut hilang. Sekarang profil ditempel di tepi kiri layar
+  selama harinya masih terlihat.
+- Label garis TPO dan VP saling menimpa bila levelnya berdekatan. Label TPO digeser ke kiri.
+- Tes lama `test_health_follows_the_heartbeat_file_age_not_the_synthetic_clock` kadang gagal (juga sebelum
+  perubahan ini): ia memeriksa tepat di batas 10 detik dan waktu ubah file berpecahan detik bisa meleset
+  sepersejuta detik. Waktu ubah file di tes itu sekarang detik bulat.
+- Keanehan mesin TPO lama yang diteruskan apa adanya (tidak diperbaiki, karena itu rumus Research): pada
+  profil yang hampir rata `TPO_Vah` bisa satu baris di atas baris tertinggi; simbol yang tidak dikenal
+  memakai tick dasar 0,1.
+
+Belum terverifikasi dan batasan:
+
+- Belum dilihat dengan sesi paper yang tersambung ke Binance asli (sandbox kena HTTP 451). Isi mundur lewat
+  REST hanya diuji dengan pengunduh tiruan.
+- Volume Profile dihitung dari candle 1 menit (volume dibagi rata ke baris harga yang dilewati), bukan dari
+  tiap transaksi. Hijau dan merah = arah candle 1 menit, bukan sisi agresor.
+- Delta dari kline (`2 x taker buy - volume`), bukan dari tiap transaksi. Tidak ada garis delta kumulatif.
+- Blok TPO 30 menit mengikuti jam. Huruf TPO tidak digambar.
+- Profil paling banyak 31 hari; satu hari paling banyak 800 baris harga; isi mundur paling banyak 10.080
+  candle. Sesi yang sudah berhenti dan tidak dilanjutkan tidak punya profil.
+- Garis level digambar di tengah baris, sedangkan angkanya batas atas baris (sama dengan Research).
+- Kode UI dan JavaScript tetap tanpa tes otomatis; hanya diperiksa di browser.
+
+Keputusan dan asumsi M7 bagian 2 (perlu dikonfirmasi pemilik):
+
+- Profil per hari (08.00 WITA), bukan per session Asia/London/New York dan bukan satu profil untuk seluruh
+  layar.
+- Tata letak: TPO di kiri, Volume Profile di kanannya, keduanya menempel di tepi kiri hari.
+- Bawaan tick per baris 200 (BTCUSDT: 20 USDT per baris) dan value area 70%.
+- Footprint dan Aggression tidak dibawa ke chart live (butuh data tiap transaksi; stream sekarang hanya
+  kline). Keduanya tetap utuh di tab Research.
+- Candle dasar disimpan untuk layar saja; chart tetap hanya timeframe sesi dan kelipatannya.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -669,6 +757,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   yang sama terjalankan dua kali) pada data sampai 30 Apr 2026 dengan hitungan 0. Total hitungan tetap 2.635.
   Holdout tidak dibuka. `replay_bars` dan `load_bars` menolak candle yang menyentuh holdout. Catatan: candle
   pemanasan sesi paper bisa berasal dari periode holdout (lihat asumsi M6); belum ada sesi paper yang dijalankan.
+- M7 bagian 1 dan 2 (29 Des 2026): tidak ada pengujian strategi; hitungan di repo tetap 2.635 (T000014 dan
+  T000015 dari mesin pemilik menunggu PR #25). Holdout tidak dibuka. Profil dan delta di chart live dihitung
+  dari candle sesi paper atau demo, bukan dari store data riset.
 
 ## Keputusan
 
@@ -765,11 +856,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   timeframe menit; strategi inkremental murni belum ada. Replay rentang panjang jadi lambat.
 - M6: `journal.jsonl` tumbuh terus dan tidak dirotasi; `bars.jsonl` dibaca seluruhnya saat `--resume`.
 - M6: stream hanya satu simbol dan satu jenis (kline). aggTrade, depth, dan stream akun belum ada.
-- M7: candle dasar 1 menit tidak disimpan di folder sesi, jadi chart live tidak bisa lebih halus dari
-  timeframe sesi. Menyimpannya (file baru di folder sesi) adalah lanjutan yang ditawarkan.
+- M7: candle dasar 1 menit kini disimpan (`base.jsonl`) tetapi hanya dipakai untuk profil; chart live belum
+  bisa lebih halus dari timeframe sesi. `base.jsonl` tumbuh sekitar 1.440 baris per hari dan tidak dirotasi;
+  layar membaca seluruh file tiap kali file itu berubah.
 - M7: kode UI halaman Execution tanpa tes otomatis. Judul templat tetap "Dashboard" bila URL halaman dibuka
   langsung (perilaku lama templat, judul baru berganti saat menu samping diklik).
-- M7: belum ada indikator (EMA, Donchian, dan sejenisnya) di chart live.
+- M7: belum ada indikator garis (EMA, Donchian, VWAP, dan sejenisnya) dan belum ada delta kumulatif di chart
+  live. Footprint dan Aggression hanya di tab Research.
 
 ## Langkah berikutnya
 
@@ -813,5 +906,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    dibiarkan; (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan
    untuk chart. Sampai dijawab, keduanya dibiarkan. Indikator baru di daftar centang UI: ditunda (keputusan
    pemilik).
-11. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+11. M7 bagian 2 (29 Des 2026): pemilik review dan merge PR M7 bagian 2 (juga PR #24 dan #25 yang masih
+   terbuka). Di mesin sendiri: lanjutkan `coba1` dengan `--resume` (candle dasar diisi mundur sekali), buka
+   `/terminal/execution`, dan laporkan bila profil, level, atau delta tidak sesuai dengan TradingView
+   `BINANCE:BTCUSDT.P`. Pertanyaan: (g) tata letak TPO kiri dan Volume Profile di kanannya sudah pas atau mau
+   ditumpuk; (h) bawaan tick per baris 200 cocok atau tidak; (i) perlu garis delta kumulatif (CVD) atau
+   tidak; (j) berikutnya sisa M7 (tampilan ML), M6 bagian 2 (order testnet), atau M8.
+12. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

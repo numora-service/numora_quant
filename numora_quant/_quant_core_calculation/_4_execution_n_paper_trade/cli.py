@@ -62,6 +62,7 @@ MODES = ("replay", "paper", "parity", "demo")
 LIVE_VERSION = 1
 DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
 DEMO_MAX_MINUTES = 10.0
+BASE_BACKFILL_LIMIT = 10_080  # candle dasar yang diisi mundur untuk sesi lama (7 hari candle 1 menit)
 PAPER_MARKETS = ("futures", "futures_testnet", "spot", "spot_testnet")
 EXIT_OK, EXIT_INPUT, EXIT_STREAM = 0, 2, 3
 
@@ -404,6 +405,7 @@ def live_payload(
             "low": bar.low,
             "close": bar.close,
             "volume": bar.volume,
+            "taker_buy_base": None if bar.taker_buy_base != bar.taker_buy_base else bar.taker_buy_base,
         }
     heard = stream.last_message_at
     return {
@@ -435,6 +437,35 @@ def _beat(
         store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason))
 
 
+def _keep_base(store: SessionStore, bar: Bar) -> None:
+    """Simpan satu candle dasar untuk layar. Gagal menulis tidak boleh menghentikan sesi."""
+    with contextlib.suppress(OSError, ValueError):
+        store.append_base(bar)
+
+
+def _backfill_base(store: SessionStore, engine: LiveEngine, fetch: FetchBars) -> tuple[int, str]:
+    """Isi `base.jsonl` untuk sesi lama yang belum punya file itu (dibuat sebelum candle dasar disimpan).
+
+    Mengunduh ulang candle dasar lewat REST untuk rentang candle strategi yang tersimpan, paling banyak
+    `BASE_BACKFILL_LIMIT` candle terakhir. Hanya untuk layar (Volume Profile dan TPO): gagal mengunduh tidak
+    menghentikan sesi. Mengembalikan `(jumlah_candle, pesan_gagal)`; pesan kosong berarti berhasil.
+    """
+    last = engine.last_base_time
+    history = engine.history()
+    if last is None or history.empty:
+        return 0, ""
+    config = engine.config
+    first = int(history["open_time"].iloc[0])
+    start = max(first, int(last) - (BASE_BACKFILL_LIMIT - 1) * config.base_ms)
+    try:
+        fetched = fetch(start, int(last))
+        unique = {bar.open_time: bar for bar in fetched if start <= bar.open_time <= int(last)}
+        count = store.write_base(unique[key] for key in sorted(unique))
+    except (OSError, RuntimeError, ValueError) as exc:  # DataSourceError turunan RuntimeError
+        return 0, f"{type(exc).__name__}: {exc}"
+    return count, ""
+
+
 async def _paper_loop(
     engine: LiveEngine,
     store: SessionStore,
@@ -460,6 +491,7 @@ async def _paper_loop(
     async def pump() -> None:
         async for bar in stream.bars():
             events = engine.on_bar(bar)
+            _keep_base(store, bar)
             store.save(engine, events)
             if beating:
                 _beat(engine, store, stream, clock)
@@ -543,6 +575,13 @@ def _run_paper(
             f"Sesi dilanjutkan: {loaded['bars']} candle strategi dan {loaded['trades']} trade dimuat. Candle yang "
             "terlewat selama mati diproses dulu seolah engine tetap hidup."
         )
+        if not store.base_path.exists():
+            count, problem = _backfill_base(store, engine, fetch)
+            store.log("base_backfill", int(clock() * 1000), count=count, error=problem)
+            if problem:
+                out(f"Candle dasar untuk Volume Profile dan TPO gagal diunduh ({problem}). Sesi tetap jalan.")
+            else:
+                out(f"Candle dasar untuk Volume Profile dan TPO diisi mundur: {count:,} candle.")
     else:
         if not args.hypothesis.strip():
             raise ValueError("--hypothesis wajib diisi untuk sesi paper baru (ditulis sebelum melihat hasil)")
@@ -573,6 +612,7 @@ def _run_paper(
             risk=config.risk.to_dict(),
         )
         store.write_warmup(engine.history())
+        store.write_base(warm)
         store.save(engine)
         store.log(
             "start",

@@ -12,13 +12,24 @@ import json
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
 
 CHART_ID = "numora-live-chart"
 TABLE_TABS = ["Trade", "Order ditolak", "Jurnal"]
 TAIL_BARS = 3  # candle tutup terakhir yang ikut dikirim tiap detik (menutup celah bila satu detik terlewat)
-FLAGS = ("Show_Volume", "Show_Equity", "Show_Markers", "Show_Lines")
+FLAGS = (
+    "Show_Volume",
+    "Show_Equity",
+    "Show_Markers",
+    "Show_Lines",
+    "Show_VP",
+    "Show_TPO",
+    "Show_Levels",
+    "Show_Delta",
+)
+VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent")
 
 
 class Execution_State(rx.State):
@@ -32,6 +43,12 @@ class Execution_State(rx.State):
     Show_Equity: bool = True
     Show_Markers: bool = True
     Show_Lines: bool = True
+    Show_VP: bool = True  # Volume Profile harian
+    Show_TPO: bool = True  # TPO harian
+    Show_Levels: bool = True  # garis POC, VAH, VAL
+    Show_Delta: bool = True  # panel volume delta
+    Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
+    VA_Percent: str = str(lp.DEFAULT_VA_PERCENT)
     Table_Tab: str = TABLE_TABS[0]
 
     Error: str = ""
@@ -40,6 +57,7 @@ class Execution_State(rx.State):
     Synthetic: bool = False
     Kill_File: bool = False
     Chart_Note: str = ""
+    Profile_Note: str = ""
     Head: dict[str, str] = {}
     Account: dict[str, str] = {}
     Risk: dict[str, str] = {}
@@ -50,6 +68,9 @@ class Execution_State(rx.State):
     _chart_key: str = ""  # kunci data yang terakhir dikirim penuh ke chart
     _minutes: int = 0  # timeframe chart yang terakhir sah
     _bars: int = sv.DEFAULT_MAX_BARS
+    _ticks: int = lp.DEFAULT_TICKS_PER_ROW  # tick per baris yang terakhir sah
+    _va: int = lp.DEFAULT_VA_PERCENT
+    _profile_key: str = ""  # sidik profil yang terakhir dikirim ke chart
 
     # ------------------------------------------------------------------ pembantu
     def _scan(self) -> None:
@@ -65,8 +86,9 @@ class Execution_State(rx.State):
         self.Head, self.Account, self.Risk = {}, {}, {}
         self.Trade_Rows, self.Rejection_Rows, self.Journal_Rows = [], [], []
         self._chart_key = ""
+        self.Profile_Note = ""
 
-    def _numbers(self, tf_minutes: int) -> str:
+    def _numbers(self, tf_minutes: int, symbol: str) -> str:
         """Baca input angka bebas. Yang tidak sah tidak dipakai: chart tetap di nilai sah terakhir."""
         problems = []
         text = self.Chart_Minutes.strip()
@@ -86,6 +108,19 @@ class Execution_State(rx.State):
             self._bars = int(text)
         else:
             problems.append(f"Jumlah candle harus angka 10 sampai {sv.MAX_BARS_LIMIT}.")
+        text = self.Profile_Ticks.strip()
+        try:
+            if not text.isdigit():
+                raise lp.ProfileError("Tick per baris harus angka bulat.")
+            lp.row_size(symbol, int(text))
+            self._ticks = int(text)
+        except lp.ProfileError as exc:
+            problems.append(str(exc))
+        text = self.VA_Percent.strip()
+        if text.isdigit() and 1 <= int(text) <= 100:
+            self._va = int(text)
+        else:
+            problems.append("Value area harus angka 1 sampai 100 (persen).")
         return " ".join(problems)
 
     def _refresh(self, *, full: bool = False, keep_view: bool = False):
@@ -98,9 +133,16 @@ class Execution_State(rx.State):
             return None
         try:
             folder = sv.session_dir(DEFAULT_RUNTIME_DIR, self.Session)  # nama sesi datang dari browser
-            tf_minutes = int(sv.load_view(folder, max_bars=10)["identity"]["timeframe_minutes"])
-            problems = self._numbers(tf_minutes)
-            view = sv.load_view(folder, chart_minutes=self._minutes, max_bars=self._bars)
+            identity = sv.load_view(folder, max_bars=10)["identity"]
+            problems = self._numbers(int(identity["timeframe_minutes"]), str(identity["symbol"]))
+            want_profile = self.Show_VP or self.Show_TPO
+            view = sv.load_view(
+                folder,
+                chart_minutes=self._minutes,
+                max_bars=self._bars,
+                profile_ticks=self._ticks if want_profile else None,
+                va_percent=self._va,
+            )
         except (sv.ViewError, OSError) as exc:
             self._clear(str(exc))
             return None
@@ -111,7 +153,8 @@ class Execution_State(rx.State):
         self.Rejection_Rows = view["rejection_rows"]
         self.Journal_Rows = view["journal_rows"]
         self.Health, self.Synthetic, self.Kill_File = view["health"], view["synthetic"], view["kill_file"]
-        self.Has_View, self.Error = True, problems
+        self.Has_View, self.Error = True, " ".join(part for part in (problems, view["profile_error"]) if part)
+        self.Profile_Note = view["profile_note"]
         dropped = view["dropped_candles"]
         self.Chart_Note = (
             f"{dropped} candle chart dibuang karena candle sesi di dalamnya tidak lengkap." if dropped else ""
@@ -121,6 +164,7 @@ class Execution_State(rx.State):
         view_key = f"{self.Session}|{self._minutes}"
         key = f"{view_key}|{self._bars}|{flags}"
         rows = sv.chart_rows(view)
+        profile_key = f"{self._ticks}|{self._va}|{sv.profile_key(view)}"
         payload = {
             "key": key,
             "view_key": view_key,
@@ -131,8 +175,11 @@ class Execution_State(rx.State):
         }
         if full or key != self._chart_key:
             self._chart_key = key
+            self._profile_key = profile_key
             payload.update(
                 candles=rows,
+                profiles=sv.chart_profiles(view),
+                chart_seconds=self._minutes * 60,
                 keep_view=keep_view,
                 visible_bars=150,
                 options={
@@ -140,11 +187,18 @@ class Execution_State(rx.State):
                     "equity": self.Show_Equity,
                     "markers": self.Show_Markers,
                     "lines": self.Show_Lines,
+                    "vp": self.Show_VP,
+                    "tpo": self.Show_TPO,
+                    "levels": self.Show_Levels,
+                    "delta": self.Show_Delta,
                 },
             )
             call = "setData"
         else:
             payload.update(candles=rows[-(TAIL_BARS + 1) :], last_time=rows[-1]["time"] if rows else None)
+            if profile_key != self._profile_key:  # profil hanya berubah sekali per candle dasar
+                self._profile_key = profile_key
+                payload.update(profiles=sv.chart_profiles(view))
             call = "update"
         script = (
             f"(window.NumoraLive ? window.NumoraLive.{call}({json.dumps(CHART_ID)}, "
@@ -190,8 +244,8 @@ class Execution_State(rx.State):
 
     @rx.event
     def set_value(self, name: str, value: str):
-        """Input angka bebas (timeframe chart, jumlah candle)."""
-        if name in ("Chart_Minutes", "Max_Bars"):
+        """Input angka bebas (timeframe chart, jumlah candle, tick per baris, value area)."""
+        if name in VALUES:
             setattr(self, name, str(value))
             return self._refresh()
         return None

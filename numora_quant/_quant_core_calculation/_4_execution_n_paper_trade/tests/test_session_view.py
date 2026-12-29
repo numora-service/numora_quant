@@ -8,6 +8,7 @@ import shutil
 
 import pytest
 
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import main
 
@@ -20,11 +21,13 @@ QUARTER = 15 * MINUTE
 @pytest.fixture(autouse=True)
 def _fresh_cache():
     sv.clear_cache()
+    lp.clear_cache()
     yield
     sv.clear_cache()
+    lp.clear_cache()
 
 
-def row(k, price=100.0, *, step=FIVE, volume=1.0, equity=None):
+def row(k, price=100.0, *, step=FIVE, volume=1.0, equity=None, taker=None):
     """Candle sesi ke-k (5 menit) dengan bentuk yang mudah dihitung tangan."""
     return {
         "open_time": T0 + k * step,
@@ -33,6 +36,7 @@ def row(k, price=100.0, *, step=FIVE, volume=1.0, equity=None):
         "low": price - 3,
         "close": price + 1,
         "volume": volume,
+        "taker_buy_base": taker,
         "equity": equity,
     }
 
@@ -47,7 +51,7 @@ def test_same_timeframe_passes_candles_through_and_appends_the_running_one():
     forming = {"open_time": T0 + 2 * FIVE, "open": 111.0, "high": 115.0, "low": 109.0, "close": 112.0, "volume": 0.4}
     closed, running, dropped = build(bars, forming, chart=FIVE, mark=10_005.5)
     assert closed == bars and dropped == 0
-    assert running == {**forming, "equity": 10_005.5}
+    assert running == {**forming, "taker_buy_base": None, "equity": 10_005.5}
 
 
 def test_groups_are_merged_like_ohlc_and_the_last_equity_is_kept():
@@ -56,7 +60,16 @@ def test_groups_are_merged_like_ohlc_and_the_last_equity_is_kept():
     closed, running, dropped = build(bars)
     assert running is None and dropped == 0
     assert closed == [
-        {"open_time": T0, "open": 100.0, "high": 122.0, "low": 87.0, "close": 91.0, "volume": 7.0, "equity": 3.0},
+        {
+            "open_time": T0,
+            "open": 100.0,
+            "high": 122.0,
+            "low": 87.0,
+            "close": 91.0,
+            "volume": 7.0,
+            "taker_buy_base": None,
+            "equity": 3.0,
+        },
         {
             "open_time": T0 + QUARTER,
             "open": 50.0,
@@ -64,6 +77,7 @@ def test_groups_are_merged_like_ohlc_and_the_last_equity_is_kept():
             "low": 47.0,
             "close": 71.0,
             "volume": 3.0,
+            "taker_buy_base": None,
             "equity": 9.0,
         },
     ]
@@ -92,6 +106,7 @@ def test_running_candle_merges_the_unfinished_group_with_the_forming_candle():
         "low": 150.0,
         "close": 220.0,
         "volume": 3.5,
+        "taker_buy_base": None,
         "equity": 7.5,
     }
 
@@ -108,6 +123,7 @@ def test_forming_candle_in_a_new_group_leaves_the_old_unfinished_group_dropped()
         "low": 8.5,
         "close": 9.1,
         "volume": 0.1,
+        "taker_buy_base": None,
         "equity": None,
     }
 
@@ -125,7 +141,30 @@ def test_empty_inputs():
     forming = {"open_time": T0 + FIVE, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 3.0}
     closed, running, dropped = build([], forming, mark=4.0)
     assert closed == [] and dropped == 0
-    assert running == {**forming, "open_time": T0, "equity": 4.0}
+    assert running == {**forming, "open_time": T0, "taker_buy_base": None, "equity": 4.0}
+
+
+# ---------------------------------------------------------------------- volume delta
+def test_taker_volume_is_summed_per_chart_candle_and_delta_is_buy_minus_sell():
+    bars = [row(0, volume=4.0, taker=3.0), row(1, volume=2.0, taker=0.5), row(2, volume=1.0, taker=0.25)]
+    forming = {"open_time": T0 + 3 * FIVE, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 3.0}
+    closed, running, _ = build(bars, {**forming, "taker_buy_base": 1.0})
+    assert closed[0]["taker_buy_base"] == 3.75 and running["taker_buy_base"] == 1.0
+    view = {"candles": closed, "forming": running}
+    # Beli agresif 3,75 dari volume 7: jual agresif 3,25, delta +0,5. Candle berjalan: beli 1 dari 3, delta -1.
+    assert [r["delta"] for r in sv.chart_rows(view)] == [0.5, -1.0]
+
+
+def test_delta_is_unknown_when_any_member_lacks_taker_volume():
+    bars = [row(0, volume=4.0, taker=3.0), row(1, volume=2.0), row(2, volume=1.0, taker=0.25)]
+    closed, running, _ = build(
+        bars, {"open_time": T0 + 3 * FIVE, "open": 1, "high": 2, "low": 1, "close": 1, "volume": 3}
+    )
+    assert closed[0]["taker_buy_base"] is None and running["taker_buy_base"] is None
+    assert [r["delta"] for r in sv.chart_rows({"candles": closed, "forming": running})] == [None, None]
+    # Angka yang bukan angka (NaN, teks) juga dianggap tidak ada, bukan nol.
+    odd, _, _ = build([row(0, taker=float("nan")), row(1, taker="x"), row(2, taker=True)])
+    assert odd[0]["taker_buy_base"] is None
 
 
 @pytest.mark.parametrize("chart", [MINUTE, 7 * MINUTE, 12 * MINUTE])
@@ -301,6 +340,7 @@ def test_chart_timeframe_multiple_and_running_candle(folder):
         "low": 1.0,
         "close": 7.0,
         "volume": pytest.approx(sum(b["volume"] for b in same) + 2.0),
+        "taker_buy_base": None,
         "equity": 4321.0,
     }
     assert view["account"]["price"] == 7.0 and view["account"]["equity_mark"] == 4321.0
@@ -324,6 +364,7 @@ def test_chart_timeframe_multiple_and_running_candle(folder):
         "low": 1.0,
         "close": 7.0,
         "volume": view["forming"]["volume"],
+        "delta": None,
         "equity": 4321.0,
     }
     marks = sv.chart_markers(view)
@@ -365,6 +406,9 @@ def test_folder_that_is_not_a_session_is_refused(tmp_path):
 # ---------------------------------------------------------------------- kesehatan sesi
 def test_health_follows_the_heartbeat_file_age_not_the_synthetic_clock(folder):
     set_live(folder, running=True, connected=True)
+    # Waktu ubah dibuat detik bulat supaya `beat + 10` tepat 10 detik (pecahan detik bisa meleset sepersejuta
+    # detik karena pembulatan angka pecahan, dan tes ini memeriksa tepat di batas).
+    os.utime(folder / "live.json", (1_700_000_000, 1_700_000_000))
     beat = beat_time(folder)
     fresh = sv.load_view(folder, now=beat + sv.STALE_SECONDS)
     assert fresh["health"] == sv.HEALTH_RUNNING and fresh["beat_age_seconds"] == pytest.approx(sv.STALE_SECONDS)
@@ -543,7 +587,11 @@ def test_signature_changes_when_any_session_file_changes(folder):
     assert with_kill != before
     with (folder / "bars.jsonl").open("a", encoding="utf-8") as handle:
         handle.write("\n")
-    assert sv.signature(folder) != with_kill
+    with_bar = sv.signature(folder)
+    assert with_bar != with_kill
+    with (folder / "base.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+    assert sv.signature(folder) != with_bar
 
 
 def test_half_written_file_keeps_the_previous_reading(folder):
@@ -597,3 +645,138 @@ def test_session_dir_refuses_a_path_even_when_it_reaches_a_real_session(folder, 
     assert sv.session_dir(root, "sesi") == root / "sesi"
     with pytest.raises(sv.ViewError, match="tidak sah"):
         sv.session_dir(root, name)
+
+
+# ---------------------------------------------------------------------- volume profile dan TPO di view
+DAY = lp.DAY_MS
+
+
+def test_profiles_are_off_unless_asked_for(folder):
+    view = sv.load_view(folder)
+    assert view["profiles"] == [] and view["profile_note"] == "" and view["profile_error"] == ""
+    assert sv.chart_profiles(view) == [] and sv.profile_key(view) == ""
+
+
+def test_view_carries_daily_profiles_anchored_to_chart_candles(folder):
+    base = lines_of(folder / "base.jsonl")
+    view = sv.load_view(folder, profile_ticks=100, va_percent=60)
+    days = view["profiles"]
+    times = [c["open_time"] for c in view["candles"]]
+    # Sesi rekaman: pemanasan mulai 2023-12-30 23.00 UTC... sampai menit 700 tanggal 2024-01-01.
+    assert [d["day_ms"] for d in days] == sorted({t // DAY * DAY for t in times})
+    assert len(days) >= 2 and view["profile_error"] == ""
+    expected = lp.day_profiles(base, symbol="BTCUSDT", ticks_per_row=100, va_percent=60, since_ms=times[0])
+    for day, direct in zip(days, expected, strict=True):
+        inside = [t for t in times if day["day_ms"] <= t < day["end_ms"]]
+        assert (day["from_ms"], day["to_ms"]) == (inside[0], inside[-1])
+        assert {key: day[key] for key in direct} == direct
+    last = days[-1]
+    assert last["developing"] is True and last["partial"] is False and last["day_ms"] == T0
+    assert last["last_ms"] == base[-1]["open_time"] and last["row_size"] == 10
+    assert sum(last["vp"]) == pytest.approx(sum(b["volume"] for b in base if b["open_time"] >= T0), rel=1e-6)
+    # Hari pertama di chart mulai di tengah hari: ditandai dan dijelaskan.
+    assert days[0]["partial"] is True
+    assert view["profile_note"].startswith(f"1 dari {len(days)} hari ditandai 'sebagian'")
+
+    rows = sv.chart_profiles(view)
+    assert [(r["from"], r["to"]) for r in rows] == [(d["from_ms"] // 1000, d["to_ms"] // 1000) for d in days]
+    assert set(rows[0]) == {"from", "to", *sv._PROFILE_KEYS}
+    assert rows[-1]["prices"] == last["prices"] and rows[-1]["tpo"] == last["tpo"] and rows[-1]["vp"] == last["vp"]
+    assert rows[-1]["vp_poc"] == last["vp_poc"] and rows[-1]["tpo_vah"] == last["tpo_vah"]
+    json.dumps(rows, allow_nan=False)  # siap dikirim ke browser
+
+
+def test_profile_days_follow_the_chart_range_and_timeframe(folder):
+    whole = sv.load_view(folder, profile_ticks=100)
+    short = sv.load_view(folder, profile_ticks=100, max_bars=20)  # 20 candle 5 menit terakhir: hanya hari terakhir
+    assert len(whole["profiles"]) >= 2 and [d["day_ms"] for d in short["profiles"]] == [T0]
+    assert short["profiles"][0]["from_ms"] == short["candles"][0]["open_time"]
+    assert short["profile_note"] == ""  # hari terakhir bersambung dari 00.00: tidak ada yang 'sebagian'
+    hourly = sv.load_view(folder, profile_ticks=100, chart_minutes=60)
+    assert all(d["from_ms"] % (60 * MINUTE) == 0 and d["to_ms"] % (60 * MINUTE) == 0 for d in hourly["profiles"])
+    # Candle berjalan ikut dihitung sebagai candle chart terakhir hari itu.
+    last = lines_of(folder / "bars.jsonl")[-1]["open_time"]
+    forming = {"open_time": last + FIVE, "open": 5.0, "high": 6.0, "low": 4.0, "close": 5.5, "volume": 2.0}
+    set_live(folder, forming=forming)
+    assert sv.load_view(folder, profile_ticks=100)["profiles"][-1]["to_ms"] == last + FIVE
+
+
+def test_profile_key_changes_when_a_base_candle_arrives_or_the_row_size_changes(folder):
+    view = sv.load_view(folder, profile_ticks=100)
+    key = sv.profile_key(view)
+    assert key and sv.profile_key(sv.load_view(folder, profile_ticks=100)) == key
+    assert sv.profile_key(sv.load_view(folder, profile_ticks=200)) != key
+    base = lines_of(folder / "base.jsonl")
+    extra = {**base[-1], "open_time": base[-1]["open_time"] + MINUTE}
+    with (folder / "base.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(extra) + "\n")
+    grown = sv.load_view(folder, profile_ticks=100)
+    assert grown["profiles"][-1]["bars"] == view["profiles"][-1]["bars"] + 1
+    assert sv.profile_key(grown) != key
+
+
+def test_session_without_base_file_explains_how_to_get_it(folder):
+    (folder / "base.jsonl").unlink()
+    view = sv.load_view(folder, profile_ticks=100)
+    assert view["profiles"] == [] and view["profile_error"] == ""
+    assert view["profile_note"] == sv.NO_BASE_NOTE and "--resume" in sv.NO_BASE_NOTE
+    assert len(view["candles"]) > 100  # chart tetap tampil
+    assert sv.load_view(folder)["profile_note"] == ""  # profil dimatikan: tidak perlu catatan
+
+
+def test_bad_profile_settings_become_a_message_not_a_crash(folder):
+    view = sv.load_view(folder, profile_ticks=5)
+    assert view["profiles"] == [] and "terlalu kecil untuk BTCUSDT" in view["profile_error"]
+    assert len(view["candles"]) > 100
+    view = sv.load_view(folder, profile_ticks=100, va_percent=0)
+    assert view["profiles"] == [] and "Value area harus" in view["profile_error"]
+    view = sv.load_view(folder, profile_ticks=10)  # baris setinggi 1 pada harga 80-90 ribu: terlalu banyak baris
+    assert view["profiles"] == [] and "Perbesar angkanya" in view["profile_error"]
+
+
+def test_profile_uses_the_symbol_and_base_minutes_of_the_session(folder, monkeypatch):
+    seen: dict = {}
+
+    def spy(rows, **kwargs):
+        seen.update(kwargs)
+        return []
+
+    monkeypatch.setattr(sv, "day_profiles", spy)
+    path = folder / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["engine"]["identity"]["symbol"] = "ETHUSDT"
+    state["engine"]["identity"]["base_minutes"] = 5
+    path.write_text(json.dumps(state), encoding="utf-8")
+    view = sv.load_view(folder, profile_ticks=300, va_percent=65)
+    assert seen == {
+        "symbol": "ETHUSDT",
+        "ticks_per_row": 300,
+        "va_percent": 65,
+        "base_ms": 5 * MINUTE,
+        "since_ms": view["candles"][0]["open_time"],
+    }
+
+
+def test_empty_base_file_gives_no_profiles_and_no_note(folder):
+    (folder / "base.jsonl").write_text("", encoding="utf-8")
+    view = sv.load_view(folder, profile_ticks=100)
+    assert view["profiles"] == [] and view["profile_note"] == "" and view["profile_error"] == ""
+
+
+def test_base_backfill_is_described_in_the_journal(folder):
+    with (folder / "journal.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "base_backfill", "time_ms": T0, "count": 1234, "error": ""}) + "\n")
+        handle.write(json.dumps({"type": "base_backfill", "time_ms": T0, "count": 0, "error": "OSError: putus"}) + "\n")
+    texts = [row["text"] for row in sv.load_view(folder)["journal_rows"][:2]]
+    assert texts == [
+        "Candle dasar untuk Volume Profile dan TPO gagal diunduh: OSError: putus.",
+        "Candle dasar untuk Volume Profile dan TPO diisi mundur: 1234 candle.",
+    ]
+
+
+def test_delta_of_a_real_session_matches_the_taker_volume_in_the_bars_file(folder):
+    bars = lines_of(folder / "bars.jsonl")
+    rows = sv.chart_rows(sv.load_view(folder, max_bars=50))
+    tail = bars[-50:]
+    assert [r["delta"] for r in rows] == [pytest.approx(2 * b["taker_buy_base"] - b["volume"]) for b in tail]
+    assert any(r["delta"] > 0 for r in rows) and any(r["delta"] < 0 for r in rows)

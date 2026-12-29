@@ -95,12 +95,22 @@ class BarAggregator:
         """
         held: Bar | None = None
         if self._count and self._bucket is not None:
-            held = Bar(self._bucket * self.bar_ms, self._open, self._high, self._low, self._close, self._volume)
+            held = Bar(
+                self._bucket * self.bar_ms, self._open, self._high, self._low, self._close, self._volume, self._taker
+            )
         if forming is None:
             return held
         bucket = forming.open_time // self.bar_ms
         if held is None or bucket > held.open_time // self.bar_ms:
-            return Bar(bucket * self.bar_ms, forming.open, forming.high, forming.low, forming.close, forming.volume)
+            return Bar(
+                bucket * self.bar_ms,
+                forming.open,
+                forming.high,
+                forming.low,
+                forming.close,
+                forming.volume,
+                forming.taker_buy_base,
+            )
         if bucket < held.open_time // self.bar_ms:
             return held  # `forming` sudah basi (lebih tua dari candle yang terkumpul)
         return Bar(
@@ -110,6 +120,7 @@ class BarAggregator:
             min(held.low, forming.low),
             forming.close,
             held.volume + forming.volume,
+            held.taker_buy_base + forming.taker_buy_base,  # NaN bila salah satunya tidak punya angka ini
         )
 
     def state_dict(self) -> dict[str, Any]:

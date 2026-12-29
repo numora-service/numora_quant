@@ -31,6 +31,8 @@ def _ignored(name: str) -> bool:
         "state.json.tmp",
         "bars.jsonl",
         "bars.jsonl.tmp",
+        "base.jsonl",
+        "base.jsonl.tmp",
         "trades.jsonl",
         "journal.jsonl",
         "KILL",

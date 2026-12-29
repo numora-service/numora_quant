@@ -5,6 +5,9 @@ Satu sesi = satu folder (bawaan `runtime/live/<nama_sesi>/` di root repo, tidak 
 - `state.json`   keadaan kecil engine (saldo, posisi, keadaan risk engine, keputusan tertunda). Ditulis ulang
                  tiap candle dasar secara atomik (tulis ke file sementara lalu ganti nama).
 - `bars.jsonl`   candle strategi yang sudah tutup, satu baris per candle, ditambah ekuitas di tutup candle itu.
+- `base.jsonl`   candle dasar (bawaan 1 menit) yang sudah tutup, satu baris per candle. Hanya untuk layar:
+                 bahan Volume Profile dan TPO di chart live. Tidak pernah dibaca kembali oleh engine, jadi
+                 baris ganda (candle yang diproses ulang setelah proses mati) boleh ada; pembaca membuangnya.
 - `trades.jsonl` trade yang sudah tertutup, satu baris per trade.
 - `journal.jsonl` buku harian kejadian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, berhenti.
 - `live.json`    denyut tiap detik untuk layar: candle yang sedang berjalan, harga terakhir, status
@@ -68,6 +71,19 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
+def _base_row(bar: Bar) -> dict[str, Any]:
+    taker = bar.taker_buy_base
+    return {
+        "open_time": int(bar.open_time),
+        "open": float(bar.open),
+        "high": float(bar.high),
+        "low": float(bar.low),
+        "close": float(bar.close),
+        "volume": float(bar.volume),
+        "taker_buy_base": None if taker != taker else float(taker),
+    }
+
+
 class SessionStore:
     """Folder satu sesi.
 
@@ -83,6 +99,7 @@ class SessionStore:
         self.journal_path = self.directory / "journal.jsonl"
         self.kill_path = self.directory / "KILL"
         self.live_path = self.directory / "live.json"
+        self.base_path = self.directory / "base.jsonl"
 
     def exists(self) -> bool:
         """True bila sesi ini sudah pernah disimpan."""
@@ -126,6 +143,21 @@ class SessionStore:
             )
         self.directory.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.bars_path, "".join(_dumps(row) + "\n" for row in rows))
+
+    def write_base(self, bars: Iterable[Bar]) -> int:
+        """Tulis candle dasar ke `base.jsonl`, MENGGANTI isinya. Mengembalikan jumlah baris yang ditulis.
+
+        Dipakai saat sesi baru dimulai (candle pemanasan) dan saat sesi lama yang belum punya file ini
+        dilanjutkan (isi mundur dari REST).
+        """
+        rows = [_base_row(bar) for bar in bars]
+        self.directory.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self.base_path, "".join(_dumps(row) + "\n" for row in rows))
+        return len(rows)
+
+    def append_base(self, bar: Bar) -> None:
+        """Tambah satu candle dasar yang baru tutup ke `base.jsonl`."""
+        self._append(self.base_path, [_base_row(bar)])
 
     def save(self, engine: LiveEngine, events: Iterable[Mapping[str, Any]] = ()) -> None:
         """Tulis kejadian satu candle dasar ke file yang sesuai, lalu simpan keadaan engine.

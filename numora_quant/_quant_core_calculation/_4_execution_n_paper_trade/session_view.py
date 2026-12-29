@@ -19,6 +19,7 @@ timeframe strategi.
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,7 @@ from typing import Any
 
 from .._2_strategy.risk.engine import RiskEngine
 from .._2_strategy.risk.models import REASON_TEXT, RiskConfig
+from .live_profile import DEFAULT_VA_PERCENT, ProfileError, day_profiles
 
 MINUTE_MS = 60_000
 WITA_OFFSET_SECONDS = 8 * 3600
@@ -170,6 +172,7 @@ def _number(value: Any) -> float | None:
 
 
 def _candle(open_time: int, bars: list[Row]) -> Row:
+    takers = [_number(bar.get("taker_buy_base")) for bar in bars]
     return {
         "open_time": open_time,
         "open": float(bars[0]["open"]),
@@ -177,6 +180,8 @@ def _candle(open_time: int, bars: list[Row]) -> Row:
         "low": min(float(bar["low"]) for bar in bars),
         "close": float(bars[-1]["close"]),
         "volume": sum(float(bar.get("volume") or 0.0) for bar in bars),
+        # Volume beli agresif; None bila salah satu candle di dalamnya tidak punya angka ini.
+        "taker_buy_base": None if any(value is None for value in takers) else sum(v for v in takers if v is not None),
         "equity": _number(bars[-1].get("equity")),
     }
 
@@ -343,6 +348,10 @@ def _journal_text(row: Mapping[str, Any]) -> str | None:
         return f"Stream putus, menyambung ulang ({row.get('reason', '-')})."
     if kind == "stream_backfill":
         return f"Candle yang terlewat diisi dari REST: {row.get('count', '-')} candle."
+    if kind == "base_backfill":
+        if row.get("error"):
+            return f"Candle dasar untuk Volume Profile dan TPO gagal diunduh: {row.get('error')}."
+        return f"Candle dasar untuk Volume Profile dan TPO diisi mundur: {row.get('count', '-')} candle."
     if kind == "stream_rotate":
         return "Koneksi diganti sebelum batas umur 24 jam."
     if kind == "signal":
@@ -426,11 +435,59 @@ def _lines(held: Mapping[str, Any] | None) -> list[Row]:
     return out
 
 
+# ---------------------------------------------------------------------- volume profile dan TPO
+NO_BASE_NOTE = (
+    "Sesi ini belum menyimpan candle dasar (base.jsonl), jadi Volume Profile dan TPO belum bisa digambar. "
+    "Lanjutkan sesinya dengan --resume memakai kode terbaru; filenya akan diisi otomatis."
+)
+
+
+def _profiles(
+    folder: Path, symbol: str, base_ms: int, times: list[int], ticks_per_row: int, va_percent: int
+) -> tuple[list[Row], str, str]:
+    """Profil harian untuk hari yang punya candle di chart. Mengembalikan `(profil, catatan, pesan_salah)`.
+
+    Tiap profil diberi `from_ms` dan `to_ms`: waktu candle chart pertama dan terakhir di hari itu, supaya layar
+    bisa menaruh profil tepat di atas candle harinya.
+    """
+    base = _cached(folder / "base.jsonl", _parse_lines, None)
+    if base is None:
+        return [], NO_BASE_NOTE, ""
+    if not times:
+        return [], "", ""
+    try:
+        days = day_profiles(
+            base,
+            symbol=symbol,
+            ticks_per_row=ticks_per_row,
+            va_percent=va_percent,
+            base_ms=base_ms,
+            since_ms=times[0],
+        )
+    except ProfileError as exc:
+        return [], "", str(exc)
+    out: list[Row] = []
+    for day in days:
+        low = bisect_left(times, day["day_ms"])
+        high = bisect_left(times, day["end_ms"])
+        if low >= high:
+            continue  # tidak ada candle chart di hari itu
+        out.append({**day, "from_ms": times[low], "to_ms": times[high - 1]})
+    partial = sum(1 for day in out if day["partial"])
+    note = ""
+    if partial:
+        note = (
+            f"{partial} dari {len(out)} hari ditandai 'sebagian': candle dasar hari itu tidak lengkap (sesi mulai di "
+            "tengah hari atau sempat mati), jadi profilnya hanya dari candle yang tersimpan."
+        )
+    return out, note, ""
+
+
 # ---------------------------------------------------------------------- pintu utama
 def signature(directory: str | Path) -> str:
     """Teks pendek yang berubah bila ada file sesi yang berubah. Dipakai layar untuk tahu perlu memuat ulang."""
     folder = Path(directory)
-    names = ("state.json", "bars.jsonl", "trades.jsonl", "journal.jsonl", "live.json", "KILL")
+    names = ("state.json", "bars.jsonl", "base.jsonl", "trades.jsonl", "journal.jsonl", "live.json", "KILL")
     return "|".join(str(_stamp(folder / name)) for name in names)
 
 
@@ -440,6 +497,8 @@ def load_view(
     chart_minutes: int | None = None,
     max_bars: int = DEFAULT_MAX_BARS,
     now: float | None = None,
+    profile_ticks: int | None = None,
+    va_percent: int = DEFAULT_VA_PERCENT,
 ) -> Row:
     """Baca satu folder sesi dan susun semua yang dibutuhkan halaman Execution.
 
@@ -448,6 +507,8 @@ def load_view(
         chart_minutes: Timeframe chart dalam menit; kosong = timeframe sesi. Harus kelipatan timeframe sesi.
         max_bars: Jumlah candle chart terakhir yang dikirim ke layar.
         now: Jam nyata (detik) untuk menilai apakah denyut masih segar. Kosong = jam sistem.
+        profile_ticks: Tick per baris untuk Volume Profile dan TPO harian. Kosong = profil tidak dihitung.
+        va_percent: Persen value area profil.
 
     Raises:
         ViewError: Folder bukan sesi yang sah, atau timeframe chart tidak cocok.
@@ -498,6 +559,18 @@ def load_view(
     if running is not None:
         times.add(running["open_time"])
 
+    profiles: list[Row] = []
+    profile_note = profile_error = ""
+    if profile_ticks is not None:
+        profiles, profile_note, profile_error = _profiles(
+            folder,
+            str(identity.get("symbol", "")),
+            int(identity.get("base_minutes", 1)) * MINUTE_MS,
+            sorted(times),
+            profile_ticks,
+            va_percent,
+        )
+
     rejections = _rejections(journal)
     kill_path = folder / "KILL"
     beat = _stamp(folder / "live.json")
@@ -528,6 +601,9 @@ def load_view(
         "candles": closed,
         "forming": running,
         "dropped_candles": dropped,
+        "profiles": profiles,
+        "profile_note": profile_note,
+        "profile_error": profile_error,
         "markers": _markers(trades, held, rejections, times, chart_ms),
         "lines": _lines(held),
         "health": _health(live, beat_age),
@@ -700,10 +776,56 @@ def chart_rows(view: Mapping[str, Any]) -> list[Row]:
             "low": candle["low"],
             "close": candle["close"],
             "volume": candle["volume"],
+            "delta": _delta(candle),
             "equity": candle["equity"],
         }
         for candle in candles
     ]
+
+
+def _delta(candle: Mapping[str, Any]) -> float | None:
+    """Volume delta satu candle: volume beli agresif dikurangi volume jual agresif.
+
+    Kline Binance memberi volume total dan volume beli agresif (taker buy), sehingga jual agresif = total - beli
+    dan delta = 2 x beli - total. None bila sumbernya tidak punya angka beli agresif.
+    """
+    taker = _number(candle.get("taker_buy_base"))
+    return None if taker is None else 2.0 * taker - float(candle["volume"])
+
+
+_PROFILE_KEYS = (
+    "partial",
+    "developing",
+    "row_size",
+    "prices",
+    "tpo",
+    "vp",
+    "vp_bull",
+    "vp_bear",
+    "tpo_poc",
+    "tpo_vah",
+    "tpo_val",
+    "vp_poc",
+    "vp_vah",
+    "vp_val",
+)
+
+
+def chart_profiles(view: Mapping[str, Any]) -> list[Row]:
+    """Profil harian untuk chart: waktu dalam detik UTC, hanya isi yang dipakai menggambar."""
+    return [
+        {"from": day["from_ms"] // 1000, "to": day["to_ms"] // 1000, **{key: day[key] for key in _PROFILE_KEYS}}
+        for day in view["profiles"]
+    ]
+
+
+def profile_key(view: Mapping[str, Any]) -> str:
+    """Teks pendek yang berubah bila profil harian berubah; layar hanya mengirim ulang profil saat ini berganti."""
+    days = view["profiles"]
+    if not days:
+        return ""
+    last = days[-1]
+    return f"{len(days)}|{days[0]['from_ms']}|{last['to_ms']}|{last['last_ms']}|{last['bars']}|{last['row_size']}"
 
 
 def chart_markers(view: Mapping[str, Any]) -> list[Row]:
@@ -714,6 +836,7 @@ def chart_markers(view: Mapping[str, Any]) -> list[Row]:
 __all__ = [
     "HEALTH_TEXT",
     "chart_markers",
+    "chart_profiles",
     "chart_rows",
     "display_fields",
     "DEFAULT_MAX_BARS",
@@ -729,7 +852,9 @@ __all__ = [
     "clear_cache",
     "list_sessions",
     "load_view",
+    "NO_BASE_NOTE",
     "num",
+    "profile_key",
     "session_dir",
     "signature",
     "wita",

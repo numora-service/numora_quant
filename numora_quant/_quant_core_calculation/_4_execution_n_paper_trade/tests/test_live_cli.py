@@ -23,6 +23,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tracker impor
     KIND_REPLAY,
     TestTracker,
 )
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import cli
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import (
     LIVE_VERSION,
     base_interval,
@@ -31,6 +32,7 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import 
     live_payload,
     main,
 )
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import SessionStore
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.replay import ReplayConnection
 
 from ._helpers import MINUTE, T0, FakeClock, FakeConnection, Hang, gappy_bars, kline_message, to_bars
@@ -296,7 +298,20 @@ def test_paper_session_end_to_end_with_fake_connection(tmp_path):
     assert not any(key in record for key in ("final_equity", "n_trades"))  # dicatat saat mulai, tanpa hasil
 
     names = sorted(p.name for p in folder.iterdir())
-    assert names == ["bars.jsonl", "journal.jsonl", "live.json", "state.json", "trades.jsonl"]
+    assert names == ["bars.jsonl", "base.jsonl", "journal.jsonl", "live.json", "state.json", "trades.jsonl"]
+    # Candle dasar 1 menit: 100 dari pemanasan lalu 200 dari stream, urut tanpa lubang dan tanpa ganda.
+    base = read_lines(folder / "base.jsonl")
+    assert [b["open_time"] for b in base] == [T0 + k * MINUTE for k in range(300)]
+    assert base[0] == {
+        "open_time": T0,
+        "open": ROWS[0].open,
+        "high": ROWS[0].high,
+        "low": ROWS[0].low,
+        "close": ROWS[0].close,
+        "volume": ROWS[0].volume,
+        "taker_buy_base": 0.5,
+    }
+    assert base[299]["close"] == ROWS[299].close and base[299]["volume"] == ROWS[299].volume
     bars = read_lines(folder / "bars.jsonl")
     assert len(bars) == 60 and bars[0]["equity"] is None and bars[20]["equity"] is not None
     assert [b["open_time"] for b in bars] == [T0 + k * 5 * MINUTE for k in range(60)]
@@ -334,11 +349,127 @@ def test_resume_gives_the_same_session_as_running_without_a_stop(tmp_path):
     assert calls == [(ROWS[180].open_time, T0 + int(220.5 * MINUTE))]
     assert _final(folder) == _final(whole)
     assert len(_final(whole)[1]) >= 3
+    # Candle dasar untuk layar: sesi yang putus menyimpan candle yang sama (candle tambalan ikut tersimpan).
+    assert _base_times(folder) == _base_times(whole) == [T0 + k * MINUTE for k in range(300)]
+    assert "diisi mundur" not in text  # filenya sudah ada: tidak diunduh ulang
     # Melanjutkan sesi bukan pengujian baru.
     records = TestTracker(tmp_path / "tracker.jsonl").records()
     assert [r["session"] for r in records] == ["utuh", "putus"]
     kinds = [row["type"] for row in read_lines(folder / "journal.jsonl")]
     assert kinds.count("start") == 1 and kinds.count("resume") == 1 and kinds.count("stop") == 2
+
+
+def _base_times(folder):
+    return sorted({row["open_time"] for row in read_lines(folder / "base.jsonl")})
+
+
+def test_resume_of_an_old_session_backfills_the_base_candles_for_the_screen(tmp_path):
+    code, _, folder = paper(tmp_path, "lama", script=range(100, 180))
+    assert code == 0
+    (folder / "base.jsonl").unlink()  # sesi yang dibuat sebelum candle dasar disimpan
+    calls: list[tuple[int, int]] = []
+    code, text, _ = paper(
+        tmp_path, "lama", "--resume", script=range(219, 300), minute=220.5, fetch=fetcher(calls), hypothesis=False
+    )
+    assert code == 0, text
+    first = read_lines(folder / "bars.jsonl")[0]["open_time"]
+    # Panggilan pertama: isi mundur dari candle strategi pertama sampai candle dasar terakhir yang diproses.
+    assert calls[0] == (first, ROWS[179].open_time) and len(calls) == 2
+    count = (ROWS[179].open_time - first) // MINUTE + 1
+    assert f"Candle dasar untuk Volume Profile dan TPO diisi mundur: {count:,} candle." in text
+    rows = read_lines(folder / "base.jsonl")
+    assert _base_times(folder) == list(range(first, ROWS[299].open_time + 1, MINUTE))
+    assert len(rows) == len(_base_times(folder))  # tidak ada baris ganda
+    assert rows[0]["taker_buy_base"] == 0.5 and rows[0]["close"] == ROWS[first // MINUTE - T0 // MINUTE].close
+    journal = read_lines(folder / "journal.jsonl")
+    fills = [row for row in journal if row["type"] == "base_backfill"]
+    assert len(fills) == 1 and fills[0]["count"] == count and fills[0]["error"] == ""
+    kinds = [row["type"] for row in journal]
+    assert kinds.index("resume") < kinds.index("base_backfill")
+    # Hasil sesi tidak berubah oleh isi mundur ini.
+    code, _, whole = paper(tmp_path, "utuh", script=range(100, 300))
+    assert code == 0 and _final(folder) == _final(whole)
+    # Melanjutkan sekali lagi: filenya sudah ada, tidak diunduh ulang.
+    code, text, _ = paper(tmp_path, "lama", "--resume", script=range(299, 300), minute=300.5, hypothesis=False)
+    assert code == 0 and "diisi mundur" not in text
+    assert sum(row["type"] == "base_backfill" for row in read_lines(folder / "journal.jsonl")) == 1
+
+
+def test_base_backfill_is_capped_at_the_newest_candles(tmp_path, monkeypatch):
+    code, _, folder = paper(tmp_path, "lama", script=range(100, 180))
+    assert code == 0
+    (folder / "base.jsonl").unlink()
+    monkeypatch.setattr(cli, "BASE_BACKFILL_LIMIT", 30)
+    calls: list[tuple[int, int]] = []
+    code, text, _ = paper(tmp_path, "lama", "--resume", script=range(179, 180), minute=180.5, fetch=fetcher(calls))
+    assert code == 0, text
+    assert calls[0] == (ROWS[150].open_time, ROWS[179].open_time)
+    assert "diisi mundur: 30 candle" in text
+    assert _base_times(folder) == [ROWS[k].open_time for k in range(150, 180)]
+
+
+def test_base_backfill_drops_repeats_and_candles_outside_the_range(tmp_path):
+    code, _, folder = paper(tmp_path, "lama", script=range(100, 180))
+    assert code == 0
+    (folder / "base.jsonl").unlink()
+    first = read_lines(folder / "bars.jsonl")[0]["open_time"]
+
+    def messy(start_ms, end_ms):
+        rows = fetcher()(start_ms - 3 * MINUTE, end_ms + 3 * MINUTE)  # bursa mengembalikan lebih dari yang diminta
+        return [*reversed(rows), *rows[:5]]  # tidak urut dan ada yang berulang
+
+    code, text, _ = paper(tmp_path, "lama", "--resume", script=range(179, 180), minute=180.5, fetch=messy)
+    assert code == 0, text
+    times = [row["open_time"] for row in read_lines(folder / "base.jsonl")]
+    assert times == list(range(first, ROWS[179].open_time + 1, MINUTE))
+
+
+@pytest.mark.parametrize(
+    ("error", "needle"),
+    [
+        (OSError("jaringan putus"), "OSError: jaringan putus"),
+        (RuntimeError("HTTP 451"), "RuntimeError: HTTP 451"),
+        (ValueError("isi rusak"), "ValueError: isi rusak"),
+    ],
+)
+def test_failed_base_backfill_does_not_stop_the_session(tmp_path, error, needle):
+    code, _, folder = paper(tmp_path, "lama", script=range(100, 180))
+    assert code == 0
+    (folder / "base.jsonl").unlink()
+    attempts: list[int] = []
+
+    def flaky(start_ms, end_ms):
+        attempts.append(start_ms)
+        if len(attempts) == 1:
+            raise error
+        return fetcher()(start_ms, end_ms)
+
+    code, text, _ = paper(tmp_path, "lama", "--resume", script=range(219, 300), minute=220.5, fetch=flaky)
+    assert code == 0, text
+    assert f"gagal diunduh ({needle}). Sesi tetap jalan." in text
+    fills = [row for row in read_lines(folder / "journal.jsonl") if row["type"] == "base_backfill"]
+    assert fills == [{**fills[0], "count": 0, "error": needle}]
+    # Sesi tetap berjalan sampai habis dan hasilnya sama dengan sesi yang tidak pernah putus.
+    code, _, whole = paper(tmp_path, "utuh", script=range(100, 300))
+    assert code == 0 and _final(folder) == _final(whole)
+    # Candle setelah itu tetap disimpan; bagian lama memang kosong.
+    assert _base_times(folder) == [ROWS[k].open_time for k in range(180, 300)]
+
+
+def test_session_survives_when_the_base_file_cannot_be_written(tmp_path, monkeypatch):
+    code, _, whole = paper(tmp_path, "utuh", script=range(100, 300))
+    assert code == 0
+    seen: list[int] = []
+
+    def broken(self, bar):
+        seen.append(bar.open_time)
+        raise OSError("disk penuh")
+
+    monkeypatch.setattr(SessionStore, "append_base", broken)
+    code, text, folder = paper(tmp_path, "rusak", script=range(100, 300))
+    assert code == 0, text
+    assert len(seen) == 200 and _final(folder) == _final(whole)
+    assert _base_times(folder) == [ROWS[k].open_time for k in range(100)]  # hanya candle pemanasan
 
 
 def test_session_name_cannot_be_reused_without_resume_and_resume_needs_a_session(tmp_path):
@@ -519,6 +650,7 @@ def test_live_json_carries_the_running_strategy_candle(tmp_path):
         "low": min([b.low for b in part] + [half.low]),
         "close": half.close,
         "volume": pytest.approx(sum(b.volume for b in part) + 0.25),
+        "taker_buy_base": 2.0,  # tiga candle tutup dan satu yang berjalan, masing-masing 0,5 (isi pesan)
     }
     assert live["price"] == half.close and live["running"] is False
 
@@ -639,7 +771,7 @@ def test_demo_needs_a_session_name(tmp_path):
 
 
 # ---------------------------------------------------------------------- live_payload (isi denyut)
-def _payload_parts(*, held=(), last_base=None, forming=None, connected=True, heard=12.5):
+def _payload_parts(*, held=(), last_base=None, forming=None, connected=True, heard=12.5, taker=0.25):
     """Engine dan stream tiruan seperlunya: penggabung asli, akun yang ekuitasnya mudah dikenali."""
     from types import SimpleNamespace
 
@@ -648,7 +780,7 @@ def _payload_parts(*, held=(), last_base=None, forming=None, connected=True, hea
 
     aggregator = BarAggregator(5, 1)
     for k, price in held:
-        aggregator.push(Bar(T0 + k * MINUTE, price, price + 1, price - 1, price, 1.0))
+        aggregator.push(Bar(T0 + k * MINUTE, price, price + 1, price - 1, price, 1.0, taker))
     engine = SimpleNamespace(
         aggregator=aggregator,
         last_base_time=last_base,
@@ -662,7 +794,7 @@ def _payload_parts(*, held=(), last_base=None, forming=None, connected=True, hea
 def test_live_payload_marks_equity_at_the_last_price_of_the_running_candle():
     from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
 
-    forming = Bar(T0 + 2 * MINUTE, 50.0, 60.0, 40.0, 55.0, 0.5)
+    forming = Bar(T0 + 2 * MINUTE, 50.0, 60.0, 40.0, 55.0, 0.5, 0.125)
     engine, stream = _payload_parts(held=[(0, 100.0), (1, 110.0)], last_base=T0 + MINUTE, forming=forming)
     payload = live_payload(engine, stream, 99)
     assert payload == {
@@ -676,8 +808,30 @@ def test_live_payload_marks_equity_at_the_last_price_of_the_running_candle():
         "backfilled": 7,
         "price": 55.0,
         "equity_mark": 110.0,  # akun dinilai di harga terakhir (55), bukan di tutup candle terakhir
-        "forming": {"open_time": T0, "open": 100.0, "high": 111.0, "low": 40.0, "close": 55.0, "volume": 2.5},
+        "forming": {
+            "open_time": T0,
+            "open": 100.0,
+            "high": 111.0,
+            "low": 40.0,
+            "close": 55.0,
+            "volume": 2.5,
+            "taker_buy_base": 0.625,  # dua menit tutup (0,25 + 0,25) ditambah menit berjalan (0,125)
+        },
     }
+
+
+def test_live_payload_writes_null_when_taker_volume_is_unknown():
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+
+    # Menit berjalan tanpa angka beli agresif (NaN): NaN tidak boleh masuk live.json, jadi ditulis null.
+    forming = Bar(T0 + 2 * MINUTE, 50.0, 60.0, 40.0, 55.0, 0.5)
+    engine, stream = _payload_parts(held=[(0, 100.0)], last_base=T0, forming=forming)
+    payload = live_payload(engine, stream, 99)
+    assert payload["forming"]["taker_buy_base"] is None
+    json.dumps(payload, allow_nan=False)
+    # Sumber tanpa angka itu sama sekali (candle tutup NaN, tanpa menit berjalan) juga null.
+    engine, stream = _payload_parts(held=[(0, 100.0)], last_base=T0, taker=float("nan"))
+    assert live_payload(engine, stream, 99)["forming"]["taker_buy_base"] is None
 
 
 def test_live_payload_ignores_a_forming_minute_the_engine_already_processed():
@@ -695,6 +849,7 @@ def test_live_payload_ignores_a_forming_minute_the_engine_already_processed():
         "low": 99.0,
         "close": 110.0,
         "volume": 2.0,
+        "taker_buy_base": 0.5,
     }
     assert payload["price"] == 110.0 and payload["equity_mark"] == 220.0
 

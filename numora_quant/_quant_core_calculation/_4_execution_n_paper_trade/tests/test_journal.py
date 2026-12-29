@@ -347,3 +347,43 @@ def test_live_file_round_trip_is_atomic_and_strict(tmp_path):
     assert store.read_live() is None
     store.live_path.write_text("[1, 2]", encoding="utf-8")
     assert store.read_live() is None
+
+
+# ---------------------------------------------------------------------- base.jsonl (candle dasar untuk layar)
+def test_base_file_is_replaced_by_write_and_grows_by_append(tmp_path):
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+
+    store = SessionStore(tmp_path / "sesi")
+    assert store.base_path == tmp_path / "sesi" / "base.jsonl" and not store.base_path.exists()
+    first = [Bar(T0 + k * MINUTE, 100.0 + k, 101.0 + k, 99.0 + k, 100.5 + k, 2.0, 0.75) for k in range(3)]
+    assert store.write_base(first) == 3
+    store.append_base(Bar(T0 + 3 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0))  # tanpa angka beli agresif (NaN)
+    rows = [json.loads(line) for line in store.base_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["open_time"] for row in rows] == [T0 + k * MINUTE for k in range(4)]
+    assert rows[1] == {
+        "open_time": T0 + MINUTE,
+        "open": 101.0,
+        "high": 102.0,
+        "low": 100.0,
+        "close": 101.5,
+        "volume": 2.0,
+        "taker_buy_base": 0.75,
+    }
+    assert rows[3]["taker_buy_base"] is None  # NaN ditulis null supaya tetap JSON yang sah
+    assert "NaN" not in store.base_path.read_text(encoding="utf-8")
+    # Menulis ulang MENGGANTI isi, tidak menambah; tulisan kosong pun membuat filenya ada.
+    assert store.write_base(first[:1]) == 1
+    assert len(store.base_path.read_text(encoding="utf-8").splitlines()) == 1
+    assert not (tmp_path / "sesi" / "base.jsonl.tmp").exists()
+    assert store.write_base([]) == 0 and store.base_path.read_text(encoding="utf-8") == ""
+
+
+def test_base_file_is_not_needed_to_restore_a_session(tmp_path):
+    bars, spec, config = _hourly()
+    store = SessionStore(tmp_path / "sesi")
+    engine = LiveEngine(spec, {}, config)
+    _run_saved(spec, config, to_bars(bars.iloc[:40]), store, engine=engine)
+    store.base_path.write_text("ini bukan json\n", encoding="utf-8")  # rusak pun tidak mengganggu engine
+    fresh = LiveEngine(spec, {}, config)
+    store.restore(fresh)
+    _assert_same(fresh.result(), engine.result())

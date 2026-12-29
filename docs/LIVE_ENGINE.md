@@ -145,6 +145,7 @@ Tiap sesi paper punya folder `runtime/live/<nama sesi>/` di root repo. Folder `r
 |---|---|
 | `state.json` | Keadaan kecil engine: saldo, posisi, keadaan risk engine, keputusan tertunda. Ditulis ulang tiap candle secara atomik |
 | `bars.jsonl` | Candle strategi yang sudah tutup dan ekuitas di tutup candle itu (candle pemanasan tanpa ekuitas) |
+| `base.jsonl` | Candle dasar (bawaan 1 menit) yang sudah tutup, termasuk candle pemanasan. Hanya untuk layar (Volume Profile dan TPO); tidak dibaca saat `--resume` dan tidak memengaruhi hasil sesi. Baris ganda boleh ada; pembaca memakai baris terakhir per waktu. Belum dirotasi |
 | `trades.jsonl` | Satu baris per trade tertutup, kolomnya sama dengan tabel trade backtest |
 | `journal.jsonl` | Buku harian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, status stream, berhenti |
 | `live.json` | Denyut untuk chart live: candle strategi yang sedang berjalan, harga terakhir, ekuitas di harga itu, keadaan stream. Ditulis ulang tiap candle dasar tutup dan tiap detik. Hanya untuk ditampilkan; tidak dibaca saat `--resume` |

@@ -6,6 +6,7 @@ Halaman ini penampil. Sesi dijalankan `scripts/run_live.py` di terminal; lihat `
 import reflex as rx
 
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 
 from ._states import CHART_ID, TABLE_TABS, Execution_State
@@ -145,6 +146,17 @@ def _chart() -> rx.Component:
             color_scheme="gray",
             position="absolute",
             top="6px",
+            left="10px",
+            z_index="3",
+            pointer_events="none",
+            style={"font_variant_numeric": "tabular-nums"},
+        ),
+        rx.text(
+            id=f"{CHART_ID}-profile",
+            size="1",
+            color_scheme="gray",
+            position="absolute",
+            top="50px",
             left="10px",
             z_index="3",
             pointer_events="none",
@@ -308,6 +320,33 @@ def _settings_card() -> rx.Component:
     )
 
 
+def _indicator_card() -> rx.Component:
+    return _card(
+        "Indikator chart",
+        "chart-bar-big",
+        _section("Profil harian"),
+        _switch("Volume Profile", "Show_VP", "Batang mendatar: volume yang terjadi di tiap baris harga, per hari."),
+        _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga."),
+        _switch("Garis POC, VAH, VAL", "Show_Levels", "Garis level profil yang sedang ditampilkan."),
+        _number(
+            "Tick per baris",
+            "Profile_Ticks",
+            str(lp.DEFAULT_TICKS_PER_ROW),
+            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 200 = 20 USDT).",
+        ),
+        _number("Value area (%)", "VA_Percent", str(lp.DEFAULT_VA_PERCENT), "Angka bebas 1 sampai 100. Bawaan 70."),
+        _section("Order flow"),
+        _switch("Volume delta", "Show_Delta", "Beli agresif dikurangi jual agresif per candle, di panel sendiri."),
+        _section("Cara baca singkat"),
+        _note(
+            "Satu profil = satu hari (mulai 08.00 WITA), menempel di tepi kiri harinya. Oranye = TPO, hijau dan "
+            "merah = Volume Profile (candle naik dan turun). Baris paling pekat = POC, agak pekat = value area. "
+            "Delta di atas nol = pembeli lebih agresif. Penjelasan lengkap ada di kartu paling bawah."
+        ),
+        rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
+    )
+
+
 # ---------------------------------------------------------------------- tabel
 def _table(headers: list[str], rows, keys: list[str], empty: str) -> rx.Component:
     def line(row) -> rx.Component:
@@ -460,6 +499,34 @@ def _usage() -> rx.Component:
                 ),
             ),
             line(
+                "Volume Profile",
+                _note(
+                    "Apa: jumlah volume yang terjadi di tiap baris harga selama satu hari. Guna: melihat harga yang "
+                    "paling ramai diperdagangkan (POC) dan rentang tempat sebagian besar volume terjadi (value area, "
+                    "dari VAL sampai VAH). Batasan: dihitung dari candle 1 menit, volume tiap candle dibagi rata ke "
+                    "baris yang dilewatinya, jadi ini perkiraan, bukan data tiap transaksi. Hijau dan merah "
+                    "mengikuti arah candle 1 menit, bukan pembeli atau penjual agresif."
+                ),
+            ),
+            line(
+                "TPO",
+                _note(
+                    "Apa: berapa blok 30 menit yang harganya menyentuh tiap baris harga dalam satu hari. Guna: "
+                    "melihat harga yang paling lama diterima pasar, tanpa melihat volume. Rumusnya sama dengan TPO "
+                    "di tab Research. Batasan: hari yang candle 1 menitnya tidak lengkap ditandai 'sebagian'; "
+                    "profil hari berjalan masih berubah sampai hari tutup."
+                ),
+            ),
+            line(
+                "Volume delta",
+                _note(
+                    "Apa: volume beli agresif dikurangi volume jual agresif dalam satu candle. Guna: melihat sisi "
+                    "mana yang lebih mendesak. Cara baca: batang hijau di atas nol = pembeli lebih agresif, merah di "
+                    "bawah nol = penjual. Batasan: diambil dari angka taker buy pada candle Binance, bukan dari "
+                    "tiap transaksi; delta besar tidak menjamin harga ikut bergerak."
+                ),
+            ),
+            line(
                 "Memulai sesi (di terminal)",
                 rx.code(DEMO_COMMAND, size="1"),
                 _note("Demo memakai candle buatan, berhenti sendiri setelah 10 menit, dan tidak masuk test tracker."),
@@ -498,6 +565,7 @@ def index() -> rx.Component:
                     _account_card(),
                     _risk_card(),
                     _settings_card(),
+                    _indicator_card(),
                     spacing="3",
                     wrap="wrap",
                     width="100%",
