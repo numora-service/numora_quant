@@ -15,25 +15,21 @@ Params = rx.State.router.page.params.get("tab", "No slug found")
 
 def terminal_template( page: Callable[[], rx.Component] ) -> rx.components:
     
-    Terminal_Name={
-        "HYPE": "Hyperliquid",
-        "ASTER": "Aster"
-    }
-    Terminal_Theme={
-        "HYPE": "jade",
-        "ASTER": "gold"
-    }
+    Terminal_Name   = "Numora"
+    Terminal_Theme  = "jade"
  
     return rx.theme(
         rx.grid(
             rx.container(
                 
                 rx.vstack(
-                     rx.image(
-                        src= '/HYPE.png',
-                        width="auto", 
+                    # Lambang sementara (inisial Numora Quant), pengganti logo exchange.
+                    rx.center(
+                        rx.text("NQ", size="6", weight="bold", color=rx.color("accent", 11)),
+                        width="75px",
                         height="75px",
                         border_radius="100%",
+                        background=rx.color("accent", 3),
                     ),
                 
                      # rx.spacer(spacing='0'),
@@ -59,7 +55,7 @@ def terminal_template( page: Callable[[], rx.Component] ) -> rx.components:
             rx.grid(
                 rx.grid(
                     rx.heading(
-                        rx.cond( terminal_template_state.segment_params[-1] == "", Terminal_Name["HYPE"] + " Terminal", f'{terminal_template_state.Heading}'),
+                        rx.cond( terminal_template_state.segment_params[-1] == "", Terminal_Name + " Terminal", f'{terminal_template_state.Heading}'),
                         as_ = "h1",
                         size="8",
                         weight="bold",
@@ -94,5 +90,5 @@ def terminal_template( page: Callable[[], rx.Component] ) -> rx.components:
     ),
  
     
-        accent_color=Terminal_Theme["HYPE"],    
+        accent_color=Terminal_Theme,    
     )

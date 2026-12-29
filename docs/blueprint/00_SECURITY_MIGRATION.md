@@ -2,7 +2,7 @@
 
 ## ⚠️ Status Sekarang
 File `config.json` di root repo **publik di GitHub** dan berisi:
-- `secret_key`: `0xd6408d253b3c48ea86f87d72e2a3956b7ad442307f96a33b3c930b8ee0cc0c67`
+- `secret_key`: `<dihapus dari dokumen 29 Des 2026; nilainya masih ada di riwayat git, anggap bocor>`
 - `account_address`: `0xA38084Eaee0AB2CC6385C5512460539aE75Fd28e`
 
 Walaupun ini mungkin wallet testnet, **anggap sudah bocor** — kunci yang sudah pernah di-push ke git publik tidak akan pernah benar-benar aman lagi, bahkan setelah dihapus dari working tree (history git tetap menyimpannya).
@@ -67,7 +67,7 @@ httpx
 ### 6. Verifikasi
 ```bash
 git log --all --full-history -- config.json   # harus kosong setelah filter-repo
-grep -rn "0xd6408d" .                          # harus 0 hasil
+grep -rn "<awal kunci lama>" .                          # harus 0 hasil
 ```
 
 ---

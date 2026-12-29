@@ -117,9 +117,11 @@ class BinanceAPI(DataSource):
             raise DataSourceError(f"Timeframe '{timeframe}' tidak didukung")
 
         base = self._base_url(derivative)
-        path = "/api/v3/klines" if derivative == "spot" else (
-            "/fapi/v1/klines" if derivative == "usdm" else "/dapi/v1/klines"
-        )
+        path = {
+            _BASE_URL_SPOT: "/api/v3/klines",
+            _BASE_URL_USDM: "/fapi/v1/klines",
+            _BASE_URL_COINM: "/dapi/v1/klines",
+        }[base]
         url = f"{base}{path}"
 
         # Konversi window ke milisecond UTC.
@@ -200,7 +202,7 @@ class BinanceAPI(DataSource):
         if not rows:
             empty = pd.DataFrame(columns=[
                 "datetime", "open", "high", "low", "close", "volume",
-                "taker_buy_base_asset_volume", "trades", "symbol", "timeframe",
+                "taker_buy_base_asset_volume", "number_of_trades", "trades", "symbol", "timeframe",
             ])
             return validate_ohlcv(empty, strict=False)
 
@@ -222,9 +224,11 @@ class BinanceAPI(DataSource):
         df["symbol"] = df["symbol"].astype("category")
         df["timeframe"] = df["timeframe"].astype("category")
 
+        df["number_of_trades"] = df["number_of_trades"].astype("int64")
+
         keep = [
             "datetime", "open", "high", "low", "close", "volume",
-            "taker_buy_base_asset_volume", "trades", "symbol", "timeframe",
+            "taker_buy_base_asset_volume", "number_of_trades", "trades", "symbol", "timeframe",
         ]
         df = df[keep]
 

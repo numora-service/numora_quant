@@ -84,7 +84,7 @@ def _resolve_source(source: str) -> DataSource:
         return BinanceAPI()
     raise DataSourceError(
         f"Sumber '{source}' belum diimplementasi. "
-        "Tersedia: 'binance'. (hyperliquid/aster/binance_vision menyusul)"
+        "Tersedia: 'binance'. (aster/binance_vision menyusul)"
     )
 
 

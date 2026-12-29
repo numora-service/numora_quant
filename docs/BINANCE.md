@@ -1,0 +1,118 @@
+# Binance: fakta yang dipakai kode dan sumbernya
+
+Semua angka di halaman ini diambil dari dokumentasi resmi Binance pada **29 Des 2026**. Binance mengubah
+detailnya dari waktu ke waktu, jadi cek ulang tautannya sebelum mengubah `io/binance_endpoints.py`
+(konstanta `CHECKED_ON` di file itu mencatat tanggal pengecekan terakhir).
+
+Kode di M1 hanya memakai endpoint publik. Tidak ada API key yang dibaca, diminta, atau disimpan.
+
+## Alamat
+
+| Nama di kode | REST | WebSocket | Catatan |
+|---|---|---|---|
+| `futures` | `https://fapi.binance.com` | `wss://fstream.binance.com` + jalur `/market` | USD-M, pasar utama |
+| `futures_testnet` | `https://demo-fapi.binance.com` | `wss://demo-fstream.binance.com` | jalur `/market` di testnet belum terverifikasi |
+| `spot` | `https://api.binance.com` | `wss://stream.binance.com:9443` | |
+| `spot_data` | `https://data-api.binance.vision` | `wss://data-stream.binance.vision` | hanya data pasar publik |
+| `spot_testnet` | `https://testnet.binance.vision/api` | `wss://stream.testnet.binance.vision` | |
+
+Arsip bulk: `https://data.binance.vision/data/{futures/um|spot}/daily/klines/{SIMBOL}/{tf}/{SIMBOL}-{tf}-{YYYY-MM-DD}.zip`,
+dengan file `.CHECKSUM` (SHA-256) di sampingnya.
+
+Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
+[Spot REST](https://developers.binance.com/en/docs/products/spot/rest-api),
+[Spot WebSocket](https://developers.binance.com/en/docs/products/spot/web-socket-streams),
+[Spot Testnet](https://developers.binance.com/en/docs/products/spot/testnet/general-info).
+
+## REST: klines dan batas pemakaian
+
+| Hal | USD-M Futures | Spot |
+|---|---|---|
+| Endpoint klines | `GET /fapi/v1/klines` | `GET /api/v3/klines` |
+| `limit` bawaan / maksimum | 500 / 1500 | 500 / 1000 |
+| Bobot klines | 1 (limit < 100), 2 (< 500), 5 (<= 1000), 10 (> 1000) | 2 |
+| Batas bobot per menit (contoh di dokumentasi) | 2400 | 6000 |
+| `aggTrades` (belum dipakai kode) | bobot 20, maks 1000, hanya 48 jam terakhir, rentang < 1 jam | bobot 4 |
+
+- Batas dihitung per alamat IP. Pemakaian berjalan dikirim di header `X-MBX-USED-WEIGHT-1M`.
+- HTTP 429 = batas terlampaui, wajib mundur. HTTP 418 = IP diblokir (2 menit sampai 3 hari) karena terus
+  mengirim setelah 429. Spot mengirim header `Retry-After`; halaman futures tidak menyebutnya, jadi client
+  memakainya bila ada dan memakai jeda bertingkat bila tidak ada.
+- Batas yang sebenarnya dibaca dari `exchangeInfo` (`rateLimits`), bukan dari angka contoh di atas.
+- Kode error: -1121 simbol tidak sah, -1003 terlalu banyak permintaan.
+
+Yang dilakukan `BinanceRestClient`: menghitung bobot sebelum mengirim; bila pemakaian melewati 80% batas,
+menunggu sampai menit berikutnya; 429 ditunggu lalu dicoba lagi (maks 5 kali); 418 dan 451 langsung berhenti;
+gangguan jaringan dan 5xx dicoba lagi dengan jeda bertingkat. Halaman klines dibatasi 1000 candle agar bobot
+futures tetap 5 per permintaan.
+
+Sumber: [Market Data REST USD-M](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),
+[Market Data REST Spot](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market),
+[Error Codes](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code).
+
+## WebSocket
+
+- Futures dipecah menjadi tiga jalur: `/public` (bookTicker, depth), `/market` (aggTrade, markPrice, kline,
+  ticker, forceOrder), `/private` (data akun). Alamat lama tanpa jalur dimatikan 23 Apr 2026. Kline dan
+  aggTrade ada di `/market`.
+- Satu stream: `/ws/<stream>`. Beberapa stream: `/stream?streams=a/b`, pesannya dibungkus
+  `{"stream": ..., "data": ...}`. Nama simbol huruf kecil.
+- Futures: koneksi berlaku 24 jam, server mengirim ping tiap 3 menit dan memutus bila tanpa pong 10 menit,
+  maks 10 pesan masuk per detik, maks 1024 stream per koneksi.
+- Spot: ping tiap 20 detik, putus tanpa pong 1 menit, maks 5 pesan masuk per detik, 1024 stream,
+  300 koneksi per 5 menit per IP.
+- Kline diperbarui tiap 250 ms; `k.x = true` berarti candle sudah tutup. aggTrade tiap 100 ms.
+
+M1 hanya menyediakan penyusun alamat dan pembaca pesan (`io/binance_ws.py`), tanpa membuka koneksi.
+Koneksi, ping/pong, dan sambung ulang dikerjakan di M6 dan diuji lewat replay.
+
+Sumber: [Change Notice](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice),
+[Connect](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect),
+[Live Subscribing](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams),
+[WS Market Streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market).
+
+## Pipeline data
+
+```
+BinanceRestClient / binance_vision  ->  rows_to_frame  ->  buang candle belum tutup
+    ->  check_klines (rusak = ditolak)  ->  write_klines (atomik, tanpa dobel)  ->  laporan kualitas JSON
+```
+
+Perintah (sekali jalan, bukan proses 24/7):
+
+```bash
+python scripts/sync_binance.py --market futures --tf 1m                 # lanjut dari candle terakhir sampai sekarang
+python scripts/sync_binance.py --market futures --tf 1m --start 2026-12-27 --source vision   # dari arsip bulk
+python scripts/sync_binance.py --market futures --tf 1m --check         # periksa data tersimpan, tidak mengunduh
+python scripts/sync_binance.py --market spot --tf 1m --data-only-host   # spot lewat data-api.binance.vision
+```
+
+Kode keluar: 0 bersih, 1 gagal, 2 selesai tetapi ada temuan (gap, duplikat, urutan). Laporan terakhir
+disimpan di `{data_dir}/{SIMBOL}/analysis/quality/{pasar}_{tf}.json`.
+
+Cara membaca laporan kualitas:
+
+| Temuan | Arti | Akibat |
+|---|---|---|
+| `missing_candles`, `gaps` | candle yang seharusnya ada tetapi tidak ada | dilaporkan, tetap ditulis |
+| `duplicates`, `out_of_order` | waktu buka dobel atau mundur | dirapikan saat menulis |
+| `misaligned` | waktu buka tidak di kelipatan timeframe | data dianggap rusak, tidak ditulis |
+| `bad_ohlc`, `negative_volume`, `taker_gt_volume`, `nan_rows` | isi candle tidak masuk akal | data dianggap rusak, tidak ditulis |
+| `zero_volume` | candle tanpa transaksi | informasi saja |
+
+Format file tidak berubah: sama dengan yang ditulis pengunduh di UI (kolom, tipe, nama file tanggal UTC,
+file harian untuk timeframe di bawah 1d, file bulanan untuk 1d), sehingga `ParquetStore`, TPO, dan Volume
+Profile membacanya tanpa perubahan.
+
+## Keterbatasan yang diketahui
+
+- **HTTP 451 di lingkungan pengembangan.** `fapi.binance.com`, `demo-fapi.binance.com`, dan `api.binance.com`
+  menolak permintaan dari sandbox tempat kode ini ditulis ("Service unavailable from a restricted location").
+  Jadi REST futures, testnet futures, dan REST spot utama **belum pernah diuji terhadap server asli**; hanya
+  lewat sesi tiruan. Yang sudah diuji terhadap server asli: arsip `data.binance.vision` (futures dan spot) dan
+  REST `data-api.binance.vision` (spot). Verifikasi sisanya harus dijalankan di mesin pemilik.
+- Jalur `/market` untuk WebSocket testnet futures tidak disebut di dokumentasi; alamat testnet di
+  `stream_url` adalah asumsi sampai diuji di M6.
+- Arsip harian biasanya baru terbit keesokan harinya. Arsip yang belum terbit dilaporkan sebagai
+  "arsip belum terbit" dan candle-nya dihitung sebagai gap; ambil sisanya lewat `--source rest`.
+- Timeframe di atas 1d belum didukung penulisnya.

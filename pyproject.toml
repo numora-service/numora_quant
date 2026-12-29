@@ -1,0 +1,325 @@
+# Konfigurasi alat pengembangan Numora Quant.
+# File ini hanya berisi konfigurasi ruff, mypy, pytest, dan coverage.
+# Bukan konfigurasi packaging atau build.
+
+# ---------------------------------------------------------------------------
+# Ruff (lint dan format)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+extend-exclude = [
+  # Folder non-kode dan artefak Reflex.
+  ".web",
+  ".states",
+  "reflex.lock",
+  "_offline_data",
+  "uploaded_files",
+  "assets",
+  # File cadangan lama (nama berspasi). Bukan kode aktif.
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/Binance_Downloader_cmp Backup.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/parquete_manager backup.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_figures backup.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_opt backup.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_cmp_helper/TPO backup.py",
+]
+
+[tool.ruff.lint]
+# E/W: pycodestyle, F: pyflakes, I: urutan impor, B: bugbear, UP: pyupgrade.
+# UP dipakai karena hanya menambah 25 temuan di 3 kode aturan pada kode lama,
+# dan membuat kode baru memakai sintaks Python 3.14.
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Ini utang lint kode lama. Hapus barisnya saat file dirapikan.
+# Tiap baris hanya memuat kode aturan yang benar-benar dilanggar file itu.
+# Jangan menambah baris baru untuk kode baru.
+"numora_quant/_components/navigation/SideNav_cmp.py" = ["I001", "W291", "W292", "W293"]
+"numora_quant/_components/navigation/TabNav_cmp.py" = ["I001", "W292", "W293"]
+"numora_quant/_components/navigation/__init__.py" = ["W292"]
+"numora_quant/_components/__init__.py" = ["W291", "W292"]
+"numora_quant/_components/card/__init__.py" = ["F401", "W292"]
+"numora_quant/_components/card/portofolio_card_cmp.py" = ["E501", "F401", "I001", "UP035", "W291", "W292", "W293"]
+"numora_quant/_components/chart/__init__.py" = ["F401", "W292"]
+"numora_quant/_components/chart/numora_chart_cmp.py" = ["I001", "W291", "W292", "W293"]
+"numora_quant/_components/template/__init__.py" = ["F401", "F403", "I001", "W292"]
+"numora_quant/_components/template/_state.py" = ["I001", "W291", "W292", "W293"]
+"numora_quant/_components/template/terminal_template.py" = ["E501", "I001", "UP035", "W291", "W292", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/__init__.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/clustering.py" = ["UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/correlation.py" = ["UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/day_types.py" = ["B905", "E501", "E731", "E741"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/probability.py" = ["F401", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/analytics/volatility.py" = ["E741", "I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/api.py" = ["F401", "I001", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/__init__.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/_examples/ema.py" = ["I001", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/_examples/vwap.py" = ["E501"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/_tpo_compute.py" = ["E501", "E701", "E702", "F401", "I001", "UP037", "W291", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/aggression.py" = ["E501", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/footprint.py" = ["B905", "I001", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/mp_shape_classifier.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/price_level.py" = ["E701", "F841", "W291", "W292", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/registry.py" = ["E402", "F401", "I001", "UP035", "W291", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/tpo.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/tpo_historical.py" = ["E501", "E701", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/tpovp.py" = ["E501", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/features/volume_profile.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/io/binance_api.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/io/parquet_store.py" = ["W291", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/__init__.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/event_calendar.py" = ["B905"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/forward_return.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/mp_shape.py" = ["E741", "I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/volatility_regime.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/vp_context.py" = ["E702"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/broadcast.py" = ["UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/io.py" = ["I001", "UP035", "UP037"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/registry.py" = ["I001", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/labelers/run.py" = ["I001", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/normalize/__init__.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/resampler.py" = ["F401", "I001", "UP035"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_chart_loader.py" = ["E501"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_day_types.py" = ["B905", "E731"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_developing_align.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_drill_blocks.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_drilldown_segments.py" = ["E401", "E501", "F401", "I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_parquet_store_robust.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap2.py" = ["E501", "F401", "I001", "W293"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap4.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap6.py" = ["F401"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap7.py" = ["I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_profile_layout.py" = ["B905", "E501", "I001"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_seasonal_store.py" = ["F811"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_seasonality.py" = ["E501", "F811"]
+"numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_volatility.py" = ["E501", "E731"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/Binance_Downloader_cmp.py" = ["E501", "F541", "F811", "F841", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/Upload_cmp.py" = ["E501", "F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/feature_adapter.py" = ["F401", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/gmm_store.py" = ["B905"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/parquete_manager.py" = ["E501", "F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/seasonal_store.py" = ["B905"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/vol_store.py" = ["B905", "E501"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/chart_plotly.py" = ["F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/chart_settings_panel.py" = ["E501"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/charting1.py" = ["F401", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/composite_chart.py" = ["B007", "E402", "E501", "E722", "F401", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/feature_picker.py" = ["E501", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/labeler_picker.py" = ["I001"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/ml_gmm.py" = ["B006", "B007", "B905", "E501", "E731", "I001"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/ml_vol.py" = ["B006", "B905", "E501", "E731"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/only_chart.py" = ["E402", "E501", "F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_BTC_chart_cmp.py" = ["E501", "F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_calendar_cmp.py" = ["E501", "E722", "F401", "I001", "UP035", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_cmp.py" = ["E501", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_figures.py" = ["B006", "B905", "E501", "F401", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_opt.py" = ["B006", "B008", "B023", "E501", "E741", "F401", "F541", "F841", "I001", "UP035", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_lab.py" = ["E741", "I001", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/seasonal_research.py" = ["B905", "E501", "I001"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/test_chart.py" = ["F541", "I001", "UP006", "UP035", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/tutorial_cmp.py" = ["I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_data_mining_state.py" = ["I001", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_data_states.py" = ["F401", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_research_states.py" = ["E501", "E722", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/_tutorial_state.py" = ["E741", "F401", "I001"]
+"numora_quant/_quant_core_visual/_1_data_n_research/figures/candle_style.py" = ["B905"]
+"numora_quant/_quant_core_visual/_1_data_n_research/figures/profile_layout.py" = ["B905", "E501"]
+"numora_quant/_quant_core_visual/_1_data_n_research/figures/session_shapes.py" = ["B023", "B905", "E501", "E731", "E741"]
+"numora_quant/_quant_core_visual/_1_data_n_research/figures/tpo_figures.py" = ["B007", "B023", "B905", "E501", "E701", "E731", "F401", "F841", "I001", "W291", "W293"]
+"numora_quant/_quant_core_visual/_1_data_n_research/index.py" = ["E501", "F401", "I001", "W291", "W292", "W293"]
+"numora_quant/_quant_core_visual/_2_strategy/index.py" = ["I001", "W291", "W292"]
+"numora_quant/_quant_core_visual/_3_backtest_n_optimizing/index.py" = ["I001", "W292", "W293"]
+"numora_quant/_quant_core_visual/_4_execution_n_paper_trade/index.py" = ["I001", "W292", "W293"]
+"numora_quant/_quant_core_visual/_5_evaluation/index.py" = ["I001", "W292", "W293"]
+"numora_quant/_quant_core_visual/__init__.py" = ["F403"]
+"numora_quant/index.py" = ["F401", "I001"]
+"numora_quant/numora_quant.py" = ["E501", "F401", "F811", "I001", "W291", "W292", "W293"]
+"rxconfig.py" = ["W292"]
+"scripts/diagnose_loader.py" = ["I001"]
+"scripts/diagnose_mei.py" = ["I001"]
+"scripts/find_stale_cache.py" = ["E702", "I001"]
+
+[tool.ruff.format]
+# Kode lama tidak diformat ulang secara massal. Daftar di bawah berisi file lama yang
+# belum berformat ruff (utang format). File baru di folder mana pun otomatis diperiksa.
+# Hapus barisnya setelah file dirapikan dengan "ruff format <file>". Jangan menambah baris.
+exclude = [
+  # Blok kode di Markdown tidak ikut diformat.
+  "*.md",
+  "numora_quant/_components/navigation/SideNav_cmp.py",
+  "numora_quant/_components/navigation/TabNav_cmp.py",
+  "numora_quant/_components/navigation/__init__.py",
+  "numora_quant/_components/__init__.py",
+  "numora_quant/_components/card/__init__.py",
+  "numora_quant/_components/card/portofolio_card_cmp.py",
+  "numora_quant/_components/chart/__init__.py",
+  "numora_quant/_components/chart/numora_chart_cmp.py",
+  "numora_quant/_components/template/__init__.py",
+  "numora_quant/_components/template/_state.py",
+  "numora_quant/_components/template/terminal_template.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/__init__.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/clustering.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/correlation.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/day_types.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/probability.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/seasonality.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/analytics/volatility.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/api.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/cache.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/_examples/vwap.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/_tpo_compute.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/aggression.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/footprint.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/mp_shape_classifier.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/price_level.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/registry.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/tpo.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/tpo_historical.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/features/tpovp.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/io/binance_api.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/io/parquet_store.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/__init__.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/event_calendar.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/forward_return.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/manual_overlay.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/mp_shape.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/triple_barrier.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/volatility_regime.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/_examples/vp_context.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/broadcast.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/io.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/registry.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/labelers/run.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/normalize/schema.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/resampler.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_chart_loader.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_day_types.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_developing_align.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_drill_blocks.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_drilldown_segments.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_parquet_store_robust.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap2.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap3.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap4.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_pillar1_tahap7.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_profile_layout.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_seasonal_store.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_seasonality.py",
+  "numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_volatility.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/Binance_Downloader_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/Upload_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/chart_loader.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/feature_adapter.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/gmm_store.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/parquete_manager.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/seasonal_store.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/data_cmp/data_cmp_helper/vol_store.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/chart_plotly.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/chart_settings_panel.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/charting1.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/composite_chart.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/feature_picker.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/labeler_picker.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/ml_gmm.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/ml_vol.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/only_chart.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_BTC_chart_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_calendar_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_figures.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_chart_opt.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/research_lab.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/seasonal_research.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/test_chart.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/tutorial_cmp.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_data_mining_state.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_data_states.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_research_states.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/_tutorial_state.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/figures/candle_style.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/figures/figure_batch.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/figures/profile_layout.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/figures/session_shapes.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/figures/tpo_figures.py",
+  "numora_quant/_quant_core_visual/_1_data_n_research/index.py",
+  "numora_quant/_quant_core_visual/_2_strategy/index.py",
+  "numora_quant/_quant_core_visual/_3_backtest_n_optimizing/index.py",
+  "numora_quant/_quant_core_visual/_4_execution_n_paper_trade/index.py",
+  "numora_quant/_quant_core_visual/_5_evaluation/index.py",
+  "numora_quant/index.py",
+  "numora_quant/numora_quant.py",
+  "rxconfig.py",
+  "scripts/check_parquet_gaps.py",
+  "scripts/diagnose_loader.py",
+  "scripts/diagnose_mei.py",
+  "scripts/find_stale_cache.py",
+]
+
+# ---------------------------------------------------------------------------
+# Mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.14"
+# "mypy" tanpa argumen hanya memeriksa lapisan kalkulasi. UI Reflex tidak diperiksa.
+files = ["numora_quant/_quant_core_calculation"]
+explicit_package_bases = true
+ignore_missing_imports = true
+warn_unused_configs = true
+# Kode baru wajib bertipe lengkap.
+disallow_untyped_defs = true
+
+# UI Reflex ikut terbaca lewat impor, tetapi errornya tidak dilaporkan.
+[[tool.mypy.overrides]]
+module = ["numora_quant._quant_core_visual.*"]
+follow_imports = "silent"
+
+# Ini utang tipe kode lama. Hapus modulnya dari daftar saat errornya dibereskan.
+[[tool.mypy.overrides]]
+module = [
+  "numora_quant._quant_core_calculation._1_data_n_research.analytics.day_types",
+  "numora_quant._quant_core_calculation._1_data_n_research.analytics.volatility",
+  "numora_quant._quant_core_calculation._1_data_n_research.api",
+  "numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.tpo_historical",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.tpovp",
+  "numora_quant._quant_core_calculation._1_data_n_research.labelers._examples.mp_shape",
+]
+ignore_errors = true
+
+# Fungsi tanpa type hints ditolak di seluruh lapisan kalkulasi (lihat disallow_untyped_defs di atas).
+# Pengecualian: file tes, dan modul lama di bawah ini (utang; hapus dari daftar saat diberi type hints).
+[[tool.mypy.overrides]]
+module = [
+  "numora_quant._quant_core_calculation.*.tests.*",
+  "numora_quant._quant_core_calculation._1_data_n_research.analytics.seasonality",
+  "numora_quant._quant_core_calculation._1_data_n_research.cache",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.aggression",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.footprint",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.price_level",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.registry",
+  "numora_quant._quant_core_calculation._1_data_n_research.features.tpo",
+  "numora_quant._quant_core_calculation._1_data_n_research.io.parquet_store",
+  "numora_quant._quant_core_calculation._1_data_n_research.labelers.registry",
+]
+disallow_untyped_defs = false
+
+# ---------------------------------------------------------------------------
+# Pytest dan coverage
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+pythonpath = ["."]
+norecursedirs = [
+  ".*", "*.egg", "build", "dist", "node_modules", "venv",
+  "_offline_data", "uploaded_files", "assets",
+]
+
+[tool.coverage.run]
+# Coverage hanya aktif saat pytest dijalankan dengan --cov.
+source = ["numora_quant/_quant_core_calculation"]
+omit = ["*/tests/*"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 60
+show_missing = true
+skip_covered = true

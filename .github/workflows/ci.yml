@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Lint, Tipe, dan Tes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # Checkout penuh (tanpa sparse checkout) karena tes membaca file parquet di repo.
+      - name: Checkout repositori
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Siapkan Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Pasang dependensi
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint (ruff check)
+        run: ruff check .
+
+      - name: Periksa format (ruff format)
+        run: ruff format --check .
+
+      - name: Periksa tipe (mypy)
+        run: mypy
+
+      - name: Jalankan tes dengan cakupan (pytest --cov)
+        run: pytest --cov
+
+      - name: Uji impor aplikasi
+        run: python -c "import numora_quant.numora_quant"

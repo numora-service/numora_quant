@@ -2,7 +2,7 @@
 Schema & Validator untuk Pilar 1 - Data Engineering & Research.
 
 Modul ini adalah SATU-SATUNYA sumber kebenaran tentang bentuk DataFrame
-yang sah di Numora Quant. Semua sumber data (Binance, Hyperliquid, Aster,
+yang sah di Numora Quant. Semua sumber data (Binance, Aster,
 upload manual) WAJIB melewati validator di sini sebelum disimpan ke parquet
 atau dipakai oleh pilar lain.
 

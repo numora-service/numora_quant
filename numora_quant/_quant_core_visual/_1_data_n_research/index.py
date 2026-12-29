@@ -17,6 +17,8 @@ from ._components.research_cmp.research_lab             import research_lab_sect
 # from ._components.research_cmp.research_BTC_chart_cmp   import research_BTC_chart_cmp
 
 from ._research_states import Research_State
+from ._components.research_cmp.seasonal_research        import seasonal_research
+from ._components.research_cmp.ml_vol                  import machine_learning_tab
 # from ._data_states import Data_State_Parquete_Getter
 
 
@@ -172,6 +174,8 @@ def index() -> rx.Component:
             terminal_template_state.tab_params,
             ("data",        Tab_Data()),
             ("research",    Tab_Research()),
+            ("seasonal",    seasonal_research()),
+            ("machine_learning", machine_learning_tab()),
            
             rx.text("Not Found"),
         ),

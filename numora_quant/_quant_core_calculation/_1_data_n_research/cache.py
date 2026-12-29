@@ -32,6 +32,8 @@ from typing import Any
 
 import pandas as pd
 
+from .io.parquet_store import files_in_window
+
 
 # =============================================================================
 #  KEY BUILDER
@@ -156,7 +158,7 @@ class FeatureCache:
         if not source_dir.exists():
             return False  # tidak ada source folder — biar cache tetap dipakai
 
-        for p in source_dir.glob("*.parquet"):
+        for p in files_in_window(source_dir, s_dt, e_dt):
             # Filter file yang berada dalam window window [start, end).
             try:
                 day = pd.to_datetime(p.stem, utc=True, errors="coerce")

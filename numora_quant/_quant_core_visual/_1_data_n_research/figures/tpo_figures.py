@@ -15,6 +15,8 @@ Catatan:
 """
 
 import pandas as pd
+from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import footprint_candle_shapes
+from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import session_median
 import string
 import numpy as np
 import plotly.graph_objects as go
@@ -26,20 +28,125 @@ from numora_quant._quant_core_calculation._1_data_n_research.features.price_leve
 )
 
 
+DASH_STYLES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+
+
+def _hex_rgba(color: str, opacity: float) -> str:
+    c = (color or "#ffffff").lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    try:
+        r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    except (ValueError, IndexError):
+        r, g, b = 255, 255, 255
+    return f"rgba({r},{g},{b},{max(0.0, min(1.0, float(opacity))):.2f})"
+
+
+def line_style(styles, kind, color, width, dash, keep_color: bool = False) -> dict:
+    """Gaya garis POC/VAH/VAL. styles = {"POC": {color, opacity, width, dash}, ...} atau None.
+
+    styles None -> gaya bawaan. keep_color=True (garis per sisi Bull/Bear) mempertahankan
+    warna sisi (termasuk opacity-nya), hanya ketebalan/bentuk yang mengikuti pengaturan.
+    """
+    st = (styles or {}).get(kind) if kind else None
+    if not st:
+        return dict(color=color, width=width, dash=dash)
+    dash_ = st.get("dash", dash)
+    if dash_ not in DASH_STYLES:
+        dash_ = dash
+    out_color = color if keep_color else _hex_rgba(st.get("color", "#ffffff"), st.get("opacity", 1.0))
+    return dict(color=out_color, width=float(st.get("width", width)), dash=dash_)
+
+
+def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list]:
+    """Imbalance diagonal footprint. Level harga urut naik.
+
+    Bearish di P: Bear[P] >= ratio x Bull[P+1]. Bullish di P: Bull[P] >= ratio x Bear[P-1].
+    Kedua sisi pembanding harus bervolume (> 0).
+    """
+    n = min(len(bear), len(bull))
+    bear_flags = [i < n - 1 and bear[i] > 0 and bull[i + 1] > 0 and bear[i] >= ratio * bull[i + 1] for i in range(n)]
+    bull_flags = [i > 0 and bull[i] > 0 and bear[i - 1] > 0 and bull[i] >= ratio * bear[i - 1] for i in range(n)]
+    return bear_flags, bull_flags
+
+
+def imbalance_zones(item: dict, ratio: float, end_time) -> list[tuple]:
+    """Zona imbalance developing satu sesi: (sisi, harga, waktu_mulai, waktu_akhir).
+
+    Tiap bracket TPO, volume Bear/Bull diakumulasi lalu dicek diagonal. Zona dimulai
+    pada bracket imbalance terbentuk, berakhir pada bracket saat kondisinya hilang,
+    atau di akhir sesi bila tidak pernah hilang.
+    """
+    prices = item.get("Price_Index", [])
+    n = len(prices)
+    events: dict = {}
+    rows = zip(item.get("TPO_Positions", []), item.get("TPO_Positions_Bear_Vol", []),
+               item.get("TPO_Positions_Bull_Vol", []))
+    for i, (times, bears, bulls) in enumerate(rows):
+        for t, br, bl in zip(times, bears, bulls):
+            events.setdefault(pd.to_datetime(t), []).append((i, br, bl))
+    bear, bull = [0.0] * n, [0.0] * n
+    open_at: dict = {}
+    zones = []
+    for t in sorted(events):
+        for i, br, bl in events[t]:
+            bear[i] += br
+            bull[i] += bl
+        for side, flags in zip(("bear", "bull"), diagonal_imbalance(bear, bull, ratio)):
+            for i, flag in enumerate(flags):
+                key = (side, i)
+                if flag and key not in open_at:
+                    open_at[key] = t
+                elif not flag and key in open_at:
+                    zones.append((side, prices[i], open_at.pop(key), t))
+    end = pd.to_datetime(end_time)
+    zones += [(side, prices[i], t0, end) for (side, i), t0 in open_at.items()]
+    return zones
+
+
+def Imbalance_Zone_Figure(target_fig: go.Figure, results: list, ratio: float, session_minutes: float,
+                          colors: dict | None = None) -> go.Figure:
+    """Kotak zona imbalance di chart harga: merah = bearish, hijau = bullish."""
+    fill = {"bear": "rgba(239,83,80,0.22)", "bull": "rgba(38,166,154,0.22)"}
+    edge = {"bear": "rgba(239,83,80,0.85)", "bull": "rgba(38,166,154,0.85)"}
+    for side in ("bear", "bull"):
+        if colors and colors.get(side):
+            fill[side], edge[side] = _hex_rgba(colors[side], 0.22), _hex_rgba(colors[side], 0.85)
+    shapes = []
+    for item in results or []:
+        prices = item.get("Price_Index", [])
+        if len(prices) < 2:
+            continue
+        tick = abs(prices[1] - prices[0])
+        end = pd.to_datetime(item["Anchor_Time"]) + pd.Timedelta(minutes=session_minutes)
+        for side, price, t0, t1 in imbalance_zones(item, ratio, end):
+            if t1 <= t0:
+                continue
+            shapes.append(dict(type="rect", name="imbalance", xref="x", yref="y", x0=t0, x1=t1,
+                               y0=price - tick, y1=price, fillcolor=fill[side], layer="below",
+                               line=dict(color=edge[side], width=1)))
+    for shape in shapes:
+        target_fig.add_shape(**shape)
+    return target_fig
+
+
 def format_vol(v):
     if v == 0: return "0"
     if v >= 1000: return f"{v/1000:.2f} K"
     return str(int(v))
 
 
-def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, col_index:int=1)->go.Figure:
+def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:float = 24, col_index:int=1, Block_Minutes:float|None=None, Combine_VP:bool=True, styles=None, imbalance_ratio: float = 3.0,
+               place=None, boxes: bool = False)->go.Figure:
     
     fig                 = target_fig
     loop_int            = Hours_Segment
-    MAX_TPO_WIDTH_MS    = ((Hours_Segment * 60) / 48) * 60000 
+    # Lebar satu huruf TPO. Default lama: segmen / 48. Untuk drill-down (segmen
+    # pendek) Block_Minutes dikirim eksplisit supaya sama dengan blok di compute.
+    MAX_TPO_WIDTH_MS    = (Block_Minutes if Block_Minutes else ((Hours_Segment * 60) / 48)) * 60000
     
-    # 💡 IMBALANCE RATIO (Rekomendasi Institusi: 3.0 / 300%)
-    IMBALANCE_RATIO     = 3.0 
+    # 💡 IMBALANCE RATIO (bawaan 3.0 / 300%, bisa diatur dari setting chart)
+    IMBALANCE_RATIO     = float(imbalance_ratio)
     MIN_VOL_THRESHOLD   = 1.0 
     
     def format_vol(v):
@@ -82,11 +189,20 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                 
             bar_thickness = tick_size * 1
             max_profile_value = max(tpo_counts) if tpo_counts else 0
-            max_width_time  = Anchor_Time + pd.Timedelta(milliseconds=MAX_TPO_WIDTH_MS * max_profile_value)
+            start_time = Anchor_Time
+            if place:       # tata letak berjarak: huruf TPO mengisi kotak di samping candle
+                start_time, room_ms, line_from, line_to = place(Anchor_Time, Hours_Segment * 60)
+                MAX_TPO_WIDTH_MS = room_ms / max(max_profile_value, 1)
+            max_width_time  = start_time + pd.Timedelta(milliseconds=MAX_TPO_WIDTH_MS * max_profile_value)
             
             vah, val, poc, vp_poc = tpo_item['TPO_Vah'], tpo_item['TPO_Val'], tpo_item['TPO_Poc'], tpo_item['VP_Poc']
             tpo_colors = [ 'rgba(242, 255, 56, 0.5)' if price == vp_poc else 'rgba(255, 255, 255, 0.5)' if price == poc else 'rgba(46, 139, 87, 0.3)' if val <= price <= vah  else 'rgba(54, 60, 78, 0.3)' for price in profile_prices]
             y_shifted = [price - (tick_size/2) for price in profile_prices]
+            plain_boxes = boxes and not Combine_VP     # sama dengan Kotak TPO di Machine Learning
+            if plain_boxes:
+                tpo_colors = ['rgba(242, 255, 56, 0.65)' if price == poc else
+                              'rgba(46, 139, 87, 0.55)' if val <= price <= vah else 'rgba(120, 130, 160, 0.40)'
+                              for price in profile_prices]
             
             x_widths, x_bases, y_prices, c_colors, text_arrays = [], [], [], [], []
             
@@ -100,14 +216,17 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                 cum_bull = 0.0
                 
                 for i in range(int(tpo_count)):
-                    x_pos = Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) # Distribusi
+                    x_pos = start_time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) # Distribusi
                     # x_pos = pd.to_datetime(pos_arr[i]) if i < len(pos_arr) else Anchor_Time + pd.Timedelta(milliseconds=(MAX_TPO_WIDTH_MS * i)) # candle
                     
                     cum_bear += bear_arr[i] if i < len(bear_arr) else 0.0
                     cum_bull += bull_arr[i] if i < len(bull_arr) else 0.0
                     
-                    diag_bear_below, _ = get_cum_vols_up_to(idx - 1, x_pos) 
-                    _, diag_bull_above = get_cum_vols_up_to(idx + 1, x_pos) 
+                    # Developing: pembanding diagonal dipotong pada WAKTU huruf TPO ini
+                    # terbentuk (pos_arr), bukan posisi gambarnya (x_pos).
+                    t_letter = pd.to_datetime(pos_arr[i]) if i < len(pos_arr) else x_pos
+                    diag_bear_below, _ = get_cum_vols_up_to(idx - 1, t_letter)
+                    _, diag_bull_above = get_cum_vols_up_to(idx + 1, t_letter)
                     
                     final_color = default_color
                     is_bull_imb = False
@@ -130,6 +249,10 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                                 is_bear_imb = True
                     # ====================================================================
 
+                    if not Combine_VP:
+                        # TPO polos: tanpa pewarnaan imbalance & tanpa teks volume
+                        is_bull_imb = is_bear_imb = False
+
                     if is_bull_imb and not is_bear_imb:
                         final_color = 'rgba(38, 166, 154, 0.85)' # Hijau Solid
                     elif is_bear_imb and not is_bull_imb:
@@ -137,12 +260,13 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                     elif is_bull_imb and is_bear_imb:
                         final_color = 'rgba(156, 39, 176, 0.85)' # Ungu
 
-                    x_bases.append(x_pos)
+                    # Kotak TPO: ada celah antar huruf supaya tiap periode terlihat sendiri
+                    x_bases.append(x_pos + pd.Timedelta(milliseconds=MAX_TPO_WIDTH_MS * 0.1) if boxes else x_pos)
                     y_prices.append(price_level)
                     c_colors.append(final_color)
-                    x_widths.append(MAX_TPO_WIDTH_MS)
+                    x_widths.append(MAX_TPO_WIDTH_MS * (0.8 if boxes else 1.0))
                     
-                    if (cum_bear + cum_bull) >= MIN_VOL_THRESHOLD:
+                    if Combine_VP and (cum_bear + cum_bull) >= MIN_VOL_THRESHOLD:
                         text_arrays.append(f"{format_vol(cum_bear)} | {format_vol(cum_bull)}")
                     else:
                         text_arrays.append("") 
@@ -153,7 +277,7 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
                     x       = x_widths,      
                     base    = x_bases,    
                     y       = y_prices,      
-                    width   = tick_size * 0.95, 
+                    width   = tick_size * (0.8 if boxes else 0.95), 
                     
                     marker=dict(color=c_colors),
                     hoverinfo='skip',
@@ -174,13 +298,15 @@ def TPO_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24, c
             
             max_width_line_shape = Anchor_Time + pd.Timedelta(milliseconds=(loop_int * 60 * 60000 ))
             
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=max_width_time, x1=max_width_line_shape, y0=Line_POC, y1=Line_POC, line=dict(color="rgba(255, 255, 255, 0.7)", width=1))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAH , y1=Line_VAH , line=dict(color="rgba(224, 137, 237, 0.7)", width=1, dash="dot"))
-            fig.add_shape(type="line", xref="x1", yref="y1", x0=Anchor_Time, x1=max_width_line_shape, y0=Line_VAL , y1=Line_VAL , line=dict(color="rgba(150, 237, 137, 0.7)", width=1, dash="dot"))
+            poc_from, lines_from, lines_to = ((line_from, line_from, line_to) if place
+                                              else (max_width_time, Anchor_Time, max_width_line_shape))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=poc_from, x1=lines_to, y0=Line_POC, y1=Line_POC, line=line_style(styles, "POC", "#F2FF38" if plain_boxes else "rgba(255, 255, 255, 0.7)", 1, "solid"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=lines_from, x1=lines_to, y0=Line_VAH , y1=Line_VAH , line=line_style(styles, "VAH", "rgba(224, 137, 237, 0.7)", 1, "dot"))
+            fig.add_shape(type="line", xref="x1", yref="y1", x0=lines_from, x1=lines_to, y0=Line_VAL , y1=Line_VAL , line=line_style(styles, "VAL", "rgba(150, 237, 137, 0.7)", 1, "dot"))
             
             df_dev = tpo_item.get("TPO_Developing")
             if df_dev is not None and not df_dev.empty:
-                Line_Mid = df_dev['tpo_mid']
+                Line_Mid = df_dev['tpo_mid'] - tick_size / 2   # tengah kotak harga, sama dengan POC
                 fig.add_trace(go.Scatter(
                         x=df_dev['datetime'], 
                         y=Line_Mid,
@@ -386,7 +512,439 @@ def VP_Figure(target_fig:go.Figure, tpo_results:list, Hours_Segment:int = 24 )->
 
 
 
-def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2) -> go.Figure:
+def Developing_Figure(target_fig: go.Figure, tpo_results: list, show_tpo: bool = False, show_vp: bool = False, col_index: int = 1, vp_split: bool = False,
+                      show_bull: bool = False, show_bear: bool = False, show_median: bool = False, styles=None) -> go.Figure:
+    """Garis developing POC / VAH / VAL per segmen (step, berubah tiap menit).
+
+    TPO : POC putih, VAH ungu, VAL hijau (solid tipis).
+    VP  : POC kuning, VAH merah muda, VAL hijau muda (putus-putus).
+    Data berasal dari item["TPO_Developing"] (dihitung di Ultra_TPO).
+    """
+    fig = target_fig
+    series = {
+        "tpo": (("tpo_poc", "Dev TPO POC", "rgba(255,255,255,0.95)", "solid"),
+                ("tpo_vah", "Dev TPO VAH", "rgba(224,137,237,0.95)", "solid"),
+                ("tpo_val", "Dev TPO VAL", "rgba(150,237,137,0.95)", "solid")),
+        "vp":  (("vp_poc",  "Dev VP POC",  "rgba(242,255,56,0.95)",  "dash"),
+                ("vp_vah",  "Dev VP VAH",  "rgba(255,138,128,0.95)", "dash"),
+                ("vp_val",  "Dev VP VAL",  "rgba(128,222,234,0.95)", "dash")),
+        "bear": (("vpbear_poc", "Dev Bear POC", "rgba(255,167,38,0.95)", "solid"),
+                 ("vpbear_vah", "Dev Bear VAH", "rgba(239,83,80,0.95)",  "solid"),
+                 ("vpbear_val", "Dev Bear VAL", "rgba(171,71,188,0.95)", "solid")),
+        "bull": (("vpbull_poc", "Dev Bull POC", "rgba(255,167,38,0.95)", "solid"),
+                 ("vpbull_vah", "Dev Bull VAH", "rgba(38,166,154,0.95)", "solid"),
+                 ("vpbull_val", "Dev Bull VAL", "rgba(171,71,188,0.95)", "solid")),
+        "median": (("tpo_median", "Dev TPO Median", "rgba(0,229,255,0.95)", "solid"),),
+    }
+    # vp_split (lama) = Bull + Bear sekaligus
+    show_bull = show_bull or (show_vp and vp_split)
+    show_bear = show_bear or (show_vp and vp_split)
+    kinds = [k for k, on in (("tpo", show_tpo), ("vp", show_vp and not vp_split), ("bear", show_bear),
+                             ("bull", show_bull), ("median", show_median)) if on]
+    for item in tpo_results:
+        df = item.get("TPO_Developing")
+        if df is None or len(df) == 0:
+            continue
+        # Kotak harga p menempati [p - tick, p]: samakan dengan garis statis
+        # (POC di tengah kotak, VAH di tepi atas, VAL di tepi bawah). Median = harga asli.
+        prices = item.get("Price_Index") or []
+        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else float(item.get("row_size") or 0)
+        shift = {"poc": tick / 2, "median": 0.0, "vah": 0.0, "val": tick}
+        for kind in kinds:
+            for col, name, color, dash in series[kind]:
+                if col not in df.columns:
+                    continue
+                kind_ = {"poc": "POC", "vah": "VAH", "val": "VAL"}.get(col.rsplit("_", 1)[-1])
+                sided = kind in ("bull", "bear")
+                ls = line_style(styles, kind_, color, 1.4, dash, keep_color=sided)
+                ls["shape"] = "hv"
+                fig.add_trace(go.Scatter(
+                    x=df["datetime"], y=df[col] - shift[col.rsplit("_", 1)[-1]], customdata=df[col], mode="lines", name=name,
+                    line=ls,
+                    hovertemplate=f"{name}: %{{customdata:,.1f}}<extra></extra>",
+                    showlegend=False,
+                ), row=1, col=col_index)
+    return fig
+
+
+def Median_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1) -> go.Figure:
+    """Garis Median (titik tengah High-Low) per segmen / per session + label."""
+    fig = target_fig
+    seg_ms = float(Segment_Minutes) * 60000.0
+    xr = f"x{'' if col_index == 1 else col_index}"
+    yr = f"y{'' if col_index == 1 else col_index}"
+    for item in tpo_results:
+        high, low = item.get("High"), item.get("Low")
+        if high is None or low is None:
+            continue
+        t0 = pd.to_datetime(item["Anchor_Time"])
+        t1 = t0 + pd.Timedelta(milliseconds=seg_ms)
+        y = session_median(high, low)
+        fig.add_shape(type="line", xref=xr, yref=yr, x0=t0, x1=t1, y0=y, y1=y,
+                      line=dict(color="rgba(0,229,255,0.9)", width=1.3, dash="longdash"))
+        fig.add_annotation(x=t1, y=y, xref=xr, yref=yr, text="Median", showarrow=False,
+                           xanchor="right", yanchor="bottom", font=dict(size=9, color="rgba(0,229,255,0.9)"))
+    return fig
+
+
+def _value_area(prices: list, totals: dict, poc: float, pct: float = 70.0):
+    """Value Area sederhana: melebar dari POC (pasangan 2 level) sampai pct% volume."""
+    grand = sum(totals.values())
+    if grand <= 0 or poc not in totals:
+        return poc, poc
+    i = prices.index(poc)
+    lo = hi = i
+    acc = totals[poc]
+    while acc < grand * pct / 100.0 and (lo > 0 or hi < len(prices) - 1):
+        up = sum(totals[prices[j]] for j in (hi + 1, hi + 2) if j < len(prices))
+        dn = sum(totals[prices[j]] for j in (lo - 1, lo - 2) if j >= 0)
+        if up >= dn and hi < len(prices) - 1:
+            step = [j for j in (hi + 1, hi + 2) if j < len(prices)]
+            hi = step[-1]
+            acc += up
+        elif lo > 0:
+            step = [j for j in (lo - 1, lo - 2) if j >= 0]
+            lo = step[-1]
+            acc += dn
+        else:
+            step = [j for j in (hi + 1, hi + 2) if j < len(prices)]
+            hi = step[-1]
+            acc += up
+    return prices[hi], prices[lo]
+
+
+def Merge_Segments(tpo_results: list, va_percent: float = 70.0) -> list:
+    """Gabungkan banyak segmen (per jam / per menit) menjadi 1 profil.
+
+    Dipakai panel Footprint kanan pada mode drill-down: volume Bear/Bull
+    dijumlahkan per level harga sehingga total sama dengan seluruh jendela.
+    """
+    if not tpo_results:
+        return []
+    steps = []
+    for r in tpo_results:
+        pi = r.get("Price_Index", [])
+        if len(pi) > 1:
+            steps.append(abs(pi[1] - pi[0]))
+    step = min(steps) if steps else 1
+    lo = min(min(r["Price_Index"]) for r in tpo_results if r.get("Price_Index"))
+    hi = max(max(r["Price_Index"]) for r in tpo_results if r.get("Price_Index"))
+    prices = list(range(int(lo), int(hi) + int(step), int(step)))
+    bull = {p: 0.0 for p in prices}
+    bear = {p: 0.0 for p in prices}
+    for r in tpo_results:
+        for p, b, s_ in zip(r["Price_Index"], r["VP_Values_Bull"], r["VP_Values_Bear"]):
+            bull[int(p)] = bull.get(int(p), 0.0) + float(b)
+            bear[int(p)] = bear.get(int(p), 0.0) + float(s_)
+    total = {p: bull[p] + bear[p] for p in prices}
+    poc = max(total, key=total.get) if total else 0
+    vah, val = _value_area(prices, total, poc, va_percent)
+    return [{
+        "Anchor_Time"   : tpo_results[0]["Anchor_Time"],
+        "Price_Index"   : prices,
+        "VP_Values_Bull": [bull[p] for p in prices],
+        "VP_Values_Bear": [bear[p] for p in prices],
+        "VP_Values"     : [total[p] for p in prices],
+        "VP_Poc"        : float(poc),
+        "VP_Vah"        : float(vah),
+        "VP_Val"        : float(val),
+    }]
+
+
+def _profile_stats(prices: list, vols: list, va_percent: float = 70.0):
+    """POC, VAH, VAL sebuah profil (list harga ascending + list volume)."""
+    totals = {p: float(v) for p, v in zip(prices, vols)}
+    if not totals or max(totals.values()) <= 0:
+        return None, None, None
+    poc = max(totals, key=totals.get)
+    vah, val = _value_area(list(prices), totals, poc, va_percent)
+    return poc, vah, val
+
+
+def VP_Segment_Figure(target_fig: go.Figure, tpo_results: list, Segment_Minutes: float, col_index: int = 1,
+                      lines_only: bool = False, width_frac: float = 0.92, center_lines: bool | None = None,
+                      mode: str = "split", source: str = "candle", va_percent: float = 70.0, styles=None,
+                      colors: dict | None = None, place=None, merged: bool = False) -> go.Figure:
+    """Volume Profile per segmen / per session.
+
+    mode:
+      "total" : Volume Profile biasa (Bull + Bear digabung), 1 histogram + POC/VAH/VAL.
+      "split" : Bull dan Bear terpisah. Profil Bull dihitung dari candle hijau, profil
+                Bear dari candle merah (source="candle"), masing-masing dengan
+                POC / VAH / VAL sendiri + zona Value Area. Bear di separuh kiri
+                segmen, Bull di separuh kanan.
+      "delta" : Bull - Bear per level harga, semua batang ke kiri (hijau positif, merah negatif).
+    source: "candle" (volume menurut arah candle) atau "aggressor" (aggTrades).
+    place: tata letak berjarak (lihat figures/profile_layout.py).
+    merged: delta berbagi sumbu dengan VP (tanpa sorotan kuning POC delta).
+    lines_only: hanya garis POC/VAH/VAL (+ zona VA untuk split), tanpa histogram.
+    """
+    fig = target_fig
+    seg_ms = float(Segment_Minutes) * 60000.0
+    max_w  = seg_ms * float(width_frac)
+    ax = lambda: f"x{'' if col_index == 1 else col_index}"
+    ay = lambda: f"y{'' if col_index == 1 else col_index}"
+    if center_lines is None:
+        center_lines = lines_only
+
+    for item in tpo_results:
+        prices = item.get("Price_Index", [])
+        if not prices:
+            continue
+        Anchor_Time = pd.to_datetime(item["Anchor_Time"])
+        tick = abs(prices[1] - prices[0]) if len(prices) > 1 else 10
+        n = len(prices)
+        if source == "candle" and item.get("VPC_Bull") is not None:
+            bull = list(item.get("VPC_Bull")) or [0.0] * n
+            bear = list(item.get("VPC_Bear")) or [0.0] * n
+        else:
+            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * n
+            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * n
+        total = [b + s_ for b, s_ in zip(bull, bear)]
+        if not total or max(total) <= 0:
+            continue
+        y = [p - tick / 2 for p in prices]
+        src_label = "Candle" if source == "candle" else "Aggressor"
+        hover = [
+            f"{Anchor_Time:%H:%M} | Harga {p:,.0f} ({src_label})<br>Bull {b:,.2f}<br>Bear {s_:,.2f}<br>Total {b + s_:,.2f}<br>Delta {b - s_:,.2f}"
+            for p, b, s_ in zip(prices, bull, bear)
+        ]
+
+        base, width_ms = Anchor_Time, max_w
+        if place:
+            base, width_ms, x_from, x_to = place(Anchor_Time, Segment_Minutes)
+        elif center_lines:
+            x_from = Anchor_Time - pd.Timedelta(milliseconds=seg_ms * 0.4)
+            x_to   = Anchor_Time + pd.Timedelta(milliseconds=seg_ms * 0.4)
+        else:
+            x_from = Anchor_Time
+            x_to   = Anchor_Time + pd.Timedelta(milliseconds=seg_ms)
+
+        def hline(level, x0, x1, color, dash="solid", width=1, kind=None, keep=False):
+            if level is None:
+                return
+            fig.add_shape(type="line", xref=ax(), yref=ay(), x0=x0, x1=x1, y0=level, y1=level,
+                          line=line_style(styles, kind, color, width, dash, keep))
+
+        def va_zone(vah, val, x0, x1, color):
+            if vah is None or val is None:
+                return
+            fig.add_shape(type="rect", xref=ax(), yref=ay(), x0=x0, x1=x1,
+                          y0=val - tick, y1=vah, fillcolor=color, line=dict(width=0), layer="below")
+
+        # ---------------------------------------------------------------- split
+        if mode == "split":
+            half_ms = width_ms * 0.46
+            sides = (
+                ("Bear", bear, base,
+                 "rgba(229,57,53,0.50)", "rgba(239,83,80,0.95)", "rgba(239,83,80,0.65)", "rgba(229,57,53,0.10)"),
+                ("Bull", bull, base + pd.Timedelta(milliseconds=width_ms * 0.5),
+                 "rgba(38,166,154,0.50)", "rgba(38,166,154,0.95)", "rgba(38,166,154,0.65)", "rgba(38,166,154,0.10)"),
+            )
+            if colors:
+                sides = tuple((nm, v, t, *(_hex_rgba(colors[nm.lower()], a) for a in (0.50, 0.95, 0.65, 0.10)))
+                              for nm, v, t, *_ in sides)
+            for name, vols, base_t, bar_c, poc_c, va_c, zone_c in sides:
+                poc, vah, val = _profile_stats(prices, vols, va_percent)
+                if poc is None:
+                    continue
+                if lines_only:
+                    z0, z1 = x_from, x_to
+                else:
+                    z0, z1 = base_t, base_t + pd.Timedelta(milliseconds=half_ms)
+                va_zone(vah, val, z0, z1, zone_c)
+                if not lines_only:
+                    peak = max(vols)
+                    k = half_ms / peak if peak > 0 else 0
+                    fig.add_trace(go.Bar(
+                        name=f"VP {name}", orientation="h", y=y, x=[v * k for v in vols], base=[base_t] * n,
+                        width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                        marker=dict(color=[
+                            "rgba(242,255,56,0.60)" if p == poc else bar_c for p in prices]),
+                    ), row=1, col=col_index)
+                hline(poc - tick / 2, z0, z1, poc_c, "solid", 1.4, "POC", True)
+                hline(vah,            z0, z1, va_c, "dot", 1, "VAH", True)
+                hline(val - tick,     z0, z1, va_c, "dot", 1, "VAL", True)
+            continue
+
+        # ---------------------------------------------------------------- delta
+        if mode == "delta" and not lines_only:
+            deltas = [b - s_ for b, s_ in zip(bull, bear)]
+            dmax   = max(abs(d) for d in deltas) or 1.0
+            center = base + pd.Timedelta(milliseconds=width_ms)     # sumbu di kanan, batang ke kiri
+            poc_d  = prices[max(range(n), key=lambda i: abs(deltas[i]))]
+            up_c   = _hex_rgba(colors["bull"], 0.60) if colors else "rgba(38,166,154,0.60)"
+            down_c = _hex_rgba(colors["bear"], 0.60) if colors else "rgba(229,57,53,0.60)"
+            fig.add_trace(go.Bar(
+                name="VP Delta", orientation="h", y=y,
+                x=[-abs(d) / dmax * width_ms for d in deltas], base=[center] * n,
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=[
+                    "rgba(242,255,56,0.60)" if p == poc_d and not merged else (up_c if d >= 0 else down_c)
+                    for p, d in zip(prices, deltas)]),
+            ), row=1, col=col_index)
+            fig.add_shape(type="line", xref=ax(), yref=ay(), x0=center, x1=center,
+                          y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
+                          line=dict(color="rgba(255,255,255,0.35)", width=1))
+            continue
+
+        # ---------------------------------------------------------------- total (biasa)
+        if source == "aggressor" and item.get("VP_Poc"):
+            poc, vah, val = item.get("VP_Poc"), item.get("VP_Vah"), item.get("VP_Val")
+        else:
+            poc, vah, val = _profile_stats(prices, total, va_percent)
+        if not lines_only:
+            k = width_ms / max(total)
+            fig.add_trace(go.Bar(
+                name="VP", orientation="h", y=y, x=[t * k for t in total], base=[base] * n,
+                width=tick * 0.95, showlegend=False, hovertext=hover, hoverinfo="text",
+                marker=dict(color=[
+                    "rgba(242,255,56,0.60)" if p == poc
+                    else ("rgba(46,139,87,0.45)" if (val is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                    for p in prices]),
+            ), row=1, col=col_index)
+        hline(vah,                              x_from, x_to, "rgba(224,137,237,0.7)", "dot", 1, "VAH")
+        hline(None if val is None else val - tick, x_from, x_to, "rgba(150,237,137,0.7)", "dot", 1, "VAL")
+        hline(None if poc is None else poc - tick / 2, x_from, x_to, "rgba(242,255,56,0.9)", "solid", 1, "POC")
+
+    fig.update_layout(barmode="overlay")
+    return fig
+
+
+def Subplot_Session_Figure(target_fig: go.Figure, item: dict, anchor, col_index: int = 2, first_slot: int = 0,
+                           show_tpo: bool = False, show_vp: bool = False, show_delta: bool = False,
+                           source: str = "candle", va_percent: float = 70.0, styles=None, label: str = "",
+                           delta_colors: dict | None = None, boxes: bool = False) -> go.Figure:
+    """Ringkasan session di subplot kanan (kesimpulan chart).
+
+    Tiga panel mandiri, masing-masing mengisi satu slot lebar 2 ms (sama dengan
+    lebar footprint) dan disusun ke kanan mulai dari slot `first_slot`:
+      VP     : histogram volume total + garis POC / VAH / VAL
+      TPO    : histogram TPO + angka per level + garis POC / VAH / VAL
+      Delta  : delta (Bull - Bear) per level, semua ke kiri (hijau positif, merah negatif)
+    """
+    fig = target_fig
+    prices = item.get("Price_Index", [])
+    if not prices:
+        return fig
+    n = len(prices)
+    tick = abs(prices[1] - prices[0]) if n > 1 else 10
+    anchor = pd.to_datetime(anchor)
+    slot_ms, pad_ms = 2.0, 0.08
+    xr = f"x{'' if col_index == 1 else col_index}"
+    yr = f"y{'' if col_index == 1 else col_index}"
+    y = [p - tick / 2 for p in prices]
+    k = first_slot
+
+    def slot_start():
+        return anchor + pd.Timedelta(milliseconds=-1.0 + k * slot_ms + pad_ms)
+
+    def hline(level, x0, x1, color, dash="solid", width=1, kind=None):
+        if level is None:
+            return
+        fig.add_shape(type="line", xref=xr, yref=yr, x0=x0, x1=x1, y0=level, y1=level,
+                      line=line_style(styles, kind, color, width, dash))
+
+    def title(x0, text):
+        fig.add_annotation(x=x0, y=0.995, xref=xr, yref=f"{yr} domain", text=text, showarrow=False,
+                           xanchor="left", yanchor="top", font=dict(size=9, color="rgba(200,200,200,0.8)"))
+
+    usable = slot_ms - 2 * pad_ms
+
+    if show_vp or show_delta:
+        if source == "candle" and item.get("VPC_Bull") is not None:
+            bull = list(item.get("VPC_Bull")) or [0.0] * n
+            bear = list(item.get("VPC_Bear")) or [0.0] * n
+        else:
+            bull = list(item.get("VP_Values_Bull", [])) or [0.0] * n
+            bear = list(item.get("VP_Values_Bear", [])) or [0.0] * n
+    if show_vp:
+        total = [b + s_ for b, s_ in zip(bull, bear)]
+        if total and max(total) > 0:
+            x0 = slot_start()
+            x1 = x0 + pd.Timedelta(milliseconds=usable)
+            poc, vah, val = _profile_stats(prices, total, va_percent)
+            kscale = usable / max(total)
+            colors = ["rgba(242,255,56,0.65)" if p == poc else
+                      ("rgba(46,139,87,0.45)" if (val is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                      for p in prices]
+            fig.add_trace(go.Bar(
+                name="Session VP", orientation="h", y=y, x=[t * kscale for t in total], base=[x0] * n,
+                width=tick * 0.95, marker=dict(color=colors), showlegend=False,
+                hovertext=[f"VP {p:,.0f}<br>Total {t:,.2f}<br>Bull {b:,.2f} | Bear {s_:,.2f}"
+                           for p, t, b, s_ in zip(prices, total, bull, bear)], hoverinfo="text",
+            ), row=1, col=col_index)
+            hline(poc - tick / 2, x0, x1, "rgba(242,255,56,0.95)", "solid", 1, "POC")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
+            hline(val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
+            title(x0, f"{label} VP".strip())
+        k += 1
+    if show_tpo:
+        counts = list(item.get("TPO_Values", []))
+        if counts and max(counts) > 0:
+            x0 = slot_start()
+            x1 = x0 + pd.Timedelta(milliseconds=usable)
+            poc, vah, val = item.get("TPO_Poc"), item.get("TPO_Vah"), item.get("TPO_Val")
+            kscale = usable / max(counts)
+            colors = ["rgba(255,255,255,0.55)" if p == poc else
+                      ("rgba(46,139,87,0.45)" if (val is not None and vah is not None and val <= p <= vah) else "rgba(120,130,160,0.35)")
+                      for p in prices]
+            hover = [f"TPO {p:,.0f}: {c}" for p, c in zip(prices, counts)]
+            if boxes:       # satu kotak per periode TPO
+                unit = pd.Timedelta(milliseconds=kscale)
+                cells = [(yy, x0 + unit * (i + 0.1), color, text)
+                         for yy, c, color, text in zip(y, counts, colors, hover) for i in range(int(c))]
+                fig.add_trace(go.Bar(
+                    name="Session TPO", orientation="h", y=[c[0] for c in cells], x=[kscale * 0.8] * len(cells),
+                    base=[c[1] for c in cells], width=tick * 0.8, marker=dict(color=[c[2] for c in cells]),
+                    showlegend=False, hovertext=[c[3] for c in cells], hoverinfo="text",
+                ), row=1, col=col_index)
+            else:
+                fig.add_trace(go.Bar(
+                    name="Session TPO", orientation="h", y=y, x=[c * kscale for c in counts], base=[x0] * n,
+                    width=tick * 0.95, marker=dict(color=colors), showlegend=False,
+                    hovertext=hover, hoverinfo="text",
+                ), row=1, col=col_index)
+            # Angka TPO per level: bar transparan selebar slot agar ukuran teks mengikuti tinggi baris
+            fig.add_trace(go.Bar(
+                name="Session TPO angka", orientation="h", y=y, x=[usable] * n, base=[x0] * n,
+                width=tick * 0.95, marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False,
+                text=[str(int(c)) if c else "" for c in counts], textposition="inside", insidetextanchor="start",
+                textangle=0, textfont=dict(size=11, color=["#000000" if p == poc else "#ffffff" for p in prices]),
+                hoverinfo="skip",
+            ), row=1, col=col_index)
+            hline(None if poc is None else poc - tick / 2, x0 + pd.Timedelta(milliseconds=usable * 0.2), x1, "rgba(255,255,255,0.9)", "solid", 1, "POC")
+            hline(vah, x0, x1, "rgba(224,137,237,0.8)", "dot", 1, "VAH")
+            hline(None if val is None else val - tick, x0, x1, "rgba(150,237,137,0.8)", "dot", 1, "VAL")
+            title(x0, f"{label} TPO".strip())
+        k += 1
+
+    if show_delta:
+        deltas = [b - s_ for b, s_ in zip(bull, bear)]
+        dmax = max((abs(d) for d in deltas), default=0.0)
+        if dmax > 0:
+            x0 = slot_start()
+            center = x0 + pd.Timedelta(milliseconds=usable)
+            kscale = usable / dmax
+            fig.add_trace(go.Bar(
+                name="Session Delta", orientation="h", y=y, x=[-abs(d) * kscale for d in deltas], base=[center] * n,
+                width=tick * 0.95, showlegend=False,
+                marker=dict(color=[(_hex_rgba(delta_colors["bull"], 0.7) if delta_colors else "rgba(38,166,154,0.7)") if d >= 0
+                                   else (_hex_rgba(delta_colors["bear"], 0.7) if delta_colors else "rgba(229,57,53,0.7)") for d in deltas]),
+                hovertext=[f"Delta {p:,.0f}: {d:,.2f}" for p, d in zip(prices, deltas)], hoverinfo="text",
+            ), row=1, col=col_index)
+            fig.add_shape(type="line", xref=xr, yref=yr, x0=center, x1=center,
+                          y0=min(prices) - tick / 2, y1=max(prices) + tick / 2,
+                          line=dict(color="rgba(255,255,255,0.35)", width=1))
+            title(x0, f"{label} Delta {sum(deltas):,.0f}".strip())
+        k += 1
+    fig.update_layout(barmode="overlay")
+    return fig
+
+
+def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: int = 24, col_index: int = 2,
+                     imbalance_ratio: float | None = None, style: str = "static", candles=None,
+                     colors: dict | None = None, text_size: int = 11, candle_style: dict = None) -> go.Figure:
     
     fig = target_fig
     
@@ -399,6 +957,26 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
         if v == 0: return "0"
         if v >= 1000: return f"{v/1000:.2f} K"
         return str(int(v))
+
+    # Mode dinamis: sisi Bear dan Bull dipisah, candle digambar di celah tengah
+    # (seperti TradingView). Total lebar tiap sisi tetap, jadi tidak menabrak segmen lain.
+    gap_ms = FIXED_BLOCK_WIDTH_MS * 0.16 if style == "dynamic" else 0.0
+    side_ms = FIXED_BLOCK_WIDTH_MS - gap_ms
+    gap_td = pd.Timedelta(milliseconds=gap_ms)
+    # Warna: None = bawaan
+    def _rgb(hex_color, default):
+        return ", ".join(_hex_rgba(hex_color, 1)[5:-1].split(",")[:3]) if hex_color else default
+    colors   = colors or {}
+    bear_rgb = _rgb(colors.get("bear"), "229, 57, 53")
+    bull_rgb = _rgb(colors.get("bull"), "38, 166, 154")
+    poc_static  = f"rgba({_rgb(colors.get('poc'), '242, 255, 56')}, 0.8)"
+    poc_dynamic = f"rgba({_rgb(colors.get('poc'), '255, 255, 255')}, 0.92)"
+    ohlc = {}
+    if style == "dynamic" and candles is not None and len(candles) > 0:
+        for t, o, h, lo, c in zip(pd.to_datetime(candles["datetime"]), candles["open"], candles["high"],
+                                  candles["low"], candles["close"]):
+            ohlc[t] = (o, h, lo, c)
+    candle_shapes = []
 
     if tpo_results:
         for i, item in enumerate(tpo_results):
@@ -435,8 +1013,8 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             for p, b, s in zip(prices, bull_vols, bear_vols):
                 if p == vp_poc:
                     # Baris POC dicat Abu-abu/Putih seperti referensi gambar Anda
-                    bear_colors.append('rgba(242, 255, 56, 0.8)')
-                    bull_colors.append('rgba(242, 255, 56, 0.8)')
+                    bear_colors.append(poc_static)
+                    bull_colors.append(poc_static)
                     text_colors.append('black')
                 else:
                     # Hitung Opacity (Semakin besar volume, Alpha semakin mendekati 1.0)
@@ -444,8 +1022,8 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
                     bear_alpha = 0.15 + (0.85 * (s / max_vol))
                     bull_alpha = 0.15 + (0.85 * (b / max_vol))
                     
-                    bear_colors.append(f'rgba(229, 57, 53, {bear_alpha:.2f})')   # Merah (Bid)
-                    bull_colors.append(f'rgba(38, 166, 154, {bull_alpha:.2f})')  # Hijau (Ask)
+                    bear_colors.append(f'rgba({bear_rgb}, {bear_alpha:.2f})')   # Merah (Bid)
+                    bull_colors.append(f'rgba({bull_rgb}, {bull_alpha:.2f})')  # Hijau (Ask)
                     text_colors.append('white')
             
             # Array lebar fix untuk semua kotak
@@ -464,55 +1042,104 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             
             
             
-            # =======================================================
-            # TRACE 1: SAYAP BEAR (MERAH) - STATIS KIRI
-            # =======================================================
-            fig.add_trace(go.Bar(
-                name='Bear Volume Block',
-                y=y_shifted,
-                x=fixed_widths,      
-                base=sell_bases,    
-                orientation='h',
-                width=tick_size * 0.95, # 0.95 agar jarak vertikal antar kotak sangat tipis
-                
-                marker_color=bear_colors, # Menggunakan list warna Heatmap
-                marker_line_width=1,
-                marker_line_color='rgba(0, 0, 0, 0.5)', # Border hitam transparan khas Footprint
-                
-                text=[format_vol(s) for s in bear_vols], 
-                textposition='inside',
-                insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color=text_colors, size=11),
-                
-                hovertext=hover_texts,
-                hoverinfo="text",
-                showlegend=False
-            ), row=1, col=col_index)
+            # Angka sel yang imbalance (diagonal) diberi bintang; imbalance_ratio None = tanpa tanda
+            bear_flags, bull_flags = (diagonal_imbalance(bear_vols, bull_vols, imbalance_ratio) if imbalance_ratio
+                                      else ([False] * len(prices), [False] * len(prices)))
+            bear_text = [f"{format_vol(v)} ★" if f else format_vol(v) for v, f in zip(bear_vols, bear_flags)]
+            bull_text = [f"{format_vol(v)} ★" if f else format_vol(v) for v, f in zip(bull_vols, bull_flags)]
 
-            # =======================================================
-            # TRACE 2: SAYAP BULL (HIJAU) - STATIS KANAN
-            # =======================================================
-            fig.add_trace(go.Bar(
-                name='Bull Volume Block',
-                y=y_shifted,
-                x=fixed_widths,       
-                base=buy_bases,     
-                orientation='h',
-                width=tick_size * 0.95, 
+            # Mode dinamis (gaya TradingView): lebar kotak mengikuti volume, POC putih 100%.
+            # Angka ditaruh di bar transparan selebar sel agar tetap terbaca walau kotaknya tipis.
+            if style == "dynamic":
+                totals = [b + s for b, s in zip(bull_vols, bear_vols)]
+                poc_px = vp_poc if vp_poc in prices else prices[totals.index(max(totals))]
+                for name, vols, color, sign, anchor_text in (
+                        ("Bear", bear_vols, bear_rgb, -1, "end"),
+                        ("Bull", bull_vols, bull_rgb, 1, "start")):
+                    share  = [1.0 if p == poc_px else v / max_vol for p, v in zip(prices, vols)]
+                    widths = [side_ms * r for r in share]
+                    bases  = ([Anchor_Time - gap_td - pd.Timedelta(milliseconds=w) for w in widths] if sign < 0
+                              else [Anchor_Time + gap_td] * len(prices))
+                    fig.add_trace(go.Bar(
+                        name=f"{name} Volume Block", y=y_shifted, x=widths, base=bases, orientation='h',
+                        width=tick_size * 0.95, showlegend=False, hovertext=hover_texts, hoverinfo="text",
+                        marker=dict(color=[poc_dynamic if p == poc_px else f'rgba({color}, {0.25 + 0.65 * r:.2f})'
+                                           for p, r in zip(prices, share)], line=dict(width=0)),
+                    ), row=1, col=col_index)
+                    fig.add_trace(go.Bar(
+                        name=f"{name} Volume angka", y=y_shifted, x=[side_ms] * len(prices),
+                        base=[Anchor_Time - gap_td - pd.Timedelta(milliseconds=side_ms) if sign < 0
+                              else Anchor_Time + gap_td] * len(prices),
+                        orientation='h', width=tick_size * 0.95,
+                        marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)), showlegend=False, hoverinfo="skip",
+                        text=bear_text if sign < 0 else bull_text, textposition='inside', insidetextanchor=anchor_text,
+                        textangle=0, textfont=dict(size=text_size, color=["#000000" if p == poc_px else "#ffffff" for p in prices]),
+                    ), row=1, col=col_index)
+
+            if style != "dynamic":
+                # =======================================================
+                # TRACE 1: SAYAP BEAR (MERAH) - STATIS KIRI
+                # =======================================================
+                fig.add_trace(go.Bar(
+                    name='Bear Volume Block',
+                    y=y_shifted,
+                    x=fixed_widths,      
+                    base=sell_bases,    
+                    orientation='h',
+                    width=tick_size * 0.95, # 0.95 agar jarak vertikal antar kotak sangat tipis
                 
-                marker_color=bull_colors, # Menggunakan list warna Heatmap
-                marker_line_width=1,
-                marker_line_color='rgba(0, 0, 0, 0.5)', 
+                    marker_color=bear_colors, # Menggunakan list warna Heatmap
+                    marker_line_width=1,
+                    marker_line_color='rgba(0, 0, 0, 0.5)', # Border hitam transparan khas Footprint
                 
-                text=[format_vol(b) for b in bull_vols], 
-                textposition='inside',
-                insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
-                textfont=dict(color= text_colors, size=11),
+                    text=bear_text, 
+                    textposition='inside',
+                    insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
+                    textfont=dict(color=text_colors, size=text_size),
                 
-                hovertext=hover_texts,
-                hoverinfo="text",
-                showlegend=False
-            ), row=1, col=col_index)
+                    hovertext=hover_texts,
+                    hoverinfo="text",
+                    showlegend=False
+                ), row=1, col=col_index)
+
+                # =======================================================
+                # TRACE 2: SAYAP BULL (HIJAU) - STATIS KANAN
+                # =======================================================
+                fig.add_trace(go.Bar(
+                    name='Bull Volume Block',
+                    y=y_shifted,
+                    x=fixed_widths,       
+                    base=buy_bases,     
+                    orientation='h',
+                    width=tick_size * 0.95, 
+                
+                    marker_color=bull_colors, # Menggunakan list warna Heatmap
+                    marker_line_width=1,
+                    marker_line_color='rgba(0, 0, 0, 0.5)', 
+                
+                    text=bull_text, 
+                    textposition='inside',
+                    insidetextanchor='middle', # 💡 Posisikan teks persis di TENGAH kotak
+                    textfont=dict(color= text_colors, size=text_size),
+                
+                    hovertext=hover_texts,
+                    hoverinfo="text",
+                    showlegend=False
+                ), row=1, col=col_index)
+
+            if Anchor_Time in ohlc:
+                o, h, lo, c = ohlc[Anchor_Time]
+                color = (colors.get("bull") or "#26a69a") if c >= o else (colors.get("bear") or "#ef5350")
+                half = gap_td * 0.65
+                ref = dict(xref=f"x{'' if col_index == 1 else col_index}", yref=f"y{'' if col_index == 1 else col_index}")
+                if candle_style:
+                    candle_shapes += footprint_candle_shapes(Anchor_Time, half, o, h, lo, c, candle_style, ref)
+                    continue
+                candle_shapes.append(dict(type="line", name="fp_candle", x0=Anchor_Time, x1=Anchor_Time, y0=lo, y1=h,
+                                          line=dict(color=color, width=1), **ref))
+                candle_shapes.append(dict(type="rect", name="fp_candle", x0=Anchor_Time - half, x1=Anchor_Time + half,
+                                          y0=min(o, c), y1=max(o, c), fillcolor=color,
+                                          line=dict(color=color, width=1), **ref))
 
             # =======================================================
             # TRACE 3: GARIS PEMBATAS TENGAH (ANCHOR)
@@ -524,6 +1151,11 @@ def Footprint_Figure(target_fig: go.Figure, tpo_results: list, Hours_Segment: in
             #     line=dict(color="rgba(255, 255, 255, 0.6)", width=1, dash="dot")
             # )
 
+    if candle_shapes:
+        for shape in candle_shapes:
+            fig.add_shape(**shape)
+        # candlestick asli disembunyikan (hover/klik tetap jalan) agar tidak menutupi footprint
+        fig.update_traces(opacity=0, selector=dict(type="candlestick", name="Resample" if col_index == 1 else "1D"))
     fig.update_layout(barmode='overlay')
     return fig
 
