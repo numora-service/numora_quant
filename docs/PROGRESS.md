@@ -8,8 +8,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M1).
 
 | Milestone | Isi | Status |
 |---|---|---|
-| M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai di branch `chore/m0-agents-ci`, menunggu review |
-| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai di branch `feat/m1-binance-client-pipeline`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
+| M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
+| M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` di branch `feat/m1-ui-downloader-sync`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Belum. Sudah ada: fitur batch (TPO, VP, Footprint, Aggression) |
 | M3 | Risk engine dasar | Belum |
 | M4 | Backtest, walk-forward, test tracker | Belum |
@@ -21,8 +21,8 @@ Pembaruan terakhir: 29 Des 2026 (sesi M1).
 
 ## Yang sudah ada (jangan ditulis ulang)
 
-PR bertumpuk dan semuanya belum di-merge: #8 ke `main`, #9 di atas #8, #10 di atas #9, #11 (M0) di atas #10,
-#12 (hapus Hyperliquid) di atas #11, PR M1 di atas #12.
+Isi PR #8 sampai #13 sudah ada di `main` sejak 29 Des 2026 (pemilik me-merge #13, yang ditumpuk di atas
+#8–#12). Urutan tumpukannya dulu: #8, #9, #10, #11 (M0), #12 (hapus Hyperliquid), #13 (M1).
 
 - `main`: Pilar 1 tahap 1–7. `load_features()` sebagai pintu tunggal data, registry fitur dan labeler
   (lihat `docs/CONTRIBUTING_FEATURES.md` dan `docs/CONTRIBUTING_LABELERS.md`), `io/binance_api.py` (REST klines
@@ -83,6 +83,56 @@ Temuan:
   dan itu sudah dijadikan tes.
 - Dua format tulis masih hidup berdampingan: file harian (pengunduh UI dan kode M1) dan file tahunan
   (`ParquetStore.upsert`, dipakai `chart_loader._download`).
+
+## M1 lanjutan: pengunduh UI dipindah ke `sync_klines` (29 Des 2026)
+
+Selesai:
+
+- `io/sync_service.py` (murni, tanpa Reflex dan FastAPI): `download_klines_range` (per bulan kalender,
+  kegagalan satu bulan dicatat dan tidak membatalkan bulan lain), `JobBoard` (status unduhan di memori,
+  satu unduhan per simbol/pasar/timeframe), `run_download_job`, `validate_request`.
+- `io/kline_sync.py`: sumber arsip memakai arsip bulanan bila satu bulan diminta utuh, turun ke harian bila
+  belum terbit.
+- `numora_quant.py`: `POST /fast_api/download_vision` meneruskan klines sampai 1d ke `run_download_job`;
+  aggTrades tetap ke fungsi lama. Baru: `GET /fast_api/download_status`.
+- `Binance_Downloader_cmp.py`: tiga tombolnya menjadi event latar yang memantau status dan menampilkan
+  ringkasan hasil. Tata letak tidak diubah.
+- 34 tes baru (24 `test_sync_service.py`, 10 `tests/test_download_api.py`) dan 5 tes `tests/test_rxconfig.py`.
+
+Perilaku yang berubah bagi pemakai:
+
+- Isian "to" sekarang berlaku (dulu tombol mengirim `end_date = start_date`), juga untuk aggTrades.
+- Baris "Monthly 1D" punya isian sendiri. Dulu ia berbagi isian dengan baris "Monthly", jadi yang diunduh
+  bisa berbeda dengan yang tertulis di barisnya.
+- "to" lebih awal dari "from", simbol yang bukan huruf/angka, dan pasar selain futures/spot ditolak dengan pesan.
+- Klines: checksum arsip dicek, data rusak ditolak, hasil dan kekurangan data tampil di bawah tombol.
+- Spot: `close_time` kini ditulis dalam milidetik (file spot lama mikrodetik; tidak ada kode yang memakainya).
+
+Uji terhadap server asli (dari sandbox, di luar CI):
+
+| Yang diuji | Hasil |
+|---|---|
+| `download_klines_range` futures 1m Feb–Mar 2026 (arsip bulanan), ke folder sementara | 84.960 candle; 59 dari 59 file identik dengan store |
+| Futures 1d Jan–Mar 2026 | 90 candle; 3 dari 3 file identik |
+| Spot 1m Mar 2026 | 44.640 candle; 31 dari 31 file identik setelah `close_time` dikeluarkan dari perbandingan |
+| Futures 1m Des 2026 (bulan berjalan, arsip bulanan belum terbit, turun ke harian) | 38.880 candle; 26 file identik, 1 file belum ada di store; arsip 28 dan 29 Des belum terbit dan dilaporkan |
+| Tombol di aplikasi (`reflex run` + browser), simbol ETHUSDT supaya data BTCUSDT tidak tersentuh | Monthly 1m Feb–Mar: 84.960 candle, hijau. Monthly 1D Apr–Mei: 61 candle, hijau. Daily 25–29 Des: 4.320 candle, oranye dengan catatan arsip belum terbit. "to" < "from": merah, ditolak. aggTrades: jalur lama terpanggil |
+
+Folder ETHUSDT hasil uji sudah dihapus.
+
+Temuan:
+
+- GAGAL sebelum diperbaiki: di `reflex run`, penulis candle M1 membuat file `<nama>.parquet.tmp` di dalam
+  folder project, dan hot reload menganggapnya perubahan kode. Backend restart di tengah unduhan: dari
+  permintaan Feb–Mar hanya Februari yang tersimpan (28 file) dan status unduhannya hilang. Perbaikan: pola
+  `.tmp` ditambahkan ke `HOTRELOAD_IGNORE_PATTERNS` di `rxconfig.py`; diuji ulang, 59 file tersimpan. Ada tes
+  penjaganya. Ini juga berlaku untuk `scripts/sync_binance.py` bila dijalankan saat `reflex run` hidup.
+- Arsip bulk tidak memuat hari berjalan. Tombol melaporkannya sebagai "arsip harian belum terbit".
+
+Belum terverifikasi:
+
+- Tombol belum dicoba di mesin pemilik (macOS). Jalur aggTrades hanya diuji sampai fungsi lamanya terpanggil
+  (dengan simbol yang tidak ada), bukan unduhan aggTrades sungguhan.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -154,7 +204,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   ditulis ulang); data testnet tidak pernah ditulis ke store utama; halaman klines 1000 candle.
 - 29 Des 2026 (pemilik): kolom `datetime` di file store tetap berzona `Asia/Makassar`, tidak dimigrasi ke UTC.
   Nama file dan batas hari tetap memakai tanggal UTC. Kode membaca kolom itu sebagai instan (sadar zona).
-- 29 Des 2026 (pemilik): pengunduh di UI dipindah ke `sync_klines`. Belum dikerjakan (lihat langkah berikutnya).
+- 29 Des 2026 (pemilik): pengunduh di UI dipindah ke `sync_klines`. Dikerjakan di branch
+  `feat/m1-ui-downloader-sync`: hanya klines; aggTrades tetap di kode lama. Tes tingkat aplikasi (endpoint,
+  rxconfig) ditaruh di folder `tests/` di akar repo.
 - 29 Des 2026: folder `_components/Navigation` diganti nama menjadi `_components/navigation` dan impornya
   dikembalikan ke huruf kecil. Di M0 impor diubah ke `Navigation` agar lulus di Linux, tetapi di macOS pemilik
   foldernya bernama `navigation`, sehingga `reflex run` gagal (`ModuleNotFoundError`). Pelajaran: di macOS
@@ -187,21 +239,18 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   aggtrades 2 hari sekitar 86 MB, spot 1 menit sekitar 53 MB). Data sesudah 1 Mei 2026 hanya ada di mesin
   pemilik. Riwayat git terkompresi sekitar 295 MB, jadi setiap clone dan setiap jalan CI mengunduh sebesar itu.
 - `state_auto_setters` di `rxconfig.py` sudah usang di Reflex 0.9 dan akan dihapus di 1.0.
-- PR #8, #9, #10 belum direview dan belum diperiksa di browser mesin pemilik.
+- Isi PR #8, #9, #10 sudah di `main` tetapi belum direview baris per baris.
+- Status unduhan (`JobBoard`) hanya ada di memori satu proses backend.
 - Docker, pre-commit, pemindai rahasia, dan lockfile dependensi belum ada.
 
 ## Langkah berikutnya
 
 1. Pemilik: buka halaman API di aplikasi Hyperliquid dan pastikan tidak ada API wallet yang tersisa.
-2. Pemilik: review dan merge berurutan #8, #9, #10, #11, #12, lalu PR M1.
+2. Pemilik: review dan merge PR pemindahan pengunduh UI, lalu coba tombol Data Downloader di mesin sendiri.
 3. Pemilik, di mesin sendiri (verifikasi yang tidak bisa dilakukan sandbox):
    `python scripts/sync_binance.py --market futures --tf 1m` lalu
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
-4. Sesi berikutnya (sisa M1, sudah disetujui pemilik): pindahkan pengunduh klines di UI
-   (`parquete_manager.download_and_process_binance_vision*`, dipanggil dari `/fast_api/download_vision`) ke
-   `sync_klines`. Jalur aggTrades tetap di kode lama. Catatan: tombol sekarang mengirim `end_date = start_date`,
-   jadi isian "to" tidak berpengaruh.
-5. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
+4. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
    yang sudah ada (TPO, VP, Footprint, Aggression) sebagai acuan, jangan menulis ulang.
-6. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+5. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

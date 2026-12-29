@@ -137,4 +137,9 @@ Backtest belum punya perintah; akan ditambahkan di M4.
 - `on_change` pada `segmented_control` ditulis `lambda v: State.handler(v)`.
 - `rx.flex` memakai `spacing=`, bukan `gap="2"`. Kotak pembungkus `rx.plotly` diberi `min_height`.
 - Hot reload sering macet setelah kode berubah: matikan lalu jalankan ulang `reflex run`.
+- File data yang ditulis aplikasi ke dalam folder project tidak boleh memicu hot reload. Pola yang diabaikan
+  ada di `rxconfig.py` (`.parquet`, `.tmp`); tambah polanya bila menulis jenis file baru, dan jaga lewat
+  `tests/test_rxconfig.py`. Tanpa itu backend restart di tengah unduhan.
+- Pekerjaan lama dari tombol (mis. unduhan) ditulis sebagai `@rx.event(background=True)` dan state hanya
+  diubah di dalam `async with self`, supaya tampilan tidak terkunci.
 - LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.

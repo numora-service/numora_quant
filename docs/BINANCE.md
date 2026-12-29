@@ -17,7 +17,9 @@ Kode di M1 hanya memakai endpoint publik. Tidak ada API key yang dibaca, diminta
 | `spot_testnet` | `https://testnet.binance.vision/api` | `wss://stream.testnet.binance.vision` | |
 
 Arsip bulk: `https://data.binance.vision/data/{futures/um|spot}/daily/klines/{SIMBOL}/{tf}/{SIMBOL}-{tf}-{YYYY-MM-DD}.zip`,
-dengan file `.CHECKSUM` (SHA-256) di sampingnya.
+dengan file `.CHECKSUM` (SHA-256) di sampingnya. Arsip bulanan memakai `monthly` dan `{YYYY-MM}` di tempat yang
+sama. `sync_klines(source="vision")` memakai arsip bulanan bila satu bulan kalender diminta utuh, dan turun ke
+arsip harian bila arsip bulanannya belum terbit (404) atau yang diminta hanya sebagian bulan.
 
 Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
 [Spot REST](https://developers.binance.com/en/docs/products/spot/rest-api),
@@ -99,6 +101,25 @@ Cara membaca laporan kualitas:
 | `misaligned` | waktu buka tidak di kelipatan timeframe | data dianggap rusak, tidak ditulis |
 | `bad_ohlc`, `negative_volume`, `taker_gt_volume`, `nan_rows` | isi candle tidak masuk akal | data dianggap rusak, tidak ditulis |
 | `zero_volume` | candle tanpa transaksi | informasi saja |
+
+### Tombol Data Downloader di aplikasi
+
+Tombol di tab Data (`Binance_Downloader_cmp.py`) mengirim permintaan ke `POST /fast_api/download_vision`.
+
+| Yang diminta | Dikerjakan oleh | Hasil terlihat di |
+|---|---|---|
+| klines sampai 1d | `io/sync_service.run_download_job` (membungkus `sync_klines`, sumber arsip bulk) | pesan status di bawah tombol |
+| aggTrades | fungsi lama `parquete_manager.download_and_process_binance_vision*` (tidak diubah) | terminal backend |
+
+Untuk klines: rentang dikerjakan per bulan kalender, kegagalan satu bulan tidak membatalkan bulan lain,
+dan `GET /fast_api/download_status?job=SIMBOL:pasar:tf` mengembalikan `running`, `done`, atau `failed`
+beserta ringkasannya. Warna pesan: kuning berjalan, hijau lengkap, oranye selesai dengan catatan (mis. arsip
+hari ini belum terbit), merah gagal. Satu rangkaian (simbol, pasar, timeframe) hanya boleh punya satu unduhan
+berjalan. Papan tugas disimpan di memori proses backend: hilang saat backend dinyalakan ulang, dan tidak
+dibagi antar proses bila backend dijalankan dengan lebih dari satu worker.
+
+Tombol ini hanya memakai arsip bulk, jadi candle hari berjalan belum ada. Untuk itu pakai
+`python scripts/sync_binance.py` (sumber REST).
 
 Format file tidak berubah: sama dengan yang ditulis pengunduh di UI (kolom, tipe, nama file tanggal UTC,
 file harian untuk timeframe di bawah 1d, file bulanan untuk 1d), sehingga `ParquetStore`, TPO, dan Volume

@@ -97,19 +97,30 @@ def _vision_rows(
     end_ms: int,
     session: Any,
 ) -> tuple[list[list[Any]], list[str]]:
+    """Ambil baris klines dari arsip bulk.
+
+    Bulan kalender yang tercakup penuh diambil dari satu arsip bulanan (jauh lebih sedikit permintaan).
+    Bila arsip bulanan belum terbit, atau rentangnya hanya sebagian bulan, dipakai arsip harian.
+    """
     rows: list[list[Any]] = []
     missing: list[str] = []
-    days = pd.date_range(
-        pd.Timestamp(start_ms, unit="ms").normalize(),
-        pd.Timestamp(end_ms, unit="ms").normalize(),
-        freq="D",
-    )
-    for day in days:
+    one_day = pd.Timedelta(days=1)
+    day = pd.Timestamp(start_ms, unit="ms").normalize()
+    last_day = pd.Timestamp(end_ms, unit="ms").normalize()
+    while day <= last_day:
+        month_end = day + pd.offsets.MonthEnd(0)
+        if day.day == 1 and month_end <= last_day:
+            got = fetch_vision_klines(symbol, timeframe, day, market=market, monthly=True, session=session)
+            if got is not None:
+                rows.extend(got)
+                day = month_end + one_day
+                continue
         got = fetch_vision_klines(symbol, timeframe, day, market=market, session=session)
         if got is None:
             missing.append(day.strftime("%Y-%m-%d"))
         else:
             rows.extend(got)
+        day += one_day
     return rows, missing
 
 
@@ -136,7 +147,7 @@ def sync_klines(
         derivative: "futures" (USD-M) atau "spot".
         start: Awal rentang (UTC). Kosong = lanjut dari candle terakhir yang tersimpan.
         end: Akhir rentang (UTC, inklusif). Kosong = sekarang.
-        source: "rest" (API klines) atau "vision" (arsip harian data.binance.vision).
+        source: "rest" (API klines) atau "vision" (arsip bulanan/harian data.binance.vision).
         client: `BinanceRestClient` siap pakai. Kosong = dibuat sesuai `derivative`.
         session: Sesi HTTP untuk sumber "vision" (diisi di tes).
         now: Jam dalam detik epoch (diisi di tes).
