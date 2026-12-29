@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M3).
+Pembaruan terakhir: 29 Des 2026 (sesi M5).
 
 ## Status milestone
 
@@ -11,9 +11,9 @@ Pembaruan terakhir: 29 Des 2026 (sesi M3).
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
 | M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` juga sudah di `main` (PR #14). REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai, sudah di `main` (PR #15). 9 indikator; TPO, VP, Footprint tetap batch saja |
-| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
-| M4 | Backtest, walk-forward, test tracker | Belum |
-| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
+| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4; live di M6. Aturan bawaan masih asumsi |
+| M4 | Backtest, walk-forward, test tracker | Selesai di PR M4 (menunggu review pemilik). Dua strategi acuan; belum ada strategi yang layak |
+| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai di PR M5 (menunggu review pemilik). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
 | M7 | Chart live dan halaman UI | Belum |
 | M8 | Strategy List, Detail, perbandingan | Belum |
@@ -259,6 +259,171 @@ Belum ada atau belum terverifikasi:
 - Letak file keadaan engine dan file aturan bursa belum diputuskan (keputusan M6). Bila ditaruh di dalam
   folder project, polanya harus ditambahkan ke `rxconfig.py` supaya tidak memicu hot reload.
 
+## M4: backtest, walk-forward, test tracker (29 Des 2026)
+
+Penjelasan untuk pemilik dan cara pakai: `docs/BACKTEST.md`. Kode baru di `_3_backtest_n_optimizing/` dan
+`_2_strategy/strategies/`. File lama yang diubah hanya `rxconfig.py` (pola `.jsonl` supaya file tracker tidak
+memicu hot reload), tesnya, dan dokumen.
+
+Selesai:
+
+- `_2_strategy/strategies/`: kontrak sinyal (`side`, `stop`, `take_profit`, `exit_long`, `exit_short`; sinyal
+  di baris t hanya memakai data sampai tutup candle t), pemeriksa sinyal, registry, dan dua strategi acuan:
+  `donchian_breakout` dan `random_entry` (pembanding acak). `_2_strategy/_common.py`: ATR dan Donchian batch
+  dari registry fitur M2.
+- `bars.py`: candle timeframe bebas (menit) dari candle 1 menit tersimpan; candle gabungan yang tidak lengkap
+  dibuang dan dihitung. `holdout.py`: rentang holdout proyek dan penjaganya.
+- `engine.py`: mesin backtest candle demi candle. Masuk di harga buka candle t+1; ukuran posisi dan semua
+  batas dari `RiskEngine` yang sama dengan M3; fee dan slippage dari `RiskConfig`; stop menang bila stop dan
+  target tersentuh di candle yang sama; harga yang melompati stop terisi di harga buka (rugi lebih besar dari
+  rencana); funding opsional.
+- `walkforward.py`: jendela latih dan uji bergulir atau berjangkar, embargo, pemilihan parameter hanya di
+  jendela latih, ekuitas dirantai antar lipatan.
+- `tracker.py`: `research/test_tracker.jsonl`, hanya bisa ditambah. `runner.py`: satu pintu yang menjalankan
+  uji look-ahead, backtest, statistik, checklist, lalu mencatat ke tracker. `lookahead.py`: sinyal dihitung
+  ulang pada data yang dipotong; bila berubah, strategi ditolak dan tidak dicatat sebagai hasil.
+- `stats.py`, `metrics.py`, `checklist.py`, `report.py`: uji t satu sisi, Bonferroni dan Holm, Sharpe dan
+  Deflated Sharpe, drawdown, rincian per tahun, tujuh butir checklist dari ATURAN WAJIB, dan laporan teks.
+- `cli.py` + `scripts/run_backtest.py`: perintah sekali jalan.
+- 136 tes baru, tanpa jaringan. Di antaranya: trade dihitung tangan (qty, fee, slippage, net cocok sampai
+  desimal), paritas "data masa depan tidak mengubah trade lama", strategi curang yang harus ditolak, dan
+  pembukaan holdout yang tercatat sebelum data dibaca.
+- Uji mutasi: 60 perubahan sengaja-salah pada rumus dan penjaga. Putaran pertama 57 tertangkap, 3 lolos.
+  Tiga tes ditambahkan untuk menutupnya (drawdown dari rugi mengambang saat posisi masih terbuka, high dan low
+  candle gabungan di tengah candle, koreksi jumlah pengujian di checklist). Putaran kedua: 60 dari 60 tertangkap.
+
+Yang gagal di tengah jalan:
+
+- Uji look-ahead menangkap bug sungguhan di `random_entry`: arah acaknya diambil dari deret acak kedua yang
+  panjangnya bergantung pada jumlah sinyal, sehingga arah trade lama berubah saat data bertambah. Diperbaiki
+  (satu deret acak dua kolom per candle) dan diberi tes regresi.
+- Tiga tes gagal pada putaran pertama karena kesalahan di sisi tes (ekuitas di bawah minimum notional, salah
+  hitung candle 7 menit yang dibuang, argumen posisi `ChecklistRules`). Bukan bug kode.
+- Tiga mutasi lolos pada putaran pertama (lihat di atas): tesnya memang kurang, sekarang sudah ditambah.
+
+Hasil pengujian di data asli (dua pengujian, masing-masing satu kali; rincian di `docs/BACKTEST.md`):
+
+Hipotesis ditulis dan di-commit lebih dulu (commit `72b277d`), baru perintahnya dijalankan. Keduanya gagal,
+sesuai perkiraan. BTCUSDT futures 60 menit, ekuitas awal 10.000 USDT, fee 0,05% dan slippage 0,02% per sisi,
+funding tidak dihitung.
+
+| Pengujian | Rentang | Trade | Biaya total | Bersih | p (terkoreksi kelompok) | Jumlah pengujian kelompok / semua | Kesimpulan |
+|---|---|---|---|---|---|---|---|
+| `random_entry` (T000005) | 1 Jan 2024–30 Apr 2026 | 72 | 325,21 | −576,65 (−5,77%) | 0,8745 (0,8745) | 1 / 2.629 | BELUM LAYAK |
+| `donchian_breakout` walk-forward (T000006) | 31 Des 2020–4 Mar 2026, 21 lipatan | 637 | 1.974,18 | −2.097,20 (−20,97%) | 0,8757 (1,0000) | 6 / 2.630 | BELUM LAYAK |
+
+- Masuk acak: kill switch drawdown 10% aktif 19 Jun 2024 dan 343 sinyal sesudahnya ditolak, jadi hanya lima
+  setengah bulan yang benar-benar dinilai. Sebagai pemeriksaan mesin, hasil ini lemah.
+- Donchian: sebelum biaya hampir nol (−123,03), biaya yang membuatnya rugi. 3 dari 7 tahun positif; 9 dari 21
+  jendela uji positif. Drawdown 24,06% (kill switch direset tiap lipatan; drawdown terdalam dalam satu lipatan
+  9,98%, jadi tidak pernah aktif). 126 backtest latih dipakai memilih
+  parameter. Sisa 5 Mar–30 Apr 2026 tidak dinilai karena tidak cukup satu jendela.
+- Tidak ada strategi yang layak. Tidak ada pengujian ulang dengan pengaturan lain.
+
+Keputusan dan asumsi M4 (perlu dikonfirmasi pemilik):
+
+- Satu walk-forward dihitung 1 pengujian, karena parameter dipilih hanya dari jendela latih dan yang dinilai
+  hanya jendela uji. Jumlah kombinasi dan jumlah backtest latih tetap dicatat di tracker. Pencarian parameter
+  polos (tanpa walk-forward) sengaja tidak dibuat.
+- Koreksi pengujian berganda: Bonferroni per kelompok (`--family`). p dikali semua pengujian di tracker juga
+  ditampilkan sebagai pembanding yang lebih keras.
+- Ambang checklist: minimal 30 trade (di bawah 100 diberi peringatan), alpha 0,05, minimal 3 periode, minimal
+  2/3 periode positif, peringatan bila satu periode menyumbang lebih dari 50% hasil. Biaya dianggap realistis
+  bila fee minimal 0,05% dan slippage di atas nol per sisi.
+- Perintah baris selalu menjawab BELUM LAYAK sampai butir "ada tes" dan "ada dokumentasi" dikonfirmasi manusia.
+- Kill switch direset di awal tiap lipatan walk-forward (ini menguntungkan strategi; dicatat sebagai batasan).
+- Ekuitas awal 10.000 USDT dan aturan bursa hari ini (step 0,001, minimum qty 0,001, minimum notional 50)
+  dipakai untuk seluruh sejarah.
+- Pembukaan holdout tercatat walau pengujiannya kemudian gagal jalan.
+
+Belum ada atau belum terverifikasi:
+
+- Funding tidak dihitung (bawaan 0) karena data funding historis belum ada di store. Untuk posisi yang
+  dibawa berhari-hari, hasil backtest terlalu optimis atau terlalu pesimis sebesar funding itu.
+- Drawdown dan batas rugi harian hanya diamati di tutup candle, bukan di dalam candle. Order selalu dianggap
+  terisi penuh di harga buka dengan slippage tetap; tidak ada antrean, likuiditas, atau likuidasi.
+- Target terisi di harga target dikurangi slippage (dianggap order market saat tersentuh), bukan order limit.
+- Git sha kode tidak dicatat di tracker.
+- Perintah `run_backtest.py` belum dijalankan di mesin pemilik (Python 3.12.12). Di sandbox lulus di 3.12 dan 3.14.
+- Mesin belum dibandingkan dengan backtester lain (misalnya vectorbt) pada strategi yang sama.
+
+## M5: pembanding, HMM, conformal, penilaian model (29 Des 2026)
+
+Penjelasan untuk pemilik dan cara pakai: `docs/ML.md`. Kode baru di `_1_data_n_research/analytics/ml/`. File
+lama yang diubah hanya `_3_backtest_n_optimizing/tracker.py` (jenis catatan `model_eval`) dan dokumen.
+`analytics/volatility.py`, `analytics/day_types.py`, dan tab Machine Learning tidak disentuh.
+
+Selesai:
+
+- `ml/sessions.py`: `daily_sessions` mengubah candle 1 menit menjadi tabel session, memakai rumus yang sama
+  dengan tab Machine Learning (`volatility.session_row`). Diuji sama dengan cache aplikasi pada data asli
+  Jan–Mar 2023.
+- `ml/baselines.py`: empat pembanding (naif, rata-rata hari yang sama, EWMA, HAR biasa) dan `walk_forward_ols`
+  (latih ulang tiap awal bulan). Diuji menghasilkan angka yang sama persis dengan HAR-X milik aplikasi.
+- `ml/evaluation.py`: R2, meleset, isi area, pinball loss, uji Diebold-Mariano (Newey-West, koreksi HLN).
+- `ml/conformal.py`: kalibrasi batas atas area harga dari selisih session-session sebelumnya.
+- `ml/hmm.py`: HMM Gaussian dengan numpy saja (tanpa dependensi baru), range dinormalisasi nama hari, dihitung
+  maju (`regime_walk_forward`).
+- `ml/evaluate.py`, `ml/report.py`, `ml/cli.py`, `scripts/ml_evaluate.py`: penilaian semua model, laporan teks
+  dengan panduan baca, dan pencatatan lima kandidat ke test tracker. Hipotesis dan kriteria lulus ada di kode
+  (`HYPOTHESES`) dan di `docs/ML.md`.
+
+Tes dan gerbang:
+
+- 51 tes baru di `_1_data_n_research/tests/test_ml_models.py`. Seluruh repo: 693 lulus, 1 dilewati, di Python
+  3.12 dan 3.14; cakupan 84,99%; ruff, format, dan mypy lulus.
+- Uji mutasi: 60 perubahan sengaja-salah pada rumus dan penjaga. Putaran pertama 58 tertangkap, 2 lolos (bobot
+  EWMA tertukar tidak terlihat karena tes memakai bobot 0,5; batas conformal diganti batas mentah tidak
+  terlihat). Tes ditambah, lalu keduanya tertangkap.
+
+Hasil penilaian pada data asli (satu kali, 29 Des 2026, setelah hipotesis di-commit di `0deb5e7`; rincian di
+bagian "Hasil" `docs/ML.md`). Data 2020-01-01 sampai 2026-04-30, 2.312 session; dinilai 1 Jan 2024–30 Apr 2026,
+851 session. Trade 0, biaya tidak ada, jumlah pengujian di kelompok 20, holdout tidak dibuka.
+
+| Kandidat | R2 | Meleset (poin persen) | Lawan | p terkoreksi | Perkiraan | Hasil |
+|---|---|---|---|---|---|---|
+| HAR-X | 0,454 | 1,28 | HAR biasa (R2 0,190) | 2,5e-18 | lulus | LULUS |
+| LightGBM | 0,428 | 1,29 | HAR biasa | 4,0e-20 | lulus | LULUS |
+| Gabungan HAR-X + LightGBM | 0,455 | 1,27 | HAR biasa | 4,2e-22 | lulus | LULUS |
+| HAR-X + HMM | 0,455 | 1,28 | HAR-X | 1,0 | gagal | GAGAL |
+| Conformal area harga | - | - | area sebelum dikalibrasi | - | tidak pasti | GAGAL |
+
+Pembanding lain: naif R2 -0,269; rata-rata hari yang sama 0,218; EWMA 0,101.
+
+Yang gagal:
+
+- HAR-X + HMM: p mentah 0,47 (terkoreksi 1,0) dan tidak lebih tepat di 2026. HMM tidak menambah ketepatan.
+- Conformal: isi keseluruhan area dalam 50,4% -> 50,4% dan area luar 91,0% -> 89,3% (masih dalam 3 poin), tetapi
+  penyimpangan tahunan terbesar naik (2,5 -> 3,3 poin dan 4,0 -> 4,2 poin) karena 2026 memburuk.
+- Keduanya tidak dipakai untuk tebakan. Area harga tetap memakai batas sebelum dikalibrasi.
+
+Keputusan dan asumsi M5 (perlu dikonfirmasi pemilik):
+
+- Tiap kandidat model dihitung 1 pengujian di kelompok "prediksi volatilitas". Empat pembanding tidak
+  dihitung karena bukan kandidat.
+- Kriteria lulus kandidat tebakan range: kesalahan kuadrat lebih kecil dari pembandingnya, p Diebold-Mariano
+  satu sisi dikali jumlah pengujian kelompok di bawah 0,05, dan lebih tepat di setiap tahun kalender yang
+  berisi minimal 60 session. Kriteria conformal: isi kedua area berjarak paling banyak 3 poin persen dari
+  janji dan penyimpangan tahunan terbesar tidak naik.
+- HAR-X + HMM dibandingkan dengan HAR-X (bukan dengan HAR biasa), karena pertanyaannya "apakah HMM menambah
+  sesuatu".
+- GARCH tidak dibuat (butuh dependensi baru; riset lama R2 0,13–0,14). EWMA dipakai sebagai gantinya.
+- `analytics/ml/evaluate.py` dan `cli.py` mengimpor test tracker, penjaga holdout, dan pembaca candle dari
+  `_3_backtest_n_optimizing`. Impor lintas pilar ini diterima karena ketiganya fasilitas proyek, dan menulis
+  ulang penjaga holdout di dua tempat lebih berbahaya.
+- Tampilan aplikasi tidak diubah di M5. Karena HMM dan conformal gagal di penilaian, keduanya tidak dipakai
+  untuk tebakan. Di M7 rezim HMM boleh ditampilkan hanya sebagai keterangan "tenang/ramai" (perlu persetujuan
+  pemilik); area harga tetap memakai batas sebelum dikalibrasi.
+
+Belum terverifikasi dan batasan:
+
+- Data 2024–April 2026 sudah pernah dilihat saat model volatilitas dipilih di riset lama. Hasil penilaian
+  pada jendela itu bukan bukti bersih untuk HAR-X, LightGBM, dan gabungan.
+- Belum ada strategi yang memakai model ini; ketepatan tebakan belum diuji menjadi keuntungan.
+- HMM hanya dicoba dengan 2 keadaan dan satu masukan (range). Volume dan jumlah keadaan lain belum dicoba;
+  mencobanya menambah hitungan pengujian.
+- Perintah `ml_evaluate.py` belum dijalankan di mesin pemilik (Python 3.12.12).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -301,11 +466,18 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   model (sekitar 15 varian model dan gabungan). Jadi untuk model volatilitas periode itu bukan lagi holdout
   murni. Bukti baru untuk semua temuan hanya bisa datang dari data sesudah 25 Des 2026.
 - Hitungan pengujian arah: 289 + 73 + 2.243 aturan harian, 3 model klasifikasi, 5 keluarga setup 1 jam.
-- Sampai test tracker ada (M4), setiap pengujian baru dicatat manual di bagian ini.
+- Sejak M4 (29 Des 2026) hitungan pengujian ada di `research/test_tracker.jsonl`, bukan di bagian ini. Riset
+  lama dimasukkan sebagai empat catatan `legacy`: arah harian 2.605, klasifikasi arah 3, setup 1 jam 5,
+  prediksi volatilitas 15 (perkiraan). Total awal 2.628.
 - M2 (29 Des 2026): uji paritas indikator memakai candle 1 Jan 2020–30 Apr 2026 saja dan hanya membandingkan
   nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 - M3 (29 Des 2026): angka deskriptif ATR dibanding biaya memakai candle 1 Jan 2024–30 Apr 2026 saja. Tidak ada
   strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
+- M4 (29 Des 2026): dua pengujian strategi dijalankan (T000005 dan T000006), keduanya pada data sampai 30 Apr
+  2026. Hitungan di tracker naik dari 2.628 menjadi 2.630. Holdout tidak dibuka.
+- M5 (29 Des 2026): satu penilaian model volatilitas dijalankan pada data sampai 30 Apr 2026, dicatat sebagai
+  lima `model_eval` (T000007–T000011). Hitungan di tracker naik dari 2.630 menjadi 2.635; kelompok prediksi
+  volatilitas naik dari 15 menjadi 20. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -359,6 +531,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   dibulatkan ke bawah dan ditolak bila di bawah minimum bursa, tidak pernah dibulatkan ke atas. Order
   pengurang posisi tidak pernah diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis
   tetap di kode.
+- 29 Des 2026 (pemilik): ambang checklist kelayakan M4 (30 dan 100 trade, p terkoreksi di bawah 0,05, minimal
+  2/3 tahun positif) disetujui SEMENTARA, supaya aplikasi jadi lebih dulu. Boleh ditinjau lagi nanti.
+- 29 Des 2026 (M5): lihat "Keputusan dan asumsi M5" di bagian M5.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -404,12 +579,19 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    pemilik terhadap server Binance asli.
 6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`), dan sebutkan kisaran
    modal awal (lihat ekuitas terkecil di bagian M3).
-7. Sesi berikutnya, M4: backtest, walk-forward, dan test tracker di `_3_backtest_n_optimizing`. Backtest
-   memanggil `RiskEngine` yang sama, mengeksekusi paling cepat di candle t+1, memakai biaya dari `RiskConfig`,
-   dan mencatat setiap pengujian ke test tracker. Fitur diambil dari fungsi batch registry inkremental (M2).
-8. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
+7. Pemilik: review dan merge PR M4, lalu jalankan di mesin sendiri `python scripts/run_backtest.py --help`
+   (cukup `--help`; menjalankan backtest pada data asli menambah hitungan pengujian). Ambang checklist sudah
+   disetujui sementara (29 Des). Yang masih terbuka dari M4: apakah satu walk-forward dihitung 1 pengujian.
+8. Pemilik: review dan merge PR M5 (cukup merge PR M5 bila PR M4 belum di-merge; isinya sudah mencakup M4),
+   lalu jalankan di mesin sendiri `python scripts/ml_evaluate.py --help` (cukup `--help`; menjalankan
+   penilaian pada data asli menambah 5 pengujian). Konfirmasi keputusan dan asumsi M5.
+   Sesi berikutnya, M6: WebSocket market data dan live engine (replay, paper, testnet), diuji lewat mock dan
+   replay. Letak file keadaan risk engine diputuskan di sana.
+9. Utang M4 yang bisa diambil kapan saja: data funding historis ke store, git sha di tracker, pembanding acak
+   dengan kill switch yang tidak mengunci (supaya pemeriksaan mesin mencakup seluruh periode).
+10. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
    dibiarkan; (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan
    untuk chart. Sampai dijawab, keduanya dibiarkan. Indikator baru di daftar centang UI: ditunda (keputusan
    pemilik).
-9. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+11. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

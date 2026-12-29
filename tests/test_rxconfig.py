@@ -20,7 +20,7 @@ def _ignored(name: str) -> bool:
 
 @pytest.mark.parametrize(
     "name",
-    ["2026-02-01.parquet", "2026-02-01.parquet.tmp", "futures_1m.json", "futures_1m.json.tmp"],
+    ["2026-02-01.parquet", "2026-02-01.parquet.tmp", "futures_1m.json", "futures_1m.json.tmp", "test_tracker.jsonl"],
 )
 def test_data_files_do_not_trigger_hot_reload(name):
     assert _ignored(name)

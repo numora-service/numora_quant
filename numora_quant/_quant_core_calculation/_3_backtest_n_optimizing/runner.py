@@ -1,0 +1,256 @@
+"""Pintu masuk pengujian: menjalankan backtest atau walk-forward, lalu MENCATATNYA ke test tracker.
+
+Pakai fungsi di sini untuk setiap pengujian pada data sungguhan. `run_backtest` dan `walk_forward` yang
+dipanggil langsung tidak mencatat apa pun, sehingga hitungan pengujian tidak bertambah.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import pandas as pd
+
+from .._2_strategy.strategies.base import StrategySpec
+from .checklist import Checklist, ChecklistRules, evaluate_checklist
+from .engine import BacktestConfig, BacktestResult, run_backtest
+from .holdout import format_ms
+from .lookahead import LookaheadReport, check_no_lookahead
+from .metrics import daily_returns, period_breakdown, stability, summarize
+from .stats import bonferroni, deflated_sharpe_ratio
+from .tracker import KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker
+from .walkforward import Fold, WalkForwardResult, walk_forward
+
+
+class LookaheadError(RuntimeError):
+    """Strategi terbukti memakai data masa depan; pengujian dibatalkan sebelum dijalankan."""
+
+
+@dataclass
+class RunReport:
+    """Hasil satu pengujian yang sudah tercatat.
+
+    Attributes:
+        result: Hasil backtest (untuk walk-forward: gabungan semua jendela uji).
+        summary: Angka ringkas dari `summarize`, ditambah `p_adjusted`, `family_tests`, `all_tests`, `dsr`.
+        periods: Hasil per tahun kalender.
+        stability: Kestabilan lintas tahun.
+        lookahead: Hasil uji potong data.
+        checklist: Checklist kelayakan.
+        record: Catatan yang ditulis ke test tracker.
+        walk_forward: Rincian walk-forward; kosong untuk backtest tunggal.
+    """
+
+    result: BacktestResult
+    summary: dict[str, Any]
+    periods: pd.DataFrame
+    stability: dict[str, Any]
+    lookahead: LookaheadReport
+    checklist: Checklist
+    record: dict[str, Any]
+    walk_forward: WalkForwardResult | None = None
+
+
+def _finish(
+    *,
+    kind: str,
+    result: BacktestResult,
+    lookahead: LookaheadReport,
+    spec: StrategySpec,
+    params: Mapping[str, Any],
+    config: BacktestConfig,
+    tracker: TestTracker,
+    family: str,
+    hypothesis: str,
+    n_tests: int,
+    minutes: int | None,
+    market: str,
+    now: datetime | None,
+    note: str,
+    has_tests: bool | None,
+    has_docs: bool | None,
+    rules: ChecklistRules | None,
+    extra: Mapping[str, Any],
+    wf: WalkForwardResult | None = None,
+) -> RunReport:
+    summary = summarize(result)
+    periods = period_breakdown(result.trades, by="year")
+    stable = stability(periods)
+    family_tests = tracker.total_tests(family) + n_tests
+    all_tests = tracker.total_tests() + n_tests
+    summary["family_tests"] = family_tests
+    summary["all_tests"] = all_tests
+    summary["p_adjusted"] = bonferroni(summary["p_value"], family_tests)
+    summary["p_adjusted_all"] = bonferroni(summary["p_value"], all_tests)
+    daily = daily_returns(result.equity).to_numpy(dtype=float)
+    summary["dsr"] = deflated_sharpe_ratio(daily, max(1, family_tests)) if daily.size >= 3 else math.nan
+    checklist = evaluate_checklist(
+        lookahead_ok=lookahead.ok,
+        fee_rate=result.fee_rate,
+        slippage_rate=result.slippage_rate,
+        n_trades=summary["n_trades"],
+        mean_trade_return_pct=summary["mean_trade_return_pct"],
+        p_value=summary["p_value"],
+        n_tests=family_tests,
+        n_periods=stable["n_periods"],
+        positive_share=stable["positive_share"],
+        top_share=stable["top_share"],
+        has_tests=has_tests,
+        has_docs=has_docs,
+        rules=rules,
+    )
+    record = tracker.append(
+        kind=kind,
+        family=family,
+        n_tests=n_tests,
+        strategy=spec.name,
+        hypothesis=hypothesis,
+        note=note,
+        now=now,
+        params=dict(params),
+        symbol=config.symbol,
+        market=market,
+        timeframe_minutes=minutes,
+        data_start=format_ms(result.start_ms),
+        data_end=format_ms(result.end_ms),
+        touches_holdout=result.touches_holdout,
+        holdout_permit=config.permit.record_id if config.permit is not None else None,
+        initial_equity=config.initial_equity,
+        fee_rate=result.fee_rate,
+        slippage_rate=result.slippage_rate,
+        funding_rate_8h=config.funding_rate_8h,
+        risk=config.risk.to_dict(),
+        n_trades=summary["n_trades"],
+        total_cost=summary["total_cost"],
+        p_value=summary["p_value"],
+        metrics=summary,
+        stability=stable,
+        rejections=result.rejections,
+        verdict=checklist.verdict,
+        checklist=checklist.to_dict(),
+        **dict(extra),
+    )
+    return RunReport(result, summary, periods, stable, lookahead, checklist, record, wf)
+
+
+def _guard_lookahead(spec: StrategySpec, bars: pd.DataFrame, params: Mapping[str, Any]) -> LookaheadReport:
+    report = check_no_lookahead(spec.function, bars, spec.params(params))
+    if not report.ok:
+        raise LookaheadError(f"Strategi '{spec.name}' memakai data masa depan. {report.first_mismatch}")
+    return report
+
+
+def run_strategy(
+    bars: pd.DataFrame,
+    spec: StrategySpec,
+    params: Mapping[str, Any] | None,
+    config: BacktestConfig,
+    tracker: TestTracker,
+    *,
+    family: str,
+    hypothesis: str,
+    minutes: int | None = None,
+    market: str = "futures",
+    now: datetime | None = None,
+    note: str = "",
+    has_tests: bool | None = None,
+    has_docs: bool | None = None,
+    rules: ChecklistRules | None = None,
+) -> RunReport:
+    """Satu backtest dengan satu set parameter, dicatat sebagai 1 pengujian.
+
+    Uji potong data dijalankan dulu; strategi yang memakai masa depan dibatalkan dengan `LookaheadError` dan
+    tidak dicatat sebagai pengujian. `hypothesis` wajib diisi: apa yang diharapkan, ditulis sebelum melihat hasil.
+    """
+    if not hypothesis.strip():
+        raise ValueError("hypothesis wajib diisi sebelum pengujian dijalankan")
+    merged = spec.params(params)
+    lookahead = _guard_lookahead(spec, bars, merged)
+    result = run_backtest(bars, spec.signals(bars, merged), config)
+    return _finish(
+        kind=KIND_BACKTEST,
+        result=result,
+        lookahead=lookahead,
+        spec=spec,
+        params=merged,
+        config=config,
+        tracker=tracker,
+        family=family,
+        hypothesis=hypothesis,
+        n_tests=1,
+        minutes=minutes,
+        market=market,
+        now=now,
+        note=note,
+        has_tests=has_tests,
+        has_docs=has_docs,
+        rules=rules,
+        extra={},
+    )
+
+
+def run_walk_forward(
+    bars: pd.DataFrame,
+    spec: StrategySpec,
+    grid: Mapping[str, Sequence[Any]],
+    config: BacktestConfig,
+    folds: Sequence[Fold],
+    tracker: TestTracker,
+    *,
+    family: str,
+    hypothesis: str,
+    objective: str = "net_return_pct",
+    min_train_trades: int = 30,
+    minutes: int | None = None,
+    market: str = "futures",
+    now: datetime | None = None,
+    note: str = "",
+    has_tests: bool | None = None,
+    has_docs: bool | None = None,
+    rules: ChecklistRules | None = None,
+) -> RunReport:
+    """Walk-forward, dicatat sebagai 1 pengujian (hasil gabungan jendela uji).
+
+    Pemilihan parameter terjadi di jendela latih, jadi kombinasi yang dicoba di sana tidak menambah hitungan
+    pengujian; jumlahnya tetap dicatat di `n_configs` dan `n_train_runs` supaya terlihat.
+    """
+    if not hypothesis.strip():
+        raise ValueError("hypothesis wajib diisi sebelum pengujian dijalankan")
+    lookahead = _guard_lookahead(spec, bars, {name: values[0] for name, values in grid.items()})
+    wf = walk_forward(bars, spec, grid, config, folds, objective=objective, min_train_trades=min_train_trades)
+    fold_rows = wf.folds.assign(
+        train_start=wf.folds["train_start_ms"].map(format_ms),
+        test_start=wf.folds["test_start_ms"].map(format_ms),
+        test_end=wf.folds["test_end_ms"].map(format_ms),
+    ).drop(columns=["train_start_ms", "train_end_ms", "test_start_ms", "test_end_ms"])
+    return _finish(
+        kind=KIND_WALK_FORWARD,
+        result=wf.combined,
+        lookahead=lookahead,
+        spec=spec,
+        params={name: list(values) for name, values in grid.items()},
+        config=config,
+        tracker=tracker,
+        family=family,
+        hypothesis=hypothesis,
+        n_tests=1,
+        minutes=minutes,
+        market=market,
+        now=now,
+        note=note,
+        has_tests=has_tests,
+        has_docs=has_docs,
+        rules=rules,
+        extra={
+            "n_configs": wf.n_configs,
+            "n_train_runs": wf.n_train_runs,
+            "objective": objective,
+            "min_train_trades": min_train_trades,
+            "n_folds": len(folds),
+            "folds": fold_rows.to_dict(orient="records"),
+        },
+        wf=wf,
+    )

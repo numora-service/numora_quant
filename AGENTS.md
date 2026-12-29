@@ -22,7 +22,8 @@ Akhir sesi:
 ```
 numora_quant/
   _quant_core_calculation/        logika murni: tanpa Reflex, tanpa Plotly, tanpa FastAPI
-    _1_data_n_research/           io/ (Binance, Parquet), normalize/ (validasi), features/, labelers/, analytics/ (ML), tests/
+    _1_data_n_research/           io/ (Binance, Parquet), normalize/ (validasi), features/, labelers/, analytics/ (ML;
+                                  analytics/ml/ = pembanding, HMM, conformal, penilaian), tests/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
     _4_execution_n_paper_trade/   live engine, adapter exchange, replay
@@ -30,6 +31,8 @@ numora_quant/
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
   _components/                    komponen UI bersama (navigation, card, chart, template)
 docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
+research/                         test_tracker.jsonl (catatan semua pengujian; hanya ditambah, tidak diedit)
+scripts/                          perintah sekali jalan (sync data, paritas, risk check, backtest, penilaian ML)
 ```
 
 Aturan impor:
@@ -111,8 +114,18 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
 - Pembagian data BTCUSDT: latih 2020–2023, validasi 1 Jan 2024–30 Apr 2026, holdout 1 Mei–25 Des 2026.
   Data sesudah 25 Des 2026 adalah uji maju (forward test).
 - Biaya bawaan 0,1% pulang pergi; tambahkan slippage dan funding bila relevan.
-- Hipotesis, metrik, dan kriteria lulus ditulis sebelum diuji. Setiap pengujian menambah hitungan di
-  `docs/PROGRESS.md` (nanti test tracker di M4), karena makin banyak yang dicoba makin besar peluang kebetulan.
+- Hipotesis, metrik, dan kriteria lulus ditulis sebelum diuji. Setiap pengujian strategi dijalankan lewat
+  `scripts/run_backtest.py` (atau `run_strategy` / `run_walk_forward` di `_3_backtest_n_optimizing/runner.py`),
+  yang otomatis mencatatnya ke `research/test_tracker.jsonl`. Jangan memanggil `run_backtest` langsung untuk
+  menilai strategi, jangan mengedit atau menghapus baris tracker, dan jangan memakai file tracker lain untuk
+  menyembunyikan percobaan. Makin banyak yang dicoba, makin besar peluang kebetulan; hitungan itu dipakai
+  untuk koreksi pengujian berganda. Pengujian di luar runner (misalnya model ML) dicatat dengan
+  `TestTracker.append`.
+- Holdout hanya dibuka lewat `--open-holdout --holdout-reason "..."` (`TestTracker.open_holdout`), yang
+  mencatat pembukaan sebelum data dibaca. Hanya untuk evaluasi final dan hanya dengan izin pemilik.
+- Strategi baru didaftarkan di `_2_strategy/strategies/` mengikuti kontrak sinyal di `base.py`: sinyal di
+  baris t hanya boleh memakai data sampai tutup candle t; eksekusi paling cepat di harga buka candle t+1.
+  Panduan lengkap: `docs/BACKTEST.md`.
 - Model ML wajib dibandingkan dengan pembanding sederhana (naif, HAR, GARCH) dan dihitung maju (walk-forward).
   Target ML: besar gerakan, range, kuantil risiko, sisi breakout, rezim. Bukan arah murni.
 - Sebuah metode baru boleh disebut layak bila: tanpa look-ahead, biaya realistis, trade cukup (di bawah 30
@@ -140,9 +153,16 @@ python scripts/sync_binance.py --market futures --tf 1m    # unduh candle yang b
 python scripts/sync_binance.py --market futures --tf 1m --check   # periksa gap dan duplikat data tersimpan
 python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31   # paritas indikator batch vs inkremental
 python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150   # ukuran posisi dan batas risiko
+python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024-01-01 --end 2026-04-30 \
+  --family "setup 1 jam" --hypothesis "..."                # satu backtest; SELALU menambah hitungan pengujian
+python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --walk-forward --grid entry_period=24,48,96 \
+  --train-days 365 --test-days 90 --start 2020-01-01 --end 2026-04-30 --family "setup 1 jam" --hypothesis "..."
+python scripts/ml_evaluate.py --start 2020-01-01 --end 2026-04-30   # nilai model volatilitas; menambah 5 pengujian
 ```
 
-Backtest belum punya perintah; akan ditambahkan di M4.
+Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`;
+`ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`).
+Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes, bukan `--tracker` lain.
 
 ## 9. Catatan Reflex 0.9.11
 

@@ -7,9 +7,9 @@ Kode: `numora_quant/_quant_core_calculation/_2_strategy/risk/`. Tes: `_2_strateg
 Satu pintu yang dilewati setiap rencana order sebelum dikirim. Engine menerima keadaan akun dan niat order
 dari strategi, lalu menjawab: **disetujui dengan ukuran sekian**, atau **ditolak karena alasan ini**.
 
-Engine tidak mengirim order, tidak membuka koneksi, dan tidak memakai API key. Di M3 belum ada yang
-memanggilnya; backtest (M4) dan live engine (M6) akan memakai engine yang sama, sehingga aturan risikonya
-identik di kedua tempat.
+Engine tidak mengirim order, tidak membuka koneksi, dan tidak memakai API key. Sejak M4 mesin backtest
+memanggilnya untuk setiap order (lihat `docs/BACKTEST.md`); live engine (M6) akan memakai engine yang sama,
+sehingga aturan risikonya identik di kedua tempat.
 
 ## Kegunaan
 
