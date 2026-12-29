@@ -95,11 +95,101 @@ beberapa session saja tidak membuktikan apa-apa.
   bisa datang dari data sesudah 25 Des 2026.
 - Session hanya dinilai bila semua model sudah punya tebakan dan conformal sudah punya cukup bahan. Bila
   jendela nilai mulai lebih lambat dari `--eval-from`, laporan menyebutkannya.
-- Di M5 tampilan aplikasi tidak diubah. Menyambungkan HMM dan conformal ke tab Machine Learning dikerjakan
-  di M7.
+- Di M5 tampilan aplikasi tidak diubah. Apa yang disambungkan ke tab Machine Learning di M7 mengikuti bagian
+  "Hasil" di bawah.
 - Belum ada strategi yang memakai model ini. Memakainya sebagai ukuran posisi atau filter harus diuji lewat
   backtest walk-forward (M4) dan dicatat sebagai pengujian baru.
 
 ## Hasil
 
-Belum dijalankan pada data asli saat dokumen ini di-commit. Hasil ditambahkan di commit berikutnya.
+Dijalankan SATU kali pada 29 Des 2026, setelah kode dan hipotesis di-commit (commit `0deb5e7`):
+
+```
+python scripts/ml_evaluate.py --start 2020-01-01 --end 2026-04-30
+```
+
+- Data: BTCUSDT perpetual, 3.329.280 candle 1 menit, 0 lubang, 2.312 session lengkap.
+- Jendela yang dinilai: 1 Jan 2024 sampai 30 Apr 2026, 851 session (2024: 366, 2025: 365, 2026: 120).
+- Holdout (1 Mei–25 Des 2026) TIDAK dibuka.
+- Trade: 0. Biaya: tidak ada (ini penilaian ketepatan tebakan, bukan strategi).
+- Jumlah pengujian di kelompok "prediksi volatilitas": 20 (15 lama + 5 baru). Catatan tracker T000007–T000011.
+- Mesin boosting: LightGBM.
+
+Cara baca: R2 = bagian naik turun range yang tertebak (1 sempurna, 0 setara menebak rata-rata). "Meleset" =
+rata-rata selisih tebakan dan kenyataan dalam poin persen range; makin kecil makin baik. "p terkoreksi" = peluang
+selisih itu hanya kebetulan, sudah dikali 20 pengujian; di bawah 0,05 dianggap bukan kebetulan.
+
+### Tebakan range
+
+| Model | Peran | R2 | Meleset | Lawan | p terkoreksi | Per tahun (2024 / 2025 / 2026) | Kesimpulan |
+|---|---|---|---|---|---|---|---|
+| Naif (sama dengan hari ini) | pembanding | -0,269 | 1,94 | - | - | - | - |
+| Rata-rata hari yang sama | pembanding | 0,218 | 1,50 | - | - | - | - |
+| EWMA | pembanding | 0,101 | 1,55 | - | - | - | - |
+| HAR biasa | pembanding | 0,190 | 1,48 | - | - | - | - |
+| HAR-X | kandidat | 0,454 | 1,28 | HAR biasa | 2,5e-18 | lebih tepat / lebih tepat / lebih tepat | LULUS |
+| LightGBM | kandidat | 0,428 | 1,29 | HAR biasa | 4,0e-20 | lebih tepat / lebih tepat / lebih tepat | LULUS |
+| Gabungan HAR-X + LightGBM | kandidat | 0,455 | 1,27 | HAR biasa | 4,2e-22 | lebih tepat / lebih tepat / lebih tepat | LULUS |
+| HAR-X + HMM | kandidat | 0,455 | 1,28 | HAR-X | 1,0 | lebih tepat / lebih tepat / TIDAK | GAGAL |
+
+HAR-X + HMM gagal karena dua hal: p terkoreksi 1,0 (p mentah 0,47), dan tidak lebih tepat di tahun 2026.
+Kesalahan kuadratnya 0,18406 lawan 0,18412 milik HAR-X: praktis sama.
+
+### Area harga
+
+Cara baca: "isi" = bagian session yang geraknya tidak melewati batas. Idealnya sama dengan janji.
+"Penyimpangan tahunan terbesar" = jarak terjauh isi dari janji di antara tahun 2024, 2025, 2026.
+
+| Area | Janji | Isi sebelum | Isi sesudah conformal | Penyimpangan tahunan terbesar sebelum | Sesudah |
+|---|---|---|---|---|---|
+| Area dalam | 50% | 50,4% | 50,4% | 2,5 poin | 3,3 poin |
+| Area luar | 90% | 91,0% | 89,3% | 4,0 poin | 4,2 poin |
+
+Per tahun (sebelum -> sesudah conformal):
+
+| Area | 2024 | 2025 | 2026 (Jan–Apr) |
+|---|---|---|---|
+| Area dalam | 48,6% -> 50,5% | 51,5% -> 49,3% | 52,5% -> 53,3% |
+| Area luar | 88,3% -> 89,6% | 94,0% -> 90,1% | 90,0% -> 85,8% |
+
+Conformal area harga: GAGAL. Isi keseluruhan masih dalam batas 3 poin, tetapi penyimpangan tahunan terbesar
+naik di kedua area (2,5 -> 3,3 dan 4,0 -> 4,2). Conformal memperbaiki 2024 dan 2025, lalu memperburuk 2026.
+
+### Rezim HMM
+
+- Session yang ditebak "ramai" untuk besok: 46,1% dari 851.
+- Range rata-rata saat ditebak tenang 3,13%; saat ditebak ramai 4,69%.
+- Peluang ramai bertahan ke besok 95,6% (model terakhir); 73 kali berganti keadaan.
+
+HMM memang memisahkan hari tenang dan ramai, tetapi informasi itu sudah terkandung di HAR-X, sehingga tidak
+menambah ketepatan.
+
+### Dibandingkan dengan perkiraan sebelum diuji
+
+| Kandidat | Perkiraan | Hasil |
+|---|---|---|
+| HAR-X | lulus | LULUS |
+| LightGBM | lulus | LULUS |
+| Gabungan HAR-X + LightGBM | lulus | LULUS |
+| HAR-X + HMM | gagal | GAGAL |
+| Conformal area harga | tidak pasti | GAGAL |
+
+### Arti hasil ini dan batasannya
+
+- Tetap dipakai: HAR-X, LightGBM, dan gabungannya (sudah ada di tab Machine Learning). Area harga tetap
+  memakai batas sebelum dikalibrasi.
+- Tidak dipakai untuk tebakan: HAR-X + HMM dan conformal. Kodenya tetap ada dan teruji, supaya bisa dinilai
+  ulang pada data baru. Rezim HMM masih bisa ditampilkan sebagai keterangan "tenang/ramai" di M7, tanpa klaim
+  menambah ketepatan.
+- Tiga yang lulus dinilai pada data yang sudah pernah dilihat saat model dipilih. Kelulusannya sudah
+  diperkirakan dan bukan bukti bersih.
+- LightGBM sendirian (R2 0,428) sedikit di bawah HAR-X (0,454), dan gabungan (0,455) hampir sama dengan HAR-X.
+  Selisih gabungan terhadap HAR-X tidak diuji, jadi tidak boleh disebut "gabungan lebih baik dari HAR-X".
+- Angka ini berbeda dari riset lama (LightGBM 0,46; gabungan 0,47) karena jendelanya berbeda: riset lama
+  menilai sampai Des 2026, penilaian ini berhenti di 30 Apr 2026.
+- Pembanding resmi kandidat adalah HAR biasa. Menurut kesalahan kuadrat, pembanding terkuat ternyata
+  "rata-rata hari yang sama" (0,264 lawan 0,273 milik HAR biasa). Kandidat yang lulus punya kesalahan kuadrat
+  0,184–0,193, jauh di bawah keduanya, tetapi uji resmi terhadap "rata-rata hari yang sama" tidak dijalankan
+  karena tidak ditulis di hipotesis.
+- Tahun 2026 hanya berisi 120 session (Jan–Apr), jadi angka per tahunnya lebih goyah daripada 2024 dan 2025.
+- Lulus berarti tebakan besar gerakan lebih tepat, bukan menguntungkan. Belum ada strategi yang memakainya.

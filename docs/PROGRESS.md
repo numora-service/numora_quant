@@ -376,7 +376,26 @@ Tes dan gerbang:
   EWMA tertukar tidak terlihat karena tes memakai bobot 0,5; batas conformal diganti batas mentah tidak
   terlihat). Tes ditambah, lalu keduanya tertangkap.
 
-Hasil penilaian pada data asli: lihat bagian "Hasil" di `docs/ML.md` (diisi di commit kedua M5).
+Hasil penilaian pada data asli (satu kali, 29 Des 2026, setelah hipotesis di-commit di `0deb5e7`; rincian di
+bagian "Hasil" `docs/ML.md`). Data 2020-01-01 sampai 2026-04-30, 2.312 session; dinilai 1 Jan 2024–30 Apr 2026,
+851 session. Trade 0, biaya tidak ada, jumlah pengujian di kelompok 20, holdout tidak dibuka.
+
+| Kandidat | R2 | Meleset (poin persen) | Lawan | p terkoreksi | Perkiraan | Hasil |
+|---|---|---|---|---|---|---|
+| HAR-X | 0,454 | 1,28 | HAR biasa (R2 0,190) | 2,5e-18 | lulus | LULUS |
+| LightGBM | 0,428 | 1,29 | HAR biasa | 4,0e-20 | lulus | LULUS |
+| Gabungan HAR-X + LightGBM | 0,455 | 1,27 | HAR biasa | 4,2e-22 | lulus | LULUS |
+| HAR-X + HMM | 0,455 | 1,28 | HAR-X | 1,0 | gagal | GAGAL |
+| Conformal area harga | - | - | area sebelum dikalibrasi | - | tidak pasti | GAGAL |
+
+Pembanding lain: naif R2 -0,269; rata-rata hari yang sama 0,218; EWMA 0,101.
+
+Yang gagal:
+
+- HAR-X + HMM: p mentah 0,47 (terkoreksi 1,0) dan tidak lebih tepat di 2026. HMM tidak menambah ketepatan.
+- Conformal: isi keseluruhan area dalam 50,4% -> 50,4% dan area luar 91,0% -> 89,3% (masih dalam 3 poin), tetapi
+  penyimpangan tahunan terbesar naik (2,5 -> 3,3 poin dan 4,0 -> 4,2 poin) karena 2026 memburuk.
+- Keduanya tidak dipakai untuk tebakan. Area harga tetap memakai batas sebelum dikalibrasi.
 
 Keputusan dan asumsi M5 (perlu dikonfirmasi pemilik):
 
@@ -392,7 +411,9 @@ Keputusan dan asumsi M5 (perlu dikonfirmasi pemilik):
 - `analytics/ml/evaluate.py` dan `cli.py` mengimpor test tracker, penjaga holdout, dan pembaca candle dari
   `_3_backtest_n_optimizing`. Impor lintas pilar ini diterima karena ketiganya fasilitas proyek, dan menulis
   ulang penjaga holdout di dua tempat lebih berbahaya.
-- Tampilan aplikasi tidak diubah di M5. HMM dan conformal disambungkan ke tab Machine Learning di M7.
+- Tampilan aplikasi tidak diubah di M5. Karena HMM dan conformal gagal di penilaian, keduanya tidak dipakai
+  untuk tebakan. Di M7 rezim HMM boleh ditampilkan hanya sebagai keterangan "tenang/ramai" (perlu persetujuan
+  pemilik); area harga tetap memakai batas sebelum dikalibrasi.
 
 Belum terverifikasi dan batasan:
 
@@ -454,6 +475,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 - M4 (29 Des 2026): dua pengujian strategi dijalankan (T000005 dan T000006), keduanya pada data sampai 30 Apr
   2026. Hitungan di tracker naik dari 2.628 menjadi 2.630. Holdout tidak dibuka.
+- M5 (29 Des 2026): satu penilaian model volatilitas dijalankan pada data sampai 30 Apr 2026, dicatat sebagai
+  lima `model_eval` (T000007–T000011). Hitungan di tracker naik dari 2.630 menjadi 2.635; kelompok prediksi
+  volatilitas naik dari 15 menjadi 20. Holdout tidak dibuka.
 
 ## Keputusan
 
