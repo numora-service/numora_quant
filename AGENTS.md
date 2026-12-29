@@ -22,7 +22,8 @@ Akhir sesi:
 ```
 numora_quant/
   _quant_core_calculation/        logika murni: tanpa Reflex, tanpa Plotly, tanpa FastAPI
-    _1_data_n_research/           io/ (Binance, Parquet), normalize/ (validasi), features/, labelers/, analytics/ (ML), tests/
+    _1_data_n_research/           io/ (Binance, Parquet), normalize/ (validasi), features/, labelers/, analytics/ (ML;
+                                  analytics/ml/ = pembanding, HMM, conformal, penilaian), tests/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
     _4_execution_n_paper_trade/   live engine, adapter exchange, replay
@@ -31,7 +32,7 @@ numora_quant/
   _components/                    komponen UI bersama (navigation, card, chart, template)
 docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
 research/                         test_tracker.jsonl (catatan semua pengujian; hanya ditambah, tidak diedit)
-scripts/                          perintah sekali jalan (sync data, paritas, risk check, backtest)
+scripts/                          perintah sekali jalan (sync data, paritas, risk check, backtest, penilaian ML)
 ```
 
 Aturan impor:
@@ -156,9 +157,11 @@ python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024
   --family "setup 1 jam" --hypothesis "..."                # satu backtest; SELALU menambah hitungan pengujian
 python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --walk-forward --grid entry_period=24,48,96 \
   --train-days 365 --test-days 90 --start 2020-01-01 --end 2026-04-30 --family "setup 1 jam" --hypothesis "..."
+python scripts/ml_evaluate.py --start 2020-01-01 --end 2026-04-30   # nilai model volatilitas; menambah 5 pengujian
 ```
 
-Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`.
+Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`;
+`ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`).
 Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes, bukan `--tracker` lain.
 
 ## 9. Catatan Reflex 0.9.11

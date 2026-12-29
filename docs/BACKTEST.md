@@ -132,6 +132,8 @@ biaya, metrik, p, checklist, dan apakah menyentuh holdout.
 - Pengujian sebelum M4 dimasukkan sebagai catatan `legacy` dari `docs/PROGRESS.md`, supaya hitungannya tidak
   mulai dari nol.
 - Mengedit atau menghapus baris secara manual merusak tujuan file ini.
+- Sejak M5 ada jenis catatan `model_eval`: penilaian ketepatan model ML (tanpa trade, tanpa biaya). Tiap
+  kandidat model dihitung 1 pengujian di kelompoknya. Lihat `docs/ML.md`.
 
 ## Holdout
 

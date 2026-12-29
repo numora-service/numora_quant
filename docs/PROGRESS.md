@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M4).
+Pembaruan terakhir: 29 Des 2026 (sesi M5).
 
 ## Status milestone
 
@@ -13,7 +13,7 @@ Pembaruan terakhir: 29 Des 2026 (sesi M4).
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai, sudah di `main` (PR #15). 9 indikator; TPO, VP, Footprint tetap batch saja |
 | M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4; live di M6. Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Selesai di PR M4 (menunggu review pemilik). Dua strategi acuan; belum ada strategi yang layak |
-| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
+| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai di PR M5 (menunggu review pemilik). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
 | M7 | Chart live dan halaman UI | Belum |
 | M8 | Strategy List, Detail, perbandingan | Belum |
@@ -347,6 +347,62 @@ Belum ada atau belum terverifikasi:
 - Perintah `run_backtest.py` belum dijalankan di mesin pemilik (Python 3.12.12). Di sandbox lulus di 3.12 dan 3.14.
 - Mesin belum dibandingkan dengan backtester lain (misalnya vectorbt) pada strategi yang sama.
 
+## M5: pembanding, HMM, conformal, penilaian model (29 Des 2026)
+
+Penjelasan untuk pemilik dan cara pakai: `docs/ML.md`. Kode baru di `_1_data_n_research/analytics/ml/`. File
+lama yang diubah hanya `_3_backtest_n_optimizing/tracker.py` (jenis catatan `model_eval`) dan dokumen.
+`analytics/volatility.py`, `analytics/day_types.py`, dan tab Machine Learning tidak disentuh.
+
+Selesai:
+
+- `ml/sessions.py`: `daily_sessions` mengubah candle 1 menit menjadi tabel session, memakai rumus yang sama
+  dengan tab Machine Learning (`volatility.session_row`). Diuji sama dengan cache aplikasi pada data asli
+  Jan–Mar 2023.
+- `ml/baselines.py`: empat pembanding (naif, rata-rata hari yang sama, EWMA, HAR biasa) dan `walk_forward_ols`
+  (latih ulang tiap awal bulan). Diuji menghasilkan angka yang sama persis dengan HAR-X milik aplikasi.
+- `ml/evaluation.py`: R2, meleset, isi area, pinball loss, uji Diebold-Mariano (Newey-West, koreksi HLN).
+- `ml/conformal.py`: kalibrasi batas atas area harga dari selisih session-session sebelumnya.
+- `ml/hmm.py`: HMM Gaussian dengan numpy saja (tanpa dependensi baru), range dinormalisasi nama hari, dihitung
+  maju (`regime_walk_forward`).
+- `ml/evaluate.py`, `ml/report.py`, `ml/cli.py`, `scripts/ml_evaluate.py`: penilaian semua model, laporan teks
+  dengan panduan baca, dan pencatatan lima kandidat ke test tracker. Hipotesis dan kriteria lulus ada di kode
+  (`HYPOTHESES`) dan di `docs/ML.md`.
+
+Tes dan gerbang:
+
+- 51 tes baru di `_1_data_n_research/tests/test_ml_models.py`. Seluruh repo: 693 lulus, 1 dilewati, di Python
+  3.12 dan 3.14; cakupan 84,99%; ruff, format, dan mypy lulus.
+- Uji mutasi: 60 perubahan sengaja-salah pada rumus dan penjaga. Putaran pertama 58 tertangkap, 2 lolos (bobot
+  EWMA tertukar tidak terlihat karena tes memakai bobot 0,5; batas conformal diganti batas mentah tidak
+  terlihat). Tes ditambah, lalu keduanya tertangkap.
+
+Hasil penilaian pada data asli: lihat bagian "Hasil" di `docs/ML.md` (diisi di commit kedua M5).
+
+Keputusan dan asumsi M5 (perlu dikonfirmasi pemilik):
+
+- Tiap kandidat model dihitung 1 pengujian di kelompok "prediksi volatilitas". Empat pembanding tidak
+  dihitung karena bukan kandidat.
+- Kriteria lulus kandidat tebakan range: kesalahan kuadrat lebih kecil dari pembandingnya, p Diebold-Mariano
+  satu sisi dikali jumlah pengujian kelompok di bawah 0,05, dan lebih tepat di setiap tahun kalender yang
+  berisi minimal 60 session. Kriteria conformal: isi kedua area berjarak paling banyak 3 poin persen dari
+  janji dan penyimpangan tahunan terbesar tidak naik.
+- HAR-X + HMM dibandingkan dengan HAR-X (bukan dengan HAR biasa), karena pertanyaannya "apakah HMM menambah
+  sesuatu".
+- GARCH tidak dibuat (butuh dependensi baru; riset lama R2 0,13–0,14). EWMA dipakai sebagai gantinya.
+- `analytics/ml/evaluate.py` dan `cli.py` mengimpor test tracker, penjaga holdout, dan pembaca candle dari
+  `_3_backtest_n_optimizing`. Impor lintas pilar ini diterima karena ketiganya fasilitas proyek, dan menulis
+  ulang penjaga holdout di dua tempat lebih berbahaya.
+- Tampilan aplikasi tidak diubah di M5. HMM dan conformal disambungkan ke tab Machine Learning di M7.
+
+Belum terverifikasi dan batasan:
+
+- Data 2024–April 2026 sudah pernah dilihat saat model volatilitas dipilih di riset lama. Hasil penilaian
+  pada jendela itu bukan bukti bersih untuk HAR-X, LightGBM, dan gabungan.
+- Belum ada strategi yang memakai model ini; ketepatan tebakan belum diuji menjadi keuntungan.
+- HMM hanya dicoba dengan 2 keadaan dan satu masukan (range). Volume dan jumlah keadaan lain belum dicoba;
+  mencobanya menambah hitungan pengujian.
+- Perintah `ml_evaluate.py` belum dijalankan di mesin pemilik (Python 3.12.12).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -451,6 +507,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   dibulatkan ke bawah dan ditolak bila di bawah minimum bursa, tidak pernah dibulatkan ke atas. Order
   pengurang posisi tidak pernah diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis
   tetap di kode.
+- 29 Des 2026 (pemilik): ambang checklist kelayakan M4 (30 dan 100 trade, p terkoreksi di bawah 0,05, minimal
+  2/3 tahun positif) disetujui SEMENTARA, supaya aplikasi jadi lebih dulu. Boleh ditinjau lagi nanti.
+- 29 Des 2026 (M5): lihat "Keputusan dan asumsi M5" di bagian M5.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -497,13 +556,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`), dan sebutkan kisaran
    modal awal (lihat ekuitas terkecil di bagian M3).
 7. Pemilik: review dan merge PR M4, lalu jalankan di mesin sendiri `python scripts/run_backtest.py --help`
-   (cukup `--help`; menjalankan backtest pada data asli menambah hitungan pengujian). Setujui atau ubah ambang
-   checklist dan keputusan M4 (bagian M4 di atas).
-8. Sesi berikutnya, M5: ML. Yang sudah ada: GMM tipe candle dan Prediksi Volatilitas (HAR-X, LightGBM,
-   kuantil). Yang belum: pembanding naif dan HAR sebagai modul teruji di `_1_data_n_research/analytics`,
-   HMM, conformal untuk area harga, dan pencatatan tiap varian model ke test tracker. Target ML tetap besar
-   gerakan, range, kuantil risiko, sisi breakout, rezim; bukan arah. Model volatilitas dipakai lewat ukuran
-   posisi atau filter di backtest M4, lalu diuji walk-forward.
+   (cukup `--help`; menjalankan backtest pada data asli menambah hitungan pengujian). Ambang checklist sudah
+   disetujui sementara (29 Des). Yang masih terbuka dari M4: apakah satu walk-forward dihitung 1 pengujian.
+8. Pemilik: review dan merge PR M5 (cukup merge PR M5 bila PR M4 belum di-merge; isinya sudah mencakup M4),
+   lalu jalankan di mesin sendiri `python scripts/ml_evaluate.py --help` (cukup `--help`; menjalankan
+   penilaian pada data asli menambah 5 pengujian). Konfirmasi keputusan dan asumsi M5.
+   Sesi berikutnya, M6: WebSocket market data dan live engine (replay, paper, testnet), diuji lewat mock dan
+   replay. Letak file keadaan risk engine diputuskan di sana.
 9. Utang M4 yang bisa diambil kapan saja: data funding historis ke store, git sha di tracker, pembanding acak
    dengan kill switch yang tidak mengunci (supaya pemeriksaan mesin mencakup seluruh periode).
 10. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau

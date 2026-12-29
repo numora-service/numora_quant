@@ -24,7 +24,8 @@ KIND_BACKTEST = "backtest"
 KIND_WALK_FORWARD = "walk_forward"
 KIND_LEGACY = "legacy"
 KIND_HOLDOUT_OPEN = "holdout_open"
-KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD, KIND_LEGACY, KIND_HOLDOUT_OPEN)
+KIND_MODEL_EVAL = "model_eval"  # penilaian model ML (ketepatan tebakan), bukan backtest strategi
+KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD, KIND_LEGACY, KIND_HOLDOUT_OPEN, KIND_MODEL_EVAL)
 
 DEFAULT_TRACKER_PATH = Path(__file__).resolve().parents[3] / "research" / "test_tracker.jsonl"
 
@@ -97,7 +98,7 @@ class TestTracker:
         """Tambah satu catatan dan kembalikan isinya (dengan `id` dan `recorded_at`).
 
         Args:
-            kind: Jenis catatan (`backtest`, `walk_forward`, `legacy`, `holdout_open`).
+            kind: Jenis catatan (`backtest`, `walk_forward`, `legacy`, `holdout_open`, `model_eval`).
             family: Keluarga hipotesis. Koreksi pengujian berganda dihitung per keluarga.
             n_tests: Berapa pengujian yang diwakili catatan ini (1 untuk satu backtest; jumlah kombinasi untuk
                 pencarian parameter; 0 untuk catatan yang bukan pengujian).
