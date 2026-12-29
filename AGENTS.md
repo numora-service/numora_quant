@@ -58,6 +58,9 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
   memakai `rolling_mean_std`, bukan `rolling().std()` pandas (galatnya menumpuk seiring panjang data).
 - Mengubah kolom waktu menjadi angka: lewat `epoch_ms` atau samakan satuannya dulu dengan `.dt.as_unit`.
   `astype("int64")` memberi angka dalam satuan kolom itu (ns, us, atau ms), bukan selalu nanodetik.
+- Setiap order (backtest, paper, testnet, live) wajib lewat `RiskEngine.evaluate` (`docs/RISK_ENGINE.md`).
+  Order pembuka wajib punya stop. Ukuran dibulatkan ke bawah, tidak pernah ke atas. Order pengurang posisi
+  tidak boleh diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis tetap di kode.
 
 ## 4. Aturan tetap dari pemilik
 
@@ -133,6 +136,8 @@ python -c "import numora_quant.numora_quant"               # uji impor aplikasi
 reflex run                                                 # jalankan aplikasi, lalu buka http://localhost:3000
 python scripts/sync_binance.py --market futures --tf 1m    # unduh candle yang belum ada (sekali jalan)
 python scripts/sync_binance.py --market futures --tf 1m --check   # periksa gap dan duplikat data tersimpan
+python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31   # paritas indikator batch vs inkremental
+python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150   # ukuran posisi dan batas risiko
 ```
 
 Backtest belum punya perintah; akan ditambahkan di M4.

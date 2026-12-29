@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M2).
+Pembaruan terakhir: 29 Des 2026 (sesi M3).
 
 ## Status milestone
 
@@ -11,7 +11,7 @@ Pembaruan terakhir: 29 Des 2026 (sesi M2).
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
 | M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` di branch `feat/m1-ui-downloader-sync`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai di branch `feat/m2-incremental-features`, menunggu review. 9 indikator; TPO, VP, Footprint tetap batch saja |
-| M3 | Risk engine dasar | Belum |
+| M3 | Risk engine dasar | Selesai di branch `feat/m3-risk-engine`, menunggu review. Belum dipakai backtest atau live (itu M4 dan M6). Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Belum |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
@@ -190,6 +190,59 @@ Belum ada atau belum terverifikasi:
 - Paritas baru diuji pada timeframe 1m. Timeframe lain memakai kode yang sama tetapi belum diuji pada data
   sungguhan.
 
+## M3: risk engine dasar (29 Des 2026)
+
+Penjelasan untuk pemilik: `docs/RISK_ENGINE.md`. Semua kode baru ada di `_2_strategy/risk/`; tidak ada file
+lama yang diubah selain dokumen. Engine tidak mengirim order dan belum dipanggil siapa pun.
+
+Selesai:
+
+- `models.py`: `RiskConfig` (aturan, divalidasi), `SymbolFilters` (aturan ukuran order bursa, dibaca dari
+  `exchangeInfo`), `Position`, `AccountState`, `OrderIntent`, `RiskDecision`, dan 16 kode alasan penolakan
+  beserta kalimat penjelasannya.
+- `sizing.py`: fungsi murni. Stop dari ATR, rugi per unit (jarak stop + biaya + slippage), porsi biaya,
+  pembulatan qty ke bawah dan stop ke arah harga masuk.
+- `engine.py`: `RiskEngine`. Ukuran posisi dari risiko per trade, batas rugi harian berbasis ekuitas, jatah
+  rugi session yang menyusut, batas leverage total dan per simbol, batas jumlah posisi dan trade per session,
+  berhenti setelah rugi beruntun, kill switch (otomatis dari drawdown, manual, atau lewat file), simpan dan
+  pulih keadaan lewat JSON. Order pengurang posisi selalu diizinkan.
+- `filters.py`: ambil aturan bursa lewat `BinanceRestClient.exchange_info()`, simpan dan muat JSON.
+- `cli.py` + `scripts/risk_check.py`: perintah sekali jalan untuk mencoba satu rencana order.
+- 132 tes baru (`_2_strategy/tests/test_risk_engine.py`), tanpa jaringan. Tes diuji dengan merusak rumus
+  (26 mutasi): semuanya tertangkap.
+
+Yang gagal di tengah jalan:
+
+- Dua tes gagal pada putaran pertama. Satu karena tesnya salah memanggil `session_ids`. Satu lagi menemukan
+  kelemahan sungguhan: engine hanya menyimpan satu alasan berhenti per session, sehingga bila rugi beruntun
+  dan batas rugi harian tercapai bersamaan, hanya satu yang dilaporkan. Diperbaiki: semua alasan dicatat.
+- Aturan ukuran order BTCUSDT yang sebenarnya tidak bisa diambil dari sandbox (`fapi.binance.com` HTTP 451,
+  `data-api.binance.vision` HTTP 418 karena IP sandbox sedang diblokir Binance). Tidak dicoba ulang. Karena itu
+  angka step, minimum qty, dan minimum notional tidak ditulis di kode maupun dokumen.
+
+Angka deskriptif (BTCUSDT futures, 1 Jan 2024–30 Apr 2026, 1.225.440 candle 1 menit, ATR 14, biaya 0,05% dan
+slippage 0,02% per sisi; bukan pengujian strategi, tanpa return):
+
+| Timeframe, stop 2 x ATR | Jarak stop median | Bagian rugi yang habis untuk biaya | Candle dengan stop < 0,1% |
+|---|---|---|---|
+| 1 menit | 0,12% | 53% | 38% |
+| 5 menit | 0,33% | 30% | 2,5% |
+| 15 menit | 0,62% | 18% | 0,0% |
+| 60 menit | 1,32% | 9,5% | 0,0% |
+| 240 menit | 2,76% | 4,8% | 0,0% |
+
+Belum ada atau belum terverifikasi:
+
+- Aturan bawaan (risiko 0,5% per trade, rugi harian 2%, drawdown 10%, leverage 3x, 1 posisi, 10 trade per
+  session, 3 rugi beruntun, stop minimum 0,1%, slippage 0,02% per sisi) adalah asumsi, belum disetujui pemilik.
+- Pembaca `exchangeInfo` baru diuji dengan jawaban tiruan berbentuk seperti dokumentasi, belum dengan jawaban
+  server asli. `python scripts/risk_check.py` tanpa `--step` belum pernah berhasil dijalankan di mana pun.
+- Engine belum dipakai backtest (M4) maupun live (M6), jadi belum ada bukti dari rangkaian trade sungguhan.
+- Tidak dimodelkan: harga melompati stop, order yang masih menunggu terisi, stop posisi yang sudah terbuka,
+  funding, harga likuidasi. Rinciannya di `docs/RISK_ENGINE.md` bagian "Yang dijamin dan yang tidak".
+- Letak file keadaan engine dan file aturan bursa belum diputuskan (keputusan M6). Bila ditaruh di dalam
+  folder project, polanya harus ditambahkan ke `rxconfig.py` supaya tidak memicu hot reload.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -235,6 +288,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Sampai test tracker ada (M4), setiap pengujian baru dicatat manual di bagian ini.
 - M2 (29 Des 2026): uji paritas indikator memakai candle 1 Jan 2020–30 Apr 2026 saja dan hanya membandingkan
   nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
+- M3 (29 Des 2026): angka deskriptif ATR dibanding biaya memakai candle 1 Jan 2024–30 Apr 2026 saja. Tidak ada
+  strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 
 ## Keputusan
 
@@ -277,6 +332,15 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   paritas pada batas 1e-9. Simpangan baku bergulir memakai `rolling_mean_std`, bukan `rolling().std()`.
   Backtest (M4) mengambil fitur dari fungsi batch yang terdaftar di registry inkremental, supaya angkanya
   sama dengan live.
+- 29 Des 2026 (pemilik): indikator baru M2 belum dimunculkan di daftar centang UI; ditambahkan belakangan.
+- 29 Des 2026 (M3, asumsi yang perlu dikonfirmasi pemilik): "lanjut dulu apa yang harus diselesaikan"
+  diartikan mulai M3; M3 ditumpuk di atas branch M2; seluruh angka bawaan `RiskConfig`; mode satu arah (tidak
+  boleh ada posisi berlawanan di simbol yang sama); batas rugi harian dihitung dari ekuitas termasuk posisi
+  terbuka dan terkunci sampai session berikutnya; kill switch tidak menutup posisi, hanya menolak order pembuka.
+- 29 Des 2026 (M3): setiap order wajib lewat `RiskEngine.evaluate`. Order pembuka tanpa stop ditolak. Ukuran
+  dibulatkan ke bawah dan ditolak bila di bawah minimum bursa, tidak pernah dibulatkan ke atas. Order
+  pengurang posisi tidak pernah diblokir. Aturan ukuran order bursa diambil dari `exchangeInfo`, tidak ditulis
+  tetap di kode.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -318,10 +382,16 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
 4. Pemilik: review dan merge PR M2, lalu jalankan di mesin sendiri
    `python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31` dan laporkan baris terakhirnya.
-5. Sesi berikutnya, M3: risk engine dasar di `_2_strategy` (ukuran posisi dari ATR, batas rugi harian, batas
-   posisi, kill switch), murni tanpa order. `atr` dan `session_stats` dari M2 menjadi masukannya.
-6. Pertanyaan untuk pemilik: (a) rumus pita VWAP diganti ke varians tertimbang baku atau dibiarkan;
-   (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan untuk chart;
-   (c) indikator baru perlu dimunculkan di daftar centang UI atau cukup untuk strategi.
-7. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+5. Pemilik: review dan merge PR M3, lalu jalankan di mesin sendiri
+   `python scripts/risk_check.py --side long --equity 1000 --entry 90000 --atr 150`
+   (tanpa `--step`, aturan ukuran order diambil dari Binance) dan laporkan seluruh keluarannya.
+6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`).
+7. Sesi berikutnya, M4: backtest, walk-forward, dan test tracker di `_3_backtest_n_optimizing`. Backtest
+   memanggil `RiskEngine` yang sama, mengeksekusi paling cepat di candle t+1, memakai biaya dari `RiskConfig`,
+   dan mencatat setiap pengujian ke test tracker. Fitur diambil dari fungsi batch registry inkremental (M2).
+8. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
+   dibiarkan; (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan
+   untuk chart. Sampai dijawab, keduanya dibiarkan. Indikator baru di daftar centang UI: ditunda (keputusan
+   pemilik).
+9. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

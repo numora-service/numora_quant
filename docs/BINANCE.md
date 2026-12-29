@@ -73,6 +73,38 @@ Sumber: [Change Notice](https://developers.binance.com/en/docs/products/derivati
 [Live Subscribing](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Live-Subscribing-Unsubscribing-to-streams),
 [WS Market Streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market).
 
+## Aturan ukuran order (dipakai risk engine M3)
+
+Dicek 29 Des 2026. Dipakai `_2_strategy/risk/models.py` (`SymbolFilters.from_exchange_info`).
+
+- `GET /fapi/v1/exchangeInfo` berbobot 1 dan mengembalikan daftar `symbols`; tiap simbol punya daftar
+  `filters` yang masing-masing bertanda `filterType`.
+- `pricePrecision` dan `quantityPrecision` **bukan** `tickSize` dan `stepSize`; yang dipakai adalah nilai di
+  dalam filter.
+
+| Filter | Isi | Aturan |
+|---|---|---|
+| `PRICE_FILTER` | `minPrice`, `maxPrice`, `tickSize` | `(price - minPrice) % tickSize == 0`; nilai 0 = aturan itu mati |
+| `LOT_SIZE` | `minQty`, `maxQty`, `stepSize` | `(quantity - minQty) % stepSize == 0` |
+| `MARKET_LOT_SIZE` | sama dengan `LOT_SIZE` | berlaku untuk order `MARKET` |
+| `MIN_NOTIONAL` | `notional` | nilai order = `price x quantity`; order `MARKET` memakai mark price |
+| `PERCENT_PRICE` | `multiplierUp`, `multiplierDown` | batas harga terhadap mark price (belum dipakai kode) |
+
+Angka per simbol (step, minimum qty, minimum notional) sengaja tidak dicatat di sini maupun di kode: ambil
+dari `exchangeInfo` saat dibutuhkan lewat `fetch_symbol_filters` atau `python scripts/risk_check.py`.
+
+Belum terverifikasi ke server asli: dari sandbox `fapi.binance.com` menjawab HTTP 451, dan
+`data-api.binance.vision` menjawab HTTP 418 (alamat IP sandbox sedang diblokir Binance) pada 29 Des 2026;
+tidak dicoba ulang. Pembaca filter baru diuji dengan jawaban tiruan yang bentuknya mengikuti dokumentasi.
+
+Spot berbeda di dua hal: minimum notional ada di `MIN_NOTIONAL.minNotional` atau `NOTIONAL.minNotional`, dan
+aturan kelipatannya `quantity % stepSize == 0` (tanpa dikurangi `minQty`). Pembaca filter mendukung kedua
+bentuk; pembulatan qty memakai aturan futures, yang hasilnya sama selama `minQty` kelipatan `stepSize`.
+
+Sumber: [Exchange Information](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Exchange-Information),
+[Common Definition](https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition),
+[Spot Filters](https://developers.binance.com/docs/binance-spot-api-docs/filters).
+
 ## Pipeline data
 
 ```
