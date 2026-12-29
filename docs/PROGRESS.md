@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M5).
+Pembaruan terakhir: 29 Des 2026 (sesi M6 bagian 1).
 
 ## Status milestone
 
@@ -11,10 +11,10 @@ Pembaruan terakhir: 29 Des 2026 (sesi M5).
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
 | M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` juga sudah di `main` (PR #14). REST futures dan testnet belum diuji ke server asli (lihat bawah) |
 | M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai, sudah di `main` (PR #15). 9 indikator; TPO, VP, Footprint tetap batch saja |
-| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4; live di M6. Aturan bawaan masih asumsi |
-| M4 | Backtest, walk-forward, test tracker | Selesai di PR M4 (menunggu review pemilik). Dua strategi acuan; belum ada strategi yang layak |
-| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai di PR M5 (menunggu review pemilik). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
-| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Belum |
+| M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4 dan live engine sejak M6. Aturan bawaan masih asumsi |
+| M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
+| M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
+| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) selesai di PR M6, menunggu review pemilik. Belum pernah tersambung ke server Binance asli. Bagian 2 (order ke testnet) BELUM dibuat |
 | M7 | Chart live dan halaman UI | Belum |
 | M8 | Strategy List, Detail, perbandingan | Belum |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
@@ -424,6 +424,97 @@ Belum terverifikasi dan batasan:
   mencobanya menambah hitungan pengujian.
 - Perintah `ml_evaluate.py` belum dijalankan di mesin pemilik (Python 3.12.12).
 
+## M6 bagian 1: stream data pasar, live engine, replay, paper (29 Des 2026)
+
+Panduan: `docs/LIVE_ENGINE.md`. Fakta WebSocket dan sumbernya: `docs/BINANCE.md`. Semua kode baru ada di
+`_quant_core_calculation/_4_execution_n_paper_trade/`. Tidak ada order sungguhan dan tidak ada API key yang
+dibaca. Tampilan aplikasi tidak diubah.
+
+Yang selesai:
+
+- `aggregator.py`: menggabung candle dasar (bawaan 1 menit) menjadi candle timeframe strategi (menit bebas).
+  Candle strategi yang kehilangan satu candle dasar tidak dibentuk.
+- `paper.py`: akun tiruan. Isi order, biaya, slippage, stop, stop terlewati, dan take profit dihitung dengan
+  aturan yang sama dengan mesin backtest.
+- `engine.py`: `LiveEngine`. Tiap candle: eksekusi keputusan candle sebelumnya di harga buka, periksa stop dan
+  take profit, laporkan ekuitas ke risk engine, lalu hitung sinyal bila candle strategi lengkap. Sinyal
+  dihitung oleh fungsi strategi yang sama dengan backtest. Setiap order lewat `RiskEngine.evaluate`.
+  Keadaannya bisa disimpan dan dilanjutkan di titik mana pun.
+- `journal.py`: folder sesi `runtime/live/<sesi>/` (`state.json` atomik, `bars.jsonl`, `trades.jsonl`,
+  `journal.jsonl`, file `KILL`). Keadaan risk engine ikut di `state.json`; ini jawaban untuk "letak file
+  keadaan risk engine" yang ditunda sejak M3. Folder `runtime/` tidak di-commit dan dikecualikan dari hot reload.
+- `stream.py`: pembaca stream kline. Hanya candle tutup yang diteruskan; sambung ulang dengan jeda bertambah;
+  candle terlewat ditambal lewat REST; lubang yang tidak tertambal menghentikan stream; koneksi diam 60 detik
+  disambung ulang; koneksi diganti tiap 23 jam; HTTP 403/418/451 menghentikan program.
+- `replay.py`: memutar candle tersimpan ke engine (dengan penjaga holdout), merekam pesan WebSocket mentah ke
+  file, dan memutar rekaman itu sebagai koneksi tiruan.
+- `cli.py` dan `scripts/run_live.py`: mode `parity`, `replay`, `paper` (termasuk `--resume`, `--record-ws`,
+  `--max-minutes`).
+- Test tracker: jenis baru `replay` (1 pengujian), `paper` (1 pengujian, dicatat saat mulai), `parity` (0).
+- Dependensi baru: `websockets>=14.0` (di sandbox terpasang 17.4).
+
+Hasil pemeriksaan (bukan hasil strategi):
+
+- Paritas di tes: live engine dibanding mesin backtest pada 10 skenario acak ditambah strategi terdaftar
+  (`random_entry`, `donchian_breakout`); trade, kurva ekuitas, penolakan order, dan waktu kill switch sama
+  persis. Semua jalur keluar tercakup (stop, stop terlewati, take profit, sinyal, batas waktu, akhir data).
+- Simpan lalu lanjut di 16 titik potong (candle dasar 60 menit dan 1 menit) sama persis dengan jalan tanpa
+  putus; begitu juga lewat folder sesi, termasuk proses mati di tengah penulisan.
+- Paritas di data asli: `random_entry`, 60 menit, 1 Jan 2024–30 Apr 2026 (konfigurasi T000005), 20.424 candle.
+  Backtest 72 trade, live engine 72 trade, hasil IDENTIK (setiap trade, kurva ekuitas, penolakan order).
+  Tercatat sebagai T000012 dan T000013 (jenis `parity`, hitungan 0). Dua catatan karena perintahnya terjalankan
+  dua kali di sandbox (proses pertama dikira berhenti, ternyata selesai); keduanya identik dan dibiarkan karena
+  tracker hanya boleh ditambah. Untung rugi tidak dicetak dan tidak dilihat.
+- Uji mutasi pilar 4: 89 kerusakan sengaja di kode. Putaran pertama 79 tertangkap tes, 10 lolos. Tindak
+  lanjut: 6 ditutup dengan tes baru, 2 ternyata kode berlebih dan dihapus, 2 tidak mengubah perilaku (penjagaan
+  ganda: `approved and qty > 0`, dan cek umur koneksi sebelum menunggu pesan). Tiga mutasi tambahan untuk kode
+  yang diubah juga tertangkap. Akhir: 88 dari 90 tertangkap, 2 setara.
+- Kecepatan: satu keputusan sinyal sekitar 8–19 milidetik (strategi dihitung ulang pada seluruh riwayat).
+
+Yang ketemu dan diperbaiki lewat uji mutasi:
+
+- Belum ada tes bahwa satu sinyal dieksekusi hanya sekali saat candle dasar lebih pendek dari timeframe
+  (kodenya benar, tesnya yang tidak ada). Sekarang ada.
+- Celah nyata: bila sesi paper mati tepat setelah menulis candle pemanasan dan sebelum `state.json`, memulai
+  ulang menambahkan candle pemanasan kedua ke file yang sama. Sekarang `write_warmup` mengganti isi file.
+- `restore` dulu diam-diam memotong `trades.jsonl` agar cocok dengan `state.json`. Sekarang ketidakcocokan di
+  masa lalu ditolak dengan pesan jelas (hanya sisa proses mati yang dibuang).
+
+Keputusan dan asumsi M6 (perlu dikonfirmasi pemilik):
+
+- M6 dibagi dua. Bagian 1 (sesi ini): data pasar, live engine, replay, paper. Bagian 2: order ke testnet lewat
+  REST bertanda tangan dan rekonsiliasi posisi. Bagian 2 ditunda karena butuh kunci testnet di mesin pemilik dan
+  pengecekan ulang dokumentasi order (termasuk kemungkinan order bersyarat pindah ke Algo Order API).
+- Tidak ada mode LIVE di kode.
+- Ping dari sisi klien dimatikan; koneksi mati dideteksi dari 60 detik tanpa pesan. Asumsi: stream kline
+  BTCUSDT selalu ada pembaruan.
+- Replay dan sesi paper baru masing-masing 1 pengujian; cek paritas 0 pengujian dan tidak mencetak untung rugi.
+  Melanjutkan sesi (`--resume`) bukan pengujian baru.
+- Paritas angka dengan backtest hanya dijamin bila candle dasar = timeframe dan riwayat tanpa batas. Dengan
+  candle dasar 1 menit, stop diperiksa per menit sehingga hasil boleh berbeda dari backtest.
+- Kill switch dan file `KILL` tidak menutup posisi (sama dengan backtest dan keputusan M3). Posisi juga tidak
+  ditutup saat sesi dihentikan.
+- `--resume` memproses candle yang terlewat lewat REST seolah engine tetap hidup. Melanjutkan dengan strategi,
+  parameter, simbol, timeframe, saldo awal, atau biaya berbeda ditolak; batas risiko lain boleh diubah.
+- Sinyal dari candle pemanasan terakhir tidak dieksekusi.
+- Funding tidak dihitung di akun paper.
+- Candle pemanasan sesi paper diunduh dari REST dan bisa jatuh di periode holdout (misalnya 16–25 Des 2026
+  bila sesi dimulai akhir Desember). Candle itu hanya dipakai menghitung indikator; tidak ada trade dan tidak
+  ada penilaian di sana. Ini TIDAK dianggap membuka holdout. Bila pemilik tidak setuju, sesi paper harus
+  ditunda sampai pemanasannya seluruhnya sesudah 25 Des 2026.
+- Data live sesudah 25 Des 2026 adalah uji maju, bukan holdout.
+
+Belum terverifikasi dan batasan:
+
+- Stream belum pernah tersambung ke server Binance asli (sandbox tidak bisa menjangkaunya). Diuji dengan
+  koneksi tiruan dan dengan pustaka `websockets` asli lewat 127.0.0.1 (ping dijawab pong, penolakan HTTP 451,
+  server diam).
+- Jalur `/market` untuk WebSocket testnet tidak disebut dokumentasi; alamatnya disusun sama dengan produksi.
+- `run_live.py` belum dijalankan di mesin pemilik (Python 3.12.12).
+- Mode `replay` belum dijalankan di data asli untuk strategi mana pun (itu pengujian strategi; butuh hipotesis).
+- Akun paper tidak meniru antrean order, isi sebagian, penolakan bursa, atau funding.
+- `journal.jsonl` bisa memuat kejadian ganda di sekitar titik program mati.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -478,6 +569,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M5 (29 Des 2026): satu penilaian model volatilitas dijalankan pada data sampai 30 Apr 2026, dicatat sebagai
   lima `model_eval` (T000007–T000011). Hitungan di tracker naik dari 2.630 menjadi 2.635; kelompok prediksi
   volatilitas naik dari 15 menjadi 20. Holdout tidak dibuka.
+- M6 bagian 1 (29 Des 2026): tidak ada pengujian strategi. Dua catatan `parity` (T000012, T000013; perintah
+  yang sama terjalankan dua kali) pada data sampai 30 Apr 2026 dengan hitungan 0. Total hitungan tetap 2.635.
+  Holdout tidak dibuka. `replay_bars` dan `load_bars` menolak candle yang menyentuh holdout. Catatan: candle
+  pemanasan sesi paper bisa berasal dari periode holdout (lihat asumsi M6); belum ada sesi paper yang dijalankan.
 
 ## Keputusan
 
@@ -534,6 +629,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - 29 Des 2026 (pemilik): ambang checklist kelayakan M4 (30 dan 100 trade, p terkoreksi di bawah 0,05, minimal
   2/3 tahun positif) disetujui SEMENTARA, supaya aplikasi jadi lebih dulu. Boleh ditinjau lagi nanti.
 - 29 Des 2026 (M5): lihat "Keputusan dan asumsi M5" di bagian M5.
+- 29 Des 2026 (M6): lihat "Keputusan dan asumsi M6" di bagian M6. Ringkasnya: M6 dibagi dua (order testnet
+  ditunda), tidak ada mode LIVE, folder sesi di `runtime/live/` memuat keadaan risk engine, live engine
+  memakai fungsi strategi yang sama dengan backtest dan dijaga tes paritas.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -565,6 +663,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Isi PR #8, #9, #10 sudah di `main` tetapi belum direview baris per baris.
 - Status unduhan (`JobBoard`) hanya ada di memori satu proses backend.
 - Docker, pre-commit, pemindai rahasia, dan lockfile dependensi belum ada.
+- M6: live engine menghitung ulang sinyal pada seluruh riwayat tiap candle strategi (8–19 ms). Cukup untuk
+  timeframe menit; strategi inkremental murni belum ada. Replay rentang panjang jadi lambat.
+- M6: `journal.jsonl` tumbuh terus dan tidak dirotasi; `bars.jsonl` dibaca seluruhnya saat `--resume`.
+- M6: stream hanya satu simbol dan satu jenis (kline). aggTrade, depth, dan stream akun belum ada.
 
 ## Langkah berikutnya
 
@@ -582,11 +684,19 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 7. Pemilik: review dan merge PR M4, lalu jalankan di mesin sendiri `python scripts/run_backtest.py --help`
    (cukup `--help`; menjalankan backtest pada data asli menambah hitungan pengujian). Ambang checklist sudah
    disetujui sementara (29 Des). Yang masih terbuka dari M4: apakah satu walk-forward dihitung 1 pengujian.
-8. Pemilik: review dan merge PR M5 (cukup merge PR M5 bila PR M4 belum di-merge; isinya sudah mencakup M4),
-   lalu jalankan di mesin sendiri `python scripts/ml_evaluate.py --help` (cukup `--help`; menjalankan
-   penilaian pada data asli menambah 5 pengujian). Konfirmasi keputusan dan asumsi M5.
-   Sesi berikutnya, M6: WebSocket market data dan live engine (replay, paper, testnet), diuji lewat mock dan
-   replay. Letak file keadaan risk engine diputuskan di sana.
+8. Selesai (29 Des 2026): PR M4 (#19) dan PR M5 (#20) sudah di-merge. Asumsi M5 belum dikonfirmasi.
+   Pemilik: review dan merge PR M6 bagian 1, lalu di mesin sendiri: `pip install -r requirements.txt`
+   (ada pustaka baru `websockets`), kemudian
+   `python scripts/run_live.py --mode parity --strategy donchian_breakout --tf 60 --start 2024-01-01 --end 2024-06-30 --step 0.001 --min-qty 0.001 --min-notional 50`
+   (harus `IDENTIK`; hitungan pengujian tidak bertambah), dan sesi paper pendek ke server Binance asli:
+   `python scripts/run_live.py --mode paper --session coba1 --strategy donchian_breakout --tf 15 --step 0.001 --min-qty 0.001 --min-notional 50 --max-minutes 30 --hypothesis "Uji sambungan; tidak ada harapan untung"`
+   (menambah 1 pengujian jenis `paper`). Laporkan bila muncul HTTP 451, `StreamGapError`, atau sambung ulang
+   berulang. Ini verifikasi pertama stream ke server asli.
+   Pertanyaan M6 untuk pemilik: (a) bagian 2 (order ke testnet) dikerjakan sekarang atau setelah M7;
+   (b) kill switch cukup menolak order baru, atau harus menutup posisi otomatis; (c) candle pemanasan sesi
+   paper boleh berasal dari periode holdout atau tidak (lihat asumsi M6).
+   Sesi berikutnya (menunggu jawaban a): M7 chart live dan halaman UI di atas `LiveEngine` dan `KlineStream`,
+   atau M6 bagian 2.
 9. Utang M4 yang bisa diambil kapan saja: data funding historis ke store, git sha di tracker, pembanding acak
    dengan kill switch yang tidak mengunci (supaya pemeriksaan mesin mencakup seluruh periode).
 10. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau

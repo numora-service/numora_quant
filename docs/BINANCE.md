@@ -66,7 +66,26 @@ Sumber: [Market Data REST USD-M](https://developers.binance.com/en/docs/catalog/
 - Kline diperbarui tiap 250 ms; `k.x = true` berarti candle sudah tutup. aggTrade tiap 100 ms.
 
 M1 hanya menyediakan penyusun alamat dan pembaca pesan (`io/binance_ws.py`), tanpa membuka koneksi.
-Koneksi, ping/pong, dan sambung ulang dikerjakan di M6 dan diuji lewat replay.
+
+Sejak M6 koneksi dibuka oleh `_4_execution_n_paper_trade/stream.py` (pustaka `websockets`), hanya untuk stream
+kline satu simbol: `wss://fstream.binance.com/market/ws/btcusdt@kline_1m`. Cara aturan di atas dipakai:
+
+| Aturan Binance | Yang dilakukan kode |
+|---|---|
+| Server mengirim ping tiap 3 menit, putus bila tanpa pong 10 menit | Pustaka `websockets` menjawab pong sendiri. Ping dari sisi klien dimatikan (`ping_interval=None`) |
+| Koneksi berlaku 24 jam | Koneksi diganti tiap 23 jam; candle yang terlewat saat berganti diambil lewat REST |
+| Maks 10 pesan masuk per detik | Klien tidak mengirim pesan apa pun setelah tersambung (stream dipilih lewat alamat) |
+| `k.x = true` berarti candle tutup | Hanya candle tutup yang diteruskan ke engine |
+| HTTP 418 (IP diblokir), 451 (wilayah), 403 | Berhenti, tidak dicoba lagi. Gagal sambung lain: jeda 1, 2, 4, ... 60 detik |
+
+Koneksi mati dideteksi dari tidak adanya pesan selama 60 detik, bukan dari ping. Asumsinya: stream kline
+BTCUSDT selalu mengirim pembaruan (menurut dokumentasi tiap 250 ms). Untuk simbol yang sangat sepi batas ini
+perlu dinaikkan.
+
+Belum terverifikasi: (a) kode ini belum pernah tersambung ke server Binance asli (sandbox tidak bisa
+menjangkaunya); diuji dengan koneksi tiruan dan lewat 127.0.0.1. (b) Alamat WebSocket testnet
+(`wss://demo-fstream.binance.com`) dipakai dengan jalur `/market` seperti produksi; dokumentasi tidak menyebut
+jalur itu untuk testnet. Cara pakai dan batasan lain: `docs/LIVE_ENGINE.md`.
 
 Sumber: [Change Notice](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Important-WebSocket-Change-Notice),
 [Connect](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/Connect),

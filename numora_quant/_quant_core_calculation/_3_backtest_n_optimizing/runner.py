@@ -136,6 +136,56 @@ def _finish(
     return RunReport(result, summary, periods, stable, lookahead, checklist, record, wf)
 
 
+def record_result(
+    *,
+    kind: str,
+    result: BacktestResult,
+    lookahead: LookaheadReport,
+    spec: StrategySpec,
+    params: Mapping[str, Any],
+    config: BacktestConfig,
+    tracker: TestTracker,
+    family: str,
+    hypothesis: str,
+    minutes: int | None = None,
+    market: str = "futures",
+    now: datetime | None = None,
+    note: str = "",
+    extra: Mapping[str, Any] | None = None,
+) -> RunReport:
+    """Ringkas dan CATAT satu hasil yang dibuat mesin lain (mis. replay live engine) sebagai 1 pengujian.
+
+    Angka, checklist, dan koreksi pengujian berganda dihitung dengan cara yang sama dengan `run_strategy`.
+    """
+    if not hypothesis.strip():
+        raise ValueError("hypothesis wajib diisi sebelum pengujian dijalankan")
+    return _finish(
+        kind=kind,
+        result=result,
+        lookahead=lookahead,
+        spec=spec,
+        params=params,
+        config=config,
+        tracker=tracker,
+        family=family,
+        hypothesis=hypothesis,
+        n_tests=1,
+        minutes=minutes,
+        market=market,
+        now=now,
+        note=note,
+        has_tests=None,
+        has_docs=None,
+        rules=None,
+        extra=dict(extra or {}),
+    )
+
+
+def guard_lookahead(spec: StrategySpec, bars: pd.DataFrame, params: Mapping[str, Any]) -> LookaheadReport:
+    """Uji potong data; strategi yang memakai masa depan dibatalkan dengan `LookaheadError`."""
+    return _guard_lookahead(spec, bars, params)
+
+
 def _guard_lookahead(spec: StrategySpec, bars: pd.DataFrame, params: Mapping[str, Any]) -> LookaheadReport:
     report = check_no_lookahead(spec.function, bars, spec.params(params))
     if not report.ok:

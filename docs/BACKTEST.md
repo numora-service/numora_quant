@@ -134,6 +134,11 @@ biaya, metrik, p, checklist, dan apakah menyentuh holdout.
 - Mengedit atau menghapus baris secara manual merusak tujuan file ini.
 - Sejak M5 ada jenis catatan `model_eval`: penilaian ketepatan model ML (tanpa trade, tanpa biaya). Tiap
   kandidat model dihitung 1 pengujian di kelompoknya. Lihat `docs/ML.md`.
+- Sejak M6 ada tiga jenis dari live engine (`docs/LIVE_ENGINE.md`): `replay` (strategi dijalankan candle demi
+  candle pada data tersimpan; 1 pengujian, isinya sama dengan catatan `backtest`), `paper` (sesi akun tiruan di
+  data langsung; 1 pengujian, dicatat saat sesi dimulai dan tanpa hasil, hasilnya ada di folder sesi), dan
+  `parity` (pemeriksaan mesin live engine terhadap backtest; hitungan 0, hanya memuat sama atau tidak dan
+  jumlah trade).
 
 ## Holdout
 
