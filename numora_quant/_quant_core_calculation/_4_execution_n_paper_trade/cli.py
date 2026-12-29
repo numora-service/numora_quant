@@ -42,6 +42,7 @@ from .._3_backtest_n_optimizing.tracker import (
     TrackerError,
 )
 from .engine import (
+    EVENT_BAR,
     EVENT_ENTRY,
     EVENT_EXIT,
     EVENT_KILL,
@@ -331,6 +332,10 @@ def _describe(event: dict[str, Any]) -> str | None:
         return f"{stamp} ORDER DITOLAK risk engine: {', '.join(event['reasons'])}"
     if kind == EVENT_KILL:
         return f"{stamp} KILL SWITCH AKTIF: {event['reason']} {event['detail']}"
+    if kind == EVENT_BAR:
+        # `time_ms` candle adalah milidetik terakhirnya; +1 supaya jam yang tercetak adalah jam tutupnya.
+        closed_at = format_ms(int(event["time_ms"]) + 1)
+        return f"{closed_at} candle tutup di {event['close']:.2f}; ekuitas {event['equity']:.2f}"
     return None
 
 
@@ -373,8 +378,12 @@ async def _paper_loop(
             store.save(engine, events)
             for event in events:
                 line = _describe(event)
-                if line is not None:
-                    out(line)
+                if line is None:
+                    continue
+                if event.get("type") == EVENT_BAR:
+                    held = engine.status()["position"]
+                    line += "; posisi " + ("tidak ada" if held is None else f"{held['side']} qty {held['qty']}")
+                out(line)
 
     try:
         async with asyncio.timeout(max_seconds):
@@ -473,7 +482,12 @@ def _run_paper(
 
     def on_status(kind: str, fields: dict[str, Any]) -> None:
         store.log(f"stream_{kind}", int(clock() * 1000), **fields)
-        if kind != "connected":
+        if kind == "connected":
+            out(
+                f"[stream] tersambung ke {fields.get('url')}. Satu baris muncul tiap candle {args.tf} menit tutup "
+                "(waktu UTC); kalau sepi di antaranya, itu wajar."
+            )
+        else:
             out(f"[stream] {kind}: {fields}")
 
     opener: Connect = connect or websockets_connect
