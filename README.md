@@ -20,7 +20,7 @@ Model (GMM) dan memprediksi volatilitas sesi berikutnya dengan HAR-X dan LightGB
 
 ## Instalasi
 
-Siapkan Python 3.14 dan Node.js untuk Reflex. Jalankan semua perintah dari
+Siapkan Python 3.14 (minimal 3.12) dan Node.js untuk Reflex. Jalankan semua perintah dari
 direktori utama repositori. Contoh berikut menggunakan Bash.
 
 ```bash

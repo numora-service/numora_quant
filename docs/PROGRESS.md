@@ -211,6 +211,15 @@ Selesai:
 - 132 tes baru (`_2_strategy/tests/test_risk_engine.py`), tanpa jaringan. Tes diuji dengan merusak rumus
   (26 mutasi): semuanya tertangkap.
 
+Yang gagal sesudah merge (ditemukan pemilik, 29 Des 2026):
+
+- `scripts/risk_check.py` gagal di mesin pemilik dengan `SyntaxError: multiple exception types must be
+  parenthesized` di `risk/models.py`. Penyebab: `except A, B:` tanpa kurung hanya sah di Python 3.14, dan
+  formatter ruff dengan `target-version = "py314"` membuang kurungnya. CI hanya menjalankan 3.14 sehingga
+  tidak tertangkap. Perbaikan: kurung dikembalikan, `target-version` ruff diturunkan ke `py312`, CI
+  menjalankan semua gerbang di Python 3.12 dan 3.14. Hasil di Python 3.12: 506 tes lulus, 1 dilewati.
+  Hanya satu baris yang terkena di seluruh repo.
+
 Yang gagal di tengah jalan:
 
 - Dua tes gagal pada putaran pertama. Satu karena tesnya salah memanggil `session_ids`. Satu lagi menemukan
@@ -293,6 +302,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 
 ## Keputusan
 
+- 29 Des 2026: versi Python terendah yang didukung adalah 3.12 (kode UI lama sudah memakai sintaks f-string
+  3.12). Pengembangan tetap di 3.14. CI menguji keduanya. Versi Python di mesin pemilik belum dikonfirmasi.
 - 29 Des 2026: M0 ditumpuk di atas PR #10. Reflex tetap 0.9.11. CI memakai Python 3.14.
 - 29 Des 2026: kode lama tidak diformat ulang. Utangnya dicatat per file di `pyproject.toml`: 116 file
   dengan pengecualian lint, 118 file dikecualikan dari pemeriksaan format (saat M0 dibuat; menjadi 104 dan

@@ -6,7 +6,9 @@
 # Ruff (lint dan format)
 # ---------------------------------------------------------------------------
 [tool.ruff]
-target-version = "py314"
+# Versi terendah yang didukung. Jangan dinaikkan ke py314: formatter akan membuang kurung pada
+# "except (A, B):" dan kodenya gagal dijalankan di Python 3.12 dan 3.13.
+target-version = "py312"
 line-length = 120
 extend-exclude = [
   # Folder non-kode dan artefak Reflex.

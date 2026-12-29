@@ -43,7 +43,9 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
 
 ## 3. Konvensi kode
 
-- Python 3.14, Reflex 0.9.11 (terkunci di `requirements.txt`; jangan naik atau turun versi tanpa izin).
+- Python 3.14 untuk pengembangan, Reflex 0.9.11 (terkunci di `requirements.txt`; jangan naik atau turun versi
+  tanpa izin). Kode wajib tetap jalan di Python 3.12 dan 3.13: jangan pakai sintaks khusus 3.13 atau 3.14
+  (contoh: `except A, B:` tanpa kurung). CI menjalankan semua gerbang di 3.12 dan 3.14.
 - Fungsi dan variabel `snake_case`, class `PascalCase`, state Reflex berakhiran `_State`, konstanta `HURUF_BESAR`.
 - Kode baru wajib memakai type hints dan docstring singkat berbahasa Indonesia yang menjelaskan apa dan
   satuannya (persen, log, poin, UTC atau WITA).
