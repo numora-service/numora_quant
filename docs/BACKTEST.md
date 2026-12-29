@@ -212,4 +212,68 @@ fee 0,05% dan slippage 0,02% per sisi, funding tidak dihitung, dan aturan bursa 
 
 ### Hasil
 
-Belum dijalankan saat bagian ini ditulis.
+Dijalankan 29 Des 2026, masing-masing satu kali, sesudah hipotesis di atas di-commit (commit `72b277d`).
+Keduanya gagal, sesuai perkiraan. Tidak ada angka di bawah yang berarti strategi ini menguntungkan. Semua
+angka juga tersimpan di `research/test_tracker.jsonl` (catatan `T000005` dan `T000006`).
+
+| | Pengujian 1: masuk acak | Pengujian 2: walk-forward Donchian |
+|---|---|---|
+| Catatan tracker | T000005 | T000006 |
+| Rentang yang dinilai (UTC) | 1 Jan 2024–30 Apr 2026 | 31 Des 2020–4 Mar 2026 (21 jendela uji 90 hari) |
+| Candle 60 menit | 20.424 | 45.360 |
+| Jumlah trade | 72 | 637 |
+| Ekuitas awal ke akhir | 10.000 ke 9.423,35 (−5,77%) | 10.000 ke 7.902,80 (−20,97%) |
+| Untung rugi kotor (sebelum biaya) | −251,43 | −123,03 |
+| Biaya total | 325,21 (fee 232,30; slippage 92,92) | 1.974,18 (fee 1.410,13; slippage 564,05) |
+| Untung rugi bersih | −576,65 | −2.097,20 |
+| Trade menang | 37,5% | 29,5% |
+| Rata-rata per trade | −0,081% ekuitas (−0,163 R) | −0,034% ekuitas (−0,071 R) |
+| Profit factor | 0,72 | 0,86 |
+| Drawdown terdalam | 10,42% | 24,06% |
+| Uji t return per trade | t = −1,16; p = 0,8745 | t = −1,15; p = 0,8757 |
+| Jumlah pengujian di kelompok | 1 | 6 (5 dari riset lama + 1) |
+| Jumlah pengujian di seluruh tracker | 2.629 | 2.630 |
+| p terkoreksi (kelompok) | 0,8745 | 1,0000 |
+| Deflated Sharpe Ratio | 0,085 | 0,011 |
+| Sinyal ditolak risk engine | 343 dari 415 (semua `KILL_SWITCH`) | 0 dari 637 |
+| Kill switch | aktif 19 Jun 2024 17.59 UTC | tidak aktif di lipatan mana pun |
+| Checklist | gagal: signifikan, stabil (hanya 1 tahun); peringatan: trade sedikit | gagal: signifikan, stabil (3 dari 7 tahun positif) |
+| Kesimpulan | BELUM LAYAK | BELUM LAYAK |
+
+Catatan pengujian 1 (masuk acak):
+
+- Rugi, seperti yang diharapkan dari strategi tanpa keunggulan. Biaya per trade rata-rata 4,52 USDT; rugi
+  kotor per trade 3,49 USDT tidak bisa dibedakan dari nol (72 trade terlalu sedikit untuk itu).
+- Drawdown 10% tercapai pada 19 Jun 2024, kill switch mengunci, dan 343 sinyal sesudahnya ditolak. Jadi
+  pengujian ini praktis hanya menilai lima setengah bulan pertama, dan semua trade jatuh di tahun 2024.
+  Sebagai pemeriksaan mesin hasilnya lemah: ia tidak menemukan untung palsu, tetapi belum membuktikan bahwa
+  rata-rata rugi sama dengan biaya. Pemeriksaan yang lebih kuat ada di tes (trade dihitung tangan).
+- Ini juga memperlihatkan perilaku kill switch di backtest: sekali aktif, tidak ada yang meresetnya.
+
+Catatan pengujian 2 (walk-forward Donchian):
+
+- Sebelum biaya hasilnya hampir nol (−123 USDT dari 637 trade). Biaya 1.974 USDT yang membuatnya rugi 21%.
+  Ini searah dengan riset lama: setup 1 jam tidak menutup biaya 0,1% pulang pergi.
+- 126 backtest dijalankan di jendela latih untuk memilih parameter (6 kombinasi kali 21 lipatan). Yang
+  dihitung sebagai pengujian hanya 1, karena angka di atas seluruhnya dari jendela uji.
+- Jendela uji terakhir berakhir 4 Mar 2026. Sisa data 5 Mar–30 Apr 2026 tidak cukup untuk satu jendela 90
+  hari, jadi tidak dinilai.
+- Drawdown 24% melebihi batas kill switch 10% karena kill switch direset di awal tiap lipatan dan tidak ada
+  lipatan yang drawdown-nya mencapai 10% sendirian (terdalam 9,98%, lipatan mulai 19 Jun 2023). Di akun
+  sungguhan kill switch akan aktif jauh lebih awal dan berhenti di sekitar −10%.
+
+Per tahun, pengujian 2 (tahun dari waktu masuk trade, UTC):
+
+| Tahun | Trade | Bersih (USDT) | Rata-rata per trade | Menang | Biaya (USDT) |
+|---|---|---|---|---|---|
+| 2020 | 1 | −49,65 | −0,496% | 0,0% | 2,42 |
+| 2021 | 169 | −1.410,24 | −0,088% | 26,6% | 407,14 |
+| 2022 | 91 | −306,91 | −0,038% | 34,1% | 247,32 |
+| 2023 | 113 | 36,74 | 0,010% | 25,7% | 546,02 |
+| 2024 | 114 | 168,42 | 0,020% | 36,8% | 290,92 |
+| 2025 | 129 | −557,29 | −0,051% | 27,1% | 428,50 |
+| 2026 | 20 | 21,72 | 0,017% | 30,0% | 51,86 |
+
+Per lipatan, pengujian 2: 9 dari 21 jendela uji berakhir positif. Terbaik +10,11% (mulai 21 Des 2022),
+terburuk −6,16% (mulai 31 Mar 2021). Parameter terpilih berganti-ganti antara `entry_period` 48 dan 96 dan
+`atr_mult` 2 dan 3; `entry_period` 24 tidak pernah terpilih. Rincian tiap lipatan ada di catatan `T000006`.

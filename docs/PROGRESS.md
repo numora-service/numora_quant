@@ -303,7 +303,22 @@ Yang gagal di tengah jalan:
 
 Hasil pengujian di data asli (dua pengujian, masing-masing satu kali; rincian di `docs/BACKTEST.md`):
 
-Belum dijalankan saat commit ini dibuat. Hipotesis kedua pengujian sudah tertulis di `docs/BACKTEST.md`.
+Hipotesis ditulis dan di-commit lebih dulu (commit `72b277d`), baru perintahnya dijalankan. Keduanya gagal,
+sesuai perkiraan. BTCUSDT futures 60 menit, ekuitas awal 10.000 USDT, fee 0,05% dan slippage 0,02% per sisi,
+funding tidak dihitung.
+
+| Pengujian | Rentang | Trade | Biaya total | Bersih | p (terkoreksi kelompok) | Jumlah pengujian kelompok / semua | Kesimpulan |
+|---|---|---|---|---|---|---|---|
+| `random_entry` (T000005) | 1 Jan 2024–30 Apr 2026 | 72 | 325,21 | −576,65 (−5,77%) | 0,8745 (0,8745) | 1 / 2.629 | BELUM LAYAK |
+| `donchian_breakout` walk-forward (T000006) | 31 Des 2020–4 Mar 2026, 21 lipatan | 637 | 1.974,18 | −2.097,20 (−20,97%) | 0,8757 (1,0000) | 6 / 2.630 | BELUM LAYAK |
+
+- Masuk acak: kill switch drawdown 10% aktif 19 Jun 2024 dan 343 sinyal sesudahnya ditolak, jadi hanya lima
+  setengah bulan yang benar-benar dinilai. Sebagai pemeriksaan mesin, hasil ini lemah.
+- Donchian: sebelum biaya hampir nol (−123,03), biaya yang membuatnya rugi. 3 dari 7 tahun positif; 9 dari 21
+  jendela uji positif. Drawdown 24,06% (kill switch direset tiap lipatan; drawdown terdalam dalam satu lipatan
+  9,98%, jadi tidak pernah aktif). 126 backtest latih dipakai memilih
+  parameter. Sisa 5 Mar–30 Apr 2026 tidak dinilai karena tidak cukup satu jendela.
+- Tidak ada strategi yang layak. Tidak ada pengujian ulang dengan pengaturan lain.
 
 Keputusan dan asumsi M4 (perlu dikonfirmasi pemilik):
 
@@ -381,7 +396,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 - M3 (29 Des 2026): angka deskriptif ATR dibanding biaya memakai candle 1 Jan 2024–30 Apr 2026 saja. Tidak ada
   strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
-- M4 (29 Des 2026): dua pengujian demo direncanakan pada data sampai 30 Apr 2026; hasil dicatat sesudah dijalankan.
+- M4 (29 Des 2026): dua pengujian strategi dijalankan (T000005 dan T000006), keduanya pada data sampai 30 Apr
+  2026. Hitungan di tracker naik dari 2.628 menjadi 2.630. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -480,12 +496,19 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    pemilik terhadap server Binance asli.
 6. Pemilik: setujui atau ubah angka bawaan `RiskConfig` (tabel di `docs/RISK_ENGINE.md`), dan sebutkan kisaran
    modal awal (lihat ekuitas terkecil di bagian M3).
-7. Sesi berikutnya, M4: backtest, walk-forward, dan test tracker di `_3_backtest_n_optimizing`. Backtest
-   memanggil `RiskEngine` yang sama, mengeksekusi paling cepat di candle t+1, memakai biaya dari `RiskConfig`,
-   dan mencatat setiap pengujian ke test tracker. Fitur diambil dari fungsi batch registry inkremental (M2).
-8. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
+7. Pemilik: review dan merge PR M4, lalu jalankan di mesin sendiri `python scripts/run_backtest.py --help`
+   (cukup `--help`; menjalankan backtest pada data asli menambah hitungan pengujian). Setujui atau ubah ambang
+   checklist dan keputusan M4 (bagian M4 di atas).
+8. Sesi berikutnya, M5: ML. Yang sudah ada: GMM tipe candle dan Prediksi Volatilitas (HAR-X, LightGBM,
+   kuantil). Yang belum: pembanding naif dan HAR sebagai modul teruji di `_1_data_n_research/analytics`,
+   HMM, conformal untuk area harga, dan pencatatan tiap varian model ke test tracker. Target ML tetap besar
+   gerakan, range, kuantil risiko, sisi breakout, rezim; bukan arah. Model volatilitas dipakai lewat ukuran
+   posisi atau filter di backtest M4, lalu diuji walk-forward.
+9. Utang M4 yang bisa diambil kapan saja: data funding historis ke store, git sha di tracker, pembanding acak
+   dengan kill switch yang tidak mengunci (supaya pemeriksaan mesin mencakup seluruh periode).
+10. Pertanyaan untuk pemilik yang belum dijawab: (a) rumus pita VWAP diganti ke varians tertimbang baku atau
    dibiarkan; (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan
    untuk chart. Sampai dijawab, keduanya dibiarkan. Indikator baru di daftar centang UI: ditunda (keputusan
    pemilik).
-9. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+11. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.
