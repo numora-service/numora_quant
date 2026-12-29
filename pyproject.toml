@@ -34,9 +34,9 @@ select = ["E", "F", "W", "I", "B", "UP"]
 # Ini utang lint kode lama. Hapus barisnya saat file dirapikan.
 # Tiap baris hanya memuat kode aturan yang benar-benar dilanggar file itu.
 # Jangan menambah baris baru untuk kode baru.
-"numora_quant/_components/Navigation/SideNav_cmp.py" = ["I001", "W291", "W292", "W293"]
-"numora_quant/_components/Navigation/TabNav_cmp.py" = ["I001", "W292", "W293"]
-"numora_quant/_components/Navigation/__init__.py" = ["W292"]
+"numora_quant/_components/navigation/SideNav_cmp.py" = ["I001", "W291", "W292", "W293"]
+"numora_quant/_components/navigation/TabNav_cmp.py" = ["I001", "W292", "W293"]
+"numora_quant/_components/navigation/__init__.py" = ["W292"]
 "numora_quant/_components/__init__.py" = ["W291", "W292"]
 "numora_quant/_components/card/__init__.py" = ["F401", "W292"]
 "numora_quant/_components/card/portofolio_card_cmp.py" = ["E501", "F401", "I001", "UP035", "W291", "W292", "W293"]
@@ -146,9 +146,9 @@ select = ["E", "F", "W", "I", "B", "UP"]
 exclude = [
   # Blok kode di Markdown tidak ikut diformat.
   "*.md",
-  "numora_quant/_components/Navigation/SideNav_cmp.py",
-  "numora_quant/_components/Navigation/TabNav_cmp.py",
-  "numora_quant/_components/Navigation/__init__.py",
+  "numora_quant/_components/navigation/SideNav_cmp.py",
+  "numora_quant/_components/navigation/TabNav_cmp.py",
+  "numora_quant/_components/navigation/__init__.py",
   "numora_quant/_components/__init__.py",
   "numora_quant/_components/card/__init__.py",
   "numora_quant/_components/card/portofolio_card_cmp.py",

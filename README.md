@@ -69,7 +69,7 @@ Pilihan lain dan arti laporan kualitas ada di [docs/BINANCE.md](docs/BINANCE.md)
 - `numora_quant/_quant_core_visual/`: antarmuka Reflex dan grafik Plotly.
 - `numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/`: lokasi bawaan data lokal, termasuk berkas Parquet.
 
-Waktu disimpan dalam UTC dan ditampilkan dalam zona `Asia/Makassar`.
+Nama berkas data memakai tanggal UTC; kolom waktu di dalamnya dan tampilan memakai zona `Asia/Makassar`.
 Sesi harian dimulai pukul 08.00 WITA (00.00 UTC).
 
 ## Dokumentasi

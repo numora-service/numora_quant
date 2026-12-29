@@ -1,7 +1,7 @@
 import reflex as rx
 from typing import Callable
-from numora_quant._components.Navigation.SideNav_cmp import SideNav_Menu
-from numora_quant._components.Navigation.TabNav_cmp import Terminal_Tab
+from numora_quant._components.navigation.SideNav_cmp import SideNav_Menu
+from numora_quant._components.navigation.TabNav_cmp import Terminal_Tab
 from ._state import terminal_template_state
 
 SideMenu        = SideNav_Menu.create 

@@ -152,6 +152,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   ditunda ke M6 (M1 hanya alamat dan pembaca pesan); format file store lama dipertahankan termasuk zona
   `Asia/Makassar`; `BinanceAPI` lama dan pengunduh di UI belum dipindah ke client baru (tidak ada yang
   ditulis ulang); data testnet tidak pernah ditulis ke store utama; halaman klines 1000 candle.
+- 29 Des 2026 (pemilik): kolom `datetime` di file store tetap berzona `Asia/Makassar`, tidak dimigrasi ke UTC.
+  Nama file dan batas hari tetap memakai tanggal UTC. Kode membaca kolom itu sebagai instan (sadar zona).
+- 29 Des 2026 (pemilik): pengunduh di UI dipindah ke `sync_klines`. Belum dikerjakan (lihat langkah berikutnya).
+- 29 Des 2026: folder `_components/Navigation` diganti nama menjadi `_components/navigation` dan impornya
+  dikembalikan ke huruf kecil. Di M0 impor diubah ke `Navigation` agar lulus di Linux, tetapi di macOS pemilik
+  foldernya bernama `navigation`, sehingga `reflex run` gagal (`ModuleNotFoundError`). Pelajaran: di macOS
+  nama folder tidak membedakan besar-kecil huruf untuk git, tetapi impor Python membedakan.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -190,8 +197,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 3. Pemilik, di mesin sendiri (verifikasi yang tidak bisa dilakukan sandbox):
    `python scripts/sync_binance.py --market futures --tf 1m` lalu
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
-4. Pemilik: putuskan zona kolom `datetime` (tetap `Asia/Makassar` atau migrasi ke UTC) dan apakah pengunduh
-   di UI dipindah ke `sync_klines`.
+4. Sesi berikutnya (sisa M1, sudah disetujui pemilik): pindahkan pengunduh klines di UI
+   (`parquete_manager.download_and_process_binance_vision*`, dipanggil dari `/fast_api/download_vision`) ke
+   `sync_klines`. Jalur aggTrades tetap di kode lama. Catatan: tombol sekarang mengirim `end_date = start_date`,
+   jadi isian "to" tidak berpengaruh.
 5. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
    yang sudah ada (TPO, VP, Footprint, Aggression) sebagai acuan, jangan menulis ulang.
 6. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
