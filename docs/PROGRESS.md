@@ -697,7 +697,58 @@ Keputusan dan asumsi M7 bagian 2 (perlu dikonfirmasi pemilik):
 - Bawaan tick per baris 200 (BTCUSDT: 20 USDT per baris) dan value area 70%.
 - Footprint dan Aggression tidak dibawa ke chart live (butuh data tiap transaksi; stream sekarang hanya
   kline). Keduanya tetap utuh di tab Research.
-- Candle dasar disimpan untuk layar saja; chart tetap hanya timeframe sesi dan kelipatannya.
+- Candle dasar disimpan untuk layar saja; chart tetap hanya timeframe sesi dan kelipatannya. (Dicabut di
+  tambahan di bawah.)
+
+### Tambahan: timeframe chart bebas mulai 1 menit (29 Des 2026 malam)
+
+Pemilik mengira batas "minimal 15 menit" di chart sesi `coba1` adalah batasan Lightweight Charts. Bukan: itu
+aturan di `session_view` dari M7 bagian 1, saat candle 1 menit belum disimpan. Sejak `base.jsonl` ada aturan
+itu tidak perlu lagi, jadi dicabut. Tidak ada strategi yang diuji; hitungan pengujian tidak bertambah.
+
+Yang selesai:
+
+- `session_view.chart_source`: kelipatan timeframe sesi tetap disusun dari `bars.jsonl` (riwayat sepanjang
+  sesi); angka lain (mis. 1, 5, 20 menit di sesi 15 menit) disusun dari `base.jsonl`. Penggabungnya tetap
+  `build_candles` yang sama, hanya sumber candlenya berbeda.
+- Ekuitas pada timeframe dari candle dasar: `run_live.py` kini mencatat ekuitas engine tiap candle dasar tutup
+  (kolom `equity` di `base.jsonl`), dan chart memakainya apa adanya. Percobaan pertama memakai catatan candle
+  strategi terakhir (garis tangga); di browser garis itu tampak melompat antara nilai berjalan dan catatan 15
+  menit, jadi diganti. Cara tangga tinggal sebagai cadangan untuk baris tanpa `equity` (pemanasan, isi mundur,
+  tulisan kode lama). Tidak ada ekuitas yang dihitung ulang di layar.
+- `live.json` menambah `forming_base` (candle dasar yang belum tutup) supaya candle berjalan ikut bergerak di
+  timeframe kecil. Proses sesi lama yang belum menulisnya dikenali dan diberi catatan di layar.
+- `session_view.pick_chart_minutes`: pembaca isian timeframe (angka menit bebas) dipindah dari kode UI ke
+  logika murni supaya bisa dites.
+- `live_profile.clean_base` kini membawa `taker_buy_base` (untuk delta); rumus profil tetap hanya menerima
+  kolom harga dan volume.
+- Hanya ekor `base.jsonl` yang digabung tiap muat ulang (cukup untuk jumlah candle di layar; ekor diperpanjang
+  bila ada lubang panjang).
+- Kiriman tiap detik ke chart hanya membawa 4 candle terakhir. `session_view.tail_is_enough` kini mengenali
+  saat itu tidak cukup (tab browser tertidur, candle terlewat baru terisi lewat REST, kelompok dibuang) dan
+  layar mengirim data penuh sambil mempertahankan posisi gulir. Celah ini sudah ada sejak M7 bagian 1, tetapi
+  baru terasa di timeframe 1 menit. Ditemukan peninjau kode.
+
+Pemeriksaan:
+
+- Seluruh repo: 1125 tes lulus, 1 dilewati, di Python 3.14 (cakupan 87,99%); di Python 3.12 seluruh repo lulus sebelum dua tes terakhir ditambah (1124) dan paket pilar 4 diulang sesudahnya (420 lulus); ruff, format, dan mypy lulus.
+- Uji mutasi ringan pada kode baru: 31 mutasi. Putaran pertama 29 tertangkap, 2 lolos (perpanjangan ekor saat
+  kelompok terbaru semuanya tidak lengkap; ekuitas candle berjalan saat candle dasar tertinggal). Keduanya
+  ditutup dengan tes baru, lalu 31 dari 31 tertangkap.
+- Browser, sesi demo 15 menit (candle buatan): timeframe chart 1, 3, 5, 7, 20, 45, dan kosong; `0`, `abc`, dan
+  angka 26 digit ditolak dengan pesan dan chart tetap di nilai sah terakhir; di 1 menit 500 lebih candle tanpa
+  lubang; garis ekuitas bergerak tiap menit setelah posisi dibuka; roda mouse menggulir halaman.
+- Belum dilihat dengan sesi paper yang tersambung ke Binance asli (sandbox ditolak HTTP 451).
+
+Batasan:
+
+- Sesi lama tanpa `base.jsonl` tetap hanya timeframe sesi dan kelipatannya sampai dilanjutkan dengan `--resume`.
+- Riwayat timeframe dari candle dasar hanya sepanjang `base.jsonl` (isi mundur paling banyak 10.080 candle).
+- Ekuitas per menit hanya ada untuk candle dasar yang diproses kode baru. Bagian riwayat sebelum itu tetap
+  berbentuk tangga.
+- Batas candle chart dihitung dari epoch UTC, jadi 7 atau 11 menit tidak selalu mulai tepat 08.00 WITA.
+- Timeframe chart paling besar 43.200 menit (30 hari).
+- Timeframe terkecil 1 menit (candle dasar). Di bawah itu butuh stream transaksi (aggTrade), belum ada.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -856,8 +907,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   timeframe menit; strategi inkremental murni belum ada. Replay rentang panjang jadi lambat.
 - M6: `journal.jsonl` tumbuh terus dan tidak dirotasi; `bars.jsonl` dibaca seluruhnya saat `--resume`.
 - M6: stream hanya satu simbol dan satu jenis (kline). aggTrade, depth, dan stream akun belum ada.
-- M7: candle dasar 1 menit kini disimpan (`base.jsonl`) tetapi hanya dipakai untuk profil; chart live belum
-  bisa lebih halus dari timeframe sesi. `base.jsonl` tumbuh sekitar 1.440 baris per hari dan tidak dirotasi;
+- M7: candle dasar 1 menit disimpan (`base.jsonl`) dan dipakai profil serta chart timeframe kecil; di bawah 1
+  menit belum bisa (butuh aggTrade). `base.jsonl` tumbuh sekitar 1.440 baris per hari dan tidak dirotasi;
   layar membaca seluruh file tiap kali file itu berubah.
 - M7: kode UI halaman Execution tanpa tes otomatis. Judul templat tetap "Dashboard" bila URL halaman dibuka
   langsung (perilaku lama templat, judul baru berganti saat menu samping diklik).

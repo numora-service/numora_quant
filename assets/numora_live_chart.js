@@ -597,9 +597,16 @@
     var held = charts[id];
     if (!held) return null;
     var count = held.candles.length;
+    var holes = 0;
+    for (var i = 1; i < count; i++) {
+      if (held.candles[i].time - held.candles[i - 1].time !== held.chartSeconds) holes++;
+    }
     return {
       key: held.key,
       bars: count,
+      first: count ? held.candles[0].time : null,
+      holes: holes, // pasangan candle bersebelahan yang jaraknya bukan satu timeframe chart
+      chartSeconds: held.chartSeconds,
       last: count ? held.candles[count - 1] : null,
       range: held.chart.timeScale().getVisibleLogicalRange(),
       lines: held.lines.length,

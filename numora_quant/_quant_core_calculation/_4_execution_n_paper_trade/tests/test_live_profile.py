@@ -81,8 +81,35 @@ def test_clean_base_keeps_the_last_copy_sorts_and_drops_broken_rows():
     ]
     cleaned = lp.clean_base(rows)
     assert [r["open_time"] for r in cleaned] == [T0, T0 + MINUTE, T0 + 2 * MINUTE]
-    assert cleaned[0] == {"open_time": T0, "open": 20.0, "high": 22.0, "low": 19.0, "close": 21.0, "volume": 7.0}
+    assert cleaned[0] == {
+        "open_time": T0,
+        "open": 20.0,
+        "high": 22.0,
+        "low": 19.0,
+        "close": 21.0,
+        "volume": 7.0,
+        "taker_buy_base": None,
+        "equity": None,
+    }
     assert lp.clean_base([]) == []
+    assert lp.clean_base([{**bar(0, 10, 12, 9, 11), "equity": 10_001.5}])[0]["equity"] == 10_001.5  # diteruskan
+
+
+def test_clean_base_keeps_taker_volume_and_treats_bad_values_as_unknown():
+    # Volume beli agresif dibawa untuk delta di chart timeframe kecil. Angka yang tidak sah = tidak diketahui
+    # (None), bukan nol, dan barisnya tetap dipakai.
+    takers = [0.25, 0, None, float("nan"), float("inf"), "0.5", True]
+    rows = [{**bar(k, 10, 12, 9, 11), "taker_buy_base": taker} for k, taker in enumerate(takers)]
+    cleaned = lp.clean_base(rows)
+    assert [r["taker_buy_base"] for r in cleaned] == [0.25, 0.0, None, None, None, None, None]
+    assert isinstance(cleaned[1]["taker_buy_base"], float)
+
+
+def test_taker_volume_does_not_change_the_profile():
+    rows = walk(0, 300)
+    with_taker = [{**row, "taker_buy_base": row["volume"] / 3} for row in rows]
+    assert profiles(with_taker) == profiles(rows)
+    assert lp.clean_base_cached(rows) is lp.clean_base_cached(rows)  # daftar yang sama tidak dibersihkan ulang
 
 
 # ---------------------------------------------------------------------- isi profil

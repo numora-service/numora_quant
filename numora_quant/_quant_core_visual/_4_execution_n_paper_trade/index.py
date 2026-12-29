@@ -301,7 +301,7 @@ def _settings_card() -> rx.Component:
             "Timeframe chart (menit)",
             "Chart_Minutes",
             "ikut sesi",
-            "Angka bebas, kelipatan timeframe sesi. Kosong = timeframe sesi.",
+            "Angka bebas mulai 1 menit, mis. 1, 5, 20, 45. Kosong = timeframe sesi.",
         ),
         _number(
             "Jumlah candle", "Max_Bars", "500", f"Candle terakhir yang dimuat ke chart, 10 sampai {sv.MAX_BARS_LIMIT}."
@@ -494,8 +494,9 @@ def _usage() -> rx.Component:
             line(
                 "Batasan",
                 _note(
-                    "Akun tiruan: tidak ada order ke bursa, tanpa antrean, funding tidak dihitung. Chart hanya "
-                    "bisa timeframe sesi atau kelipatannya. Halaman ini tidak memulai atau menghentikan sesi."
+                    "Akun tiruan: tidak ada order ke bursa, tanpa antrean, funding tidak dihitung. Timeframe "
+                    "chart di bawah timeframe sesi disusun dari candle 1 menit yang disimpan sesi, jadi riwayatnya "
+                    "sepanjang simpanan itu. Halaman ini tidak memulai atau menghentikan sesi."
                 ),
             ),
             line(

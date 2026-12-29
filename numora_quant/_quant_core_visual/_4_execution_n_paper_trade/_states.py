@@ -71,6 +71,8 @@ class Execution_State(rx.State):
     _ticks: int = lp.DEFAULT_TICKS_PER_ROW  # tick per baris yang terakhir sah
     _va: int = lp.DEFAULT_VA_PERCENT
     _profile_key: str = ""  # sidik profil yang terakhir dikirim ke chart
+    _sent_last: int = -1  # waktu candle terakhir yang dikirim ke chart (-1 = kiriman terakhir kosong)
+    _sent_dropped: int = 0  # jumlah candle dibuang pada kiriman terakhir
 
     # ------------------------------------------------------------------ pembantu
     def _scan(self) -> None:
@@ -88,21 +90,19 @@ class Execution_State(rx.State):
         self._chart_key = ""
         self.Profile_Note = ""
 
-    def _numbers(self, tf_minutes: int, symbol: str) -> str:
+    def _numbers(self, identity: dict, has_base: bool) -> str:
         """Baca input angka bebas. Yang tidak sah tidak dipakai: chart tetap di nilai sah terakhir."""
         problems = []
-        text = self.Chart_Minutes.strip()
-        if not text:
-            self._minutes = tf_minutes
-        elif text.isdigit() and int(text) >= tf_minutes and int(text) % tf_minutes == 0:
-            self._minutes = int(text)
-        else:
-            problems.append(
-                f"Timeframe chart harus kelipatan {tf_minutes} menit (timeframe sesi), mis. {tf_minutes}, "
-                f"{tf_minutes * 3}, {tf_minutes * 12}. Candle yang lebih kecil tidak disimpan sesi."
-            )
-        if self._minutes < tf_minutes or self._minutes % tf_minutes:
-            self._minutes = tf_minutes
+        symbol = str(identity["symbol"])
+        self._minutes, problem = sv.pick_chart_minutes(
+            self.Chart_Minutes,
+            self._minutes,
+            tf_minutes=int(identity["timeframe_minutes"]),
+            base_minutes=int(identity["base_minutes"]),
+            has_base=has_base,
+        )
+        if problem:
+            problems.append(problem)
         text = self.Max_Bars.strip()
         if text.isdigit() and 10 <= int(text) <= sv.MAX_BARS_LIMIT:
             self._bars = int(text)
@@ -133,8 +133,8 @@ class Execution_State(rx.State):
             return None
         try:
             folder = sv.session_dir(DEFAULT_RUNTIME_DIR, self.Session)  # nama sesi datang dari browser
-            identity = sv.load_view(folder, max_bars=10)["identity"]
-            problems = self._numbers(int(identity["timeframe_minutes"]), str(identity["symbol"]))
+            head = sv.load_view(folder, max_bars=10)
+            problems = self._numbers(head["identity"], head["has_base"])
             want_profile = self.Show_VP or self.Show_TPO
             view = sv.load_view(
                 folder,
@@ -155,10 +155,8 @@ class Execution_State(rx.State):
         self.Health, self.Synthetic, self.Kill_File = view["health"], view["synthetic"], view["kill_file"]
         self.Has_View, self.Error = True, " ".join(part for part in (problems, view["profile_error"]) if part)
         self.Profile_Note = view["profile_note"]
+        self.Chart_Note = view["chart_note"]
         dropped = view["dropped_candles"]
-        self.Chart_Note = (
-            f"{dropped} candle chart dibuang karena candle sesi di dalamnya tidak lengkap." if dropped else ""
-        )
 
         flags = "".join("1" if getattr(self, name) else "0" for name in FLAGS)
         view_key = f"{self.Session}|{self._minutes}"
@@ -173,7 +171,14 @@ class Execution_State(rx.State):
             "lines": view["lines"],
             "max_bars": self._bars,
         }
-        if full or key != self._chart_key:
+        # Kiriman ekor hanya menambah dan menimpa. Bila yang berubah lebih dari ekornya (tab tertidur, candle
+        # terlewat baru terisi, kelompok dibuang), kirim data penuh sambil mempertahankan posisi gulir.
+        stale = not sv.tail_is_enough(
+            rows, None if self._sent_last < 0 else self._sent_last, self._sent_dropped, dropped, TAIL_BARS
+        )
+        self._sent_last, self._sent_dropped = (rows[-1]["time"] if rows else -1), dropped
+        if full or key != self._chart_key or stale:
+            keep_view = keep_view or (stale and not full and key == self._chart_key)
             self._chart_key = key
             self._profile_key = profile_key
             payload.update(

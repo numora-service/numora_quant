@@ -358,8 +358,13 @@ def test_base_file_is_replaced_by_write_and_grows_by_append(tmp_path):
     first = [Bar(T0 + k * MINUTE, 100.0 + k, 101.0 + k, 99.0 + k, 100.5 + k, 2.0, 0.75) for k in range(3)]
     assert store.write_base(first) == 3
     store.append_base(Bar(T0 + 3 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0))  # tanpa angka beli agresif (NaN)
+    store.append_base(Bar(T0 + 4 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0), 10_012)  # dengan ekuitas saat tutup
+    store.append_base(Bar(T0 + 5 * MINUTE, 7.0, 8.0, 6.0, 7.5, 1.0), float("nan"))
     rows = [json.loads(line) for line in store.base_path.read_text(encoding="utf-8").splitlines()]
-    assert [row["open_time"] for row in rows] == [T0 + k * MINUTE for k in range(4)]
+    assert [row["open_time"] for row in rows] == [T0 + k * MINUTE for k in range(6)]
+    # Candle pemanasan dan isi mundur tidak punya ekuitas; NaN juga ditulis null.
+    assert [row["equity"] for row in rows] == [None, None, None, None, 10_012.0, None]
+    assert isinstance(rows[4]["equity"], float)
     assert rows[1] == {
         "open_time": T0 + MINUTE,
         "open": 101.0,
@@ -368,6 +373,7 @@ def test_base_file_is_replaced_by_write_and_grows_by_append(tmp_path):
         "close": 101.5,
         "volume": 2.0,
         "taker_buy_base": 0.75,
+        "equity": None,
     }
     assert rows[3]["taker_buy_base"] is None  # NaN ditulis null supaya tetap JSON yang sah
     assert "NaN" not in store.base_path.read_text(encoding="utf-8")

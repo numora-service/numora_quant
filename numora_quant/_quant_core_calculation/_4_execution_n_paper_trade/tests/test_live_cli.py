@@ -310,9 +310,24 @@ def test_paper_session_end_to_end_with_fake_connection(tmp_path):
         "close": ROWS[0].close,
         "volume": ROWS[0].volume,
         "taker_buy_base": 0.5,
+        "equity": None,
     }
     assert base[299]["close"] == ROWS[299].close and base[299]["volume"] == ROWS[299].volume
     bars = read_lines(folder / "bars.jsonl")
+    # Ekuitas dicatat tiap candle dasar yang diproses engine (bukan pemanasan), dan pada menit yang menutup
+    # candle strategi nilainya sama persis dengan catatan candle strategi itu.
+    assert all(b["equity"] is None for b in base[:100]) and all(b["equity"] is not None for b in base[100:])
+    by_close = {b["open_time"] + 5 * MINUTE: b["equity"] for b in bars if b["equity"] is not None}
+    matched = [b for b in base if b["open_time"] + MINUTE in by_close]
+    assert len(matched) == 40 and all(b["equity"] == by_close[b["open_time"] + MINUTE] for b in matched)
+    assert (
+        base[299]["equity"] == json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]["last_equity"]
+    )
+    # Nilainya bergerak di dalam candle strategi juga, bukan hanya di ujungnya.
+    moved = [
+        b["open_time"] for before, b in zip(base[100:], base[101:], strict=False) if b["equity"] != before["equity"]
+    ]
+    assert sum(1 for t in moved if (t + MINUTE) % (5 * MINUTE)) >= 10
     assert len(bars) == 60 and bars[0]["equity"] is None and bars[20]["equity"] is not None
     assert [b["open_time"] for b in bars] == [T0 + k * 5 * MINUTE for k in range(60)]
     journal = read_lines(folder / "journal.jsonl")
@@ -461,7 +476,7 @@ def test_session_survives_when_the_base_file_cannot_be_written(tmp_path, monkeyp
     assert code == 0
     seen: list[int] = []
 
-    def broken(self, bar):
+    def broken(self, bar, equity=None):
         seen.append(bar.open_time)
         raise OSError("disk penuh")
 
@@ -621,7 +636,7 @@ def test_live_json_is_written_and_marks_the_session_as_stopped_at_the_end(tmp_pa
     assert live["reason"] == "rekaman pesan habis"
     assert live["written_ms"] == T0 + int(100.5 * MINUTE) and live["reconnects"] == 0
     # Menit 299 menutup candle 5 menit, jadi tidak ada candle yang sedang berjalan.
-    assert live["forming"] is None and live["price"] is None
+    assert live["forming"] is None and live["price"] is None and live["forming_base"] is None
     assert live["equity_mark"] == state["last_equity"]
     assert not (folder / "live.json.tmp").exists()
     assert journal_start(folder)["data_source"] == "binance" and journal_start(folder)["market"] == "futures"
@@ -651,6 +666,15 @@ def test_live_json_carries_the_running_strategy_candle(tmp_path):
         "close": half.close,
         "volume": pytest.approx(sum(b.volume for b in part) + 0.25),
         "taker_buy_base": 2.0,  # tiga candle tutup dan satu yang berjalan, masing-masing 0,5 (isi pesan)
+    }
+    assert live["forming_base"] == {
+        "open_time": ROWS[298].open_time,
+        "open": half.open,
+        "high": half.high,
+        "low": half.low,
+        "close": half.close,
+        "volume": 0.25,
+        "taker_buy_base": 0.5,
     }
     assert live["price"] == half.close and live["running"] is False
 
@@ -817,6 +841,16 @@ def test_live_payload_marks_equity_at_the_last_price_of_the_running_candle():
             "volume": 2.5,
             "taker_buy_base": 0.625,  # dua menit tutup (0,25 + 0,25) ditambah menit berjalan (0,125)
         },
+        # Candle dasar yang belum tutup, apa adanya: dipakai chart timeframe yang disusun dari candle dasar.
+        "forming_base": {
+            "open_time": T0 + 2 * MINUTE,
+            "open": 50.0,
+            "high": 60.0,
+            "low": 40.0,
+            "close": 55.0,
+            "volume": 0.5,
+            "taker_buy_base": 0.125,
+        },
     }
 
 
@@ -827,7 +861,8 @@ def test_live_payload_writes_null_when_taker_volume_is_unknown():
     forming = Bar(T0 + 2 * MINUTE, 50.0, 60.0, 40.0, 55.0, 0.5)
     engine, stream = _payload_parts(held=[(0, 100.0)], last_base=T0, forming=forming)
     payload = live_payload(engine, stream, 99)
-    assert payload["forming"]["taker_buy_base"] is None
+    assert payload["forming"]["taker_buy_base"] is None and payload["forming_base"]["taker_buy_base"] is None
+    assert payload["forming_base"]["open_time"] == T0 + 2 * MINUTE and payload["forming_base"]["volume"] == 0.5
     json.dumps(payload, allow_nan=False)
     # Sumber tanpa angka itu sama sekali (candle tutup NaN, tanpa menit berjalan) juga null.
     engine, stream = _payload_parts(held=[(0, 100.0)], last_base=T0, taker=float("nan"))
@@ -851,13 +886,14 @@ def test_live_payload_ignores_a_forming_minute_the_engine_already_processed():
         "volume": 2.0,
         "taker_buy_base": 0.5,
     }
+    assert payload["forming_base"] is None  # sisa basi juga tidak dikirim sebagai candle dasar berjalan
     assert payload["price"] == 110.0 and payload["equity_mark"] == 220.0
 
 
 def test_live_payload_without_any_candle_and_after_the_session_stopped():
     engine, stream = _payload_parts(heard=None)
     payload = live_payload(engine, stream, 5, running=False, reason="selesai")
-    assert payload["forming"] is None and payload["price"] is None
+    assert payload["forming"] is None and payload["price"] is None and payload["forming_base"] is None
     assert payload["equity_mark"] == 1000.0  # tanpa harga: ekuitas candle terakhir dari engine
     assert payload["last_message_ms"] is None
     # Sesi yang sudah berhenti tidak pernah dilaporkan tersambung, apa pun kata stream.

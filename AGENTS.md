@@ -206,6 +206,9 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
 - Volume Profile dan TPO di chart live dihitung `live_profile.py`, yang memanggil `Segmented_TPO`
   (`_1_data_n_research/features/_tpo_compute.py`) per hari. Jangan menulis rumus TPO atau Volume Profile
   kedua. Sumbernya `base.jsonl` di folder sesi (candle dasar, hanya untuk layar; engine tidak membacanya).
+- Timeframe chart live = angka menit bebas mulai 1 menit; jangan dibatasi ke timeframe sesi. Kelipatan
+  timeframe sesi disusun dari `bars.jsonl`, angka lain dari `base.jsonl` (`session_view.chart_source`).
+  Validasi isiannya ada di `session_view.pick_chart_minutes`, bukan di kode UI.
 - Besar kecil nilai profil ditunjukkan dengan kepekatan, bukan dengan warna merah dan hijau.
 - Nama yang datang dari browser dan dipakai sebagai nama folder (mis. nama sesi) wajib lewat
   `session_view.session_dir`, supaya tidak bisa menunjuk ke luar folder sesi.

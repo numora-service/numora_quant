@@ -71,7 +71,7 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
-def _base_row(bar: Bar) -> dict[str, Any]:
+def _base_row(bar: Bar, equity: float | None = None) -> dict[str, Any]:
     taker = bar.taker_buy_base
     return {
         "open_time": int(bar.open_time),
@@ -81,6 +81,8 @@ def _base_row(bar: Bar) -> dict[str, Any]:
         "close": float(bar.close),
         "volume": float(bar.volume),
         "taker_buy_base": None if taker != taker else float(taker),
+        # Ekuitas akun saat candle dasar ini tutup. None untuk candle pemanasan dan isi mundur (belum ada akun).
+        "equity": None if equity is None or equity != equity else float(equity),
     }
 
 
@@ -155,9 +157,10 @@ class SessionStore:
         _write_atomic(self.base_path, "".join(_dumps(row) + "\n" for row in rows))
         return len(rows)
 
-    def append_base(self, bar: Bar) -> None:
-        """Tambah satu candle dasar yang baru tutup ke `base.jsonl`."""
-        self._append(self.base_path, [_base_row(bar)])
+    def append_base(self, bar: Bar, equity: float | None = None) -> None:
+        """Tambah satu candle dasar yang baru tutup ke `base.jsonl`, beserta ekuitas akun saat candle itu tutup
+        (dipakai garis ekuitas pada chart timeframe kecil)."""
+        self._append(self.base_path, [_base_row(bar, equity)])
 
     def save(self, engine: LiveEngine, events: Iterable[Mapping[str, Any]] = ()) -> None:
         """Tulis kejadian satu candle dasar ke file yang sesuai, lalu simpan keadaan engine.

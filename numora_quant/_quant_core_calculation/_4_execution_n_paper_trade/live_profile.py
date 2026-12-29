@@ -85,13 +85,22 @@ def clean_base(rows: Iterable[Mapping[str, Any]]) -> list[Row]:
             continue
         if not all(math.isfinite(value) for value in values) or values[1] < values[2] or values[2] <= 0:
             continue
-        unique[open_time] = {"open_time": open_time, **dict(zip(_PRICE_FIELDS, values, strict=True))}
+        taker = row.get("taker_buy_base")
+        if isinstance(taker, bool) or not isinstance(taker, (int, float)) or not math.isfinite(taker):
+            taker = None  # tidak ada angkanya: delta candle itu tidak diketahui, bukan nol
+        unique[open_time] = {
+            "open_time": open_time,
+            **dict(zip(_PRICE_FIELDS, values, strict=True)),
+            "taker_buy_base": None if taker is None else float(taker),
+            "equity": row.get("equity"),  # hanya diteruskan ke chart; disahkan pembacanya
+        }
     return [unique[key] for key in sorted(unique)]
 
 
-def _clean_cached(rows: Iterable[Mapping[str, Any]]) -> list[Row]:
+def clean_base_cached(rows: Iterable[Mapping[str, Any]]) -> list[Row]:
     """`clean_base` dengan ingatan satu isi: layar memanggil tiap detik dengan daftar yang SAMA (objek yang sama
-    dari cache pembaca file) selama `base.jsonl` belum berubah, jadi pembersihan tidak perlu diulang."""
+    dari cache pembaca file) selama `base.jsonl` belum berubah, jadi pembersihan tidak perlu diulang. Dipakai
+    profil harian dan chart timeframe kecil, supaya keduanya membaca candle dasar yang sama persis."""
     if not isinstance(rows, list):
         return clean_base(rows)
     if _CLEAN_CACHE and _CLEAN_CACHE[0][0] is rows and _CLEAN_CACHE[0][1] == len(rows):
@@ -112,7 +121,7 @@ def _compute_day(rows: list[Row], symbol: str, ticks_per_row: int, va_percent: i
             f"Tick per baris {ticks_per_row} terlalu kecil: satu hari menjadi lebih dari {MAX_ROWS_PER_DAY} baris "
             "harga. Perbesar angkanya."
         )
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(rows, columns=["open_time", *_PRICE_FIELDS])  # kolom lain tidak dipakai rumus profil
     frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
     segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, hours=24)
     if not segments:
@@ -172,7 +181,7 @@ def day_profiles(
     size = row_size(symbol, ticks_per_row)
 
     days: dict[int, list[Row]] = {}
-    for row in _clean_cached(rows):
+    for row in clean_base_cached(rows):
         day_ms = row["open_time"] // DAY_MS * DAY_MS
         if since_ms is not None and day_ms + DAY_MS <= since_ms:
             continue

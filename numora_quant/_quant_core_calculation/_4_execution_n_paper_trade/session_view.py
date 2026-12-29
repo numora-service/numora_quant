@@ -7,19 +7,27 @@ untung rugi, biaya, dan keadaan risiko diambil dari angka yang sudah dihitung en
 
 Yang dihasilkan `load_view`:
 
-- candle chart pada timeframe pilihan (timeframe sesi atau kelipatannya), termasuk candle yang sedang berjalan,
+- candle chart pada timeframe pilihan (angka menit bebas), termasuk candle yang sedang berjalan,
 - garis ekuitas, penanda masuk/keluar/order ditolak, dan garis harga posisi terbuka,
 - status sesi (hidup, berhenti, atau diam), koneksi, akun, risiko,
 - baris tabel trade, order ditolak, dan jurnal dengan waktu WITA.
 
-Batasan: candle dasar (mis. 1 menit) tidak disimpan di folder sesi, jadi chart tidak bisa lebih halus dari
-timeframe strategi.
+Sumber candle chart ada dua (`chart_source`):
+
+- `bars`: timeframe chart sama dengan timeframe sesi atau kelipatannya. Candle diambil dari `bars.jsonl`
+  (candle strategi), jadi riwayatnya sepanjang sesi dan ekuitasnya tercatat tiap candle.
+- `base`: timeframe lain (lebih kecil dari timeframe sesi, atau bukan kelipatannya). Candle disusun dari
+  `base.jsonl` (candle dasar, bawaan 1 menit). Riwayatnya sepanjang isi file itu. Ekuitasnya diambil dari
+  catatan per candle dasar; baris lama yang belum punya catatan itu memakai ekuitas candle strategi terakhir
+  yang sudah tutup.
+
+Batasan: sesi lama yang belum punya `base.jsonl` hanya bisa ditampilkan pada timeframe sesi dan kelipatannya.
 """
 
 from __future__ import annotations
 
 import json
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,12 +35,13 @@ from typing import Any
 
 from .._2_strategy.risk.engine import RiskEngine
 from .._2_strategy.risk.models import REASON_TEXT, RiskConfig
-from .live_profile import DEFAULT_VA_PERCENT, ProfileError, day_profiles
+from .live_profile import DEFAULT_VA_PERCENT, ProfileError, clean_base_cached, day_profiles
 
 MINUTE_MS = 60_000
 WITA_OFFSET_SECONDS = 8 * 3600
 DEFAULT_MAX_BARS = 500
 MAX_BARS_LIMIT = 5000
+MAX_CHART_MINUTES = 43_200  # 30 hari; di atas ini satu candle chart sudah lebih panjang dari kebanyakan sesi
 MAX_JOURNAL_ROWS = 200
 STALE_SECONDS = 10.0  # denyut lebih tua dari ini = proses dianggap diam
 
@@ -189,18 +198,19 @@ def _candle(open_time: int, bars: list[Row]) -> Row:
 def build_candles(
     bars: list[Row], forming: Mapping[str, Any] | None, *, tf_ms: int, chart_ms: int, equity_mark: float | None = None
 ) -> tuple[list[Row], Row | None, int]:
-    """Gabungkan candle sesi ke timeframe chart.
+    """Gabungkan candle sumber (candle sesi, atau candle dasar) ke timeframe chart. `tf_ms` = lama satu candle
+    sumber.
 
     Batas candle chart dihitung dari epoch UTC, sama seperti penggabung di engine. Mengembalikan
     `(candle_tutup, candle_berjalan, jumlah_dibuang)`:
 
-    - Kelompok yang tidak lengkap (candle sesi di dalamnya kurang) dibuang dan dihitung, supaya chart tidak
+    - Kelompok yang tidak lengkap (candle sumber di dalamnya kurang) dibuang dan dihitung, supaya chart tidak
       menggambar candle yang tampak utuh padahal sebagian datanya tidak ada.
-    - Kelompok TERAKHIR yang belum lengkap tidak dibuang: ia digabung dengan `forming` (candle strategi yang
+    - Kelompok TERAKHIR yang belum lengkap tidak dibuang: ia digabung dengan `forming` (candle sumber yang
       sedang berjalan dari `live.json`) menjadi candle berjalan.
     """
     if chart_ms < tf_ms or chart_ms % tf_ms:
-        raise ViewError("Timeframe chart harus sama dengan timeframe sesi atau kelipatannya.")
+        raise ViewError("Timeframe chart harus sama dengan lama candle sumbernya atau kelipatannya.")
     need = chart_ms // tf_ms
     groups: dict[int, list[Row]] = {}
     last_open: int | None = None
@@ -238,6 +248,146 @@ def build_candles(
     elif tail:
         running = _candle(int(tail[0]["open_time"]) // chart_ms * chart_ms, tail)
     return closed, running, dropped
+
+
+SOURCE_BARS = "bars"  # dari candle strategi (bars.jsonl)
+SOURCE_BASE = "base"  # disusun dari candle dasar (base.jsonl)
+
+
+def chart_source(*, tf_minutes: int, base_minutes: int, chart_minutes: int, has_base: bool) -> str:
+    """Dari file mana candle chart disusun untuk timeframe `chart_minutes`.
+
+    Kelipatan timeframe sesi memakai `bars.jsonl` (riwayat terpanjang, ekuitas tercatat per candle). Angka lain
+    memakai `base.jsonl`, selama angkanya kelipatan candle dasar dan filenya ada.
+
+    Raises:
+        ViewError: Timeframe itu tidak bisa disusun dari file yang ada; pesannya menyebut jalan keluarnya.
+    """
+    if isinstance(chart_minutes, bool) or not isinstance(chart_minutes, int) or chart_minutes < 1:
+        raise ViewError("Timeframe chart minimal 1 menit (angka bulat).")
+    if chart_minutes > MAX_CHART_MINUTES:
+        raise ViewError(f"Timeframe chart paling besar {MAX_CHART_MINUTES} menit (30 hari).")
+    if chart_minutes % tf_minutes == 0:
+        return SOURCE_BARS
+    if base_minutes < 1 or chart_minutes % base_minutes:
+        raise ViewError(
+            f"Timeframe chart {chart_minutes} menit bukan kelipatan candle dasar sesi ({base_minutes} menit). "
+            "Candle yang lebih kecil dari candle dasar tidak ada."
+        )
+    if not has_base:
+        raise ViewError(
+            f"Timeframe chart {chart_minutes} menit bukan kelipatan timeframe sesi ({tf_minutes} menit), jadi harus "
+            "disusun dari candle dasar, tetapi sesi ini belum menyimpannya (base.jsonl). Lanjutkan sesinya dengan "
+            f"--resume memakai kode terbaru (sesi demo: mulai demo baru), atau pakai kelipatan {tf_minutes} menit."
+        )
+    return SOURCE_BASE
+
+
+def pick_chart_minutes(text: str, last: int, *, tf_minutes: int, base_minutes: int, has_base: bool) -> tuple[int, str]:
+    """Baca isian timeframe chart (angka menit bebas). Mengembalikan `(menit_yang_dipakai, pesan)`.
+
+    Kosong = timeframe sesi. Isian yang tidak bisa dipakai tidak mengubah chart: yang dipakai tetap `last`
+    (nilai sah terakhir), atau timeframe sesi bila `last` sendiri tidak berlaku untuk sesi ini.
+    """
+
+    def problem(minutes: int) -> str:
+        try:
+            chart_source(tf_minutes=tf_minutes, base_minutes=base_minutes, chart_minutes=minutes, has_base=has_base)
+        except ViewError as exc:
+            return str(exc)
+        return ""
+
+    fallback = tf_minutes if problem(last) else last
+    text = text.strip()
+    if not text:
+        return tf_minutes, ""
+    if not (text.isascii() and text.isdigit()):
+        return fallback, "Timeframe chart harus angka menit bulat, mis. 1, 5, 20, 45."
+    # Deretan angka yang sangat panjang tidak diubah ke bilangan (Python menolak di atas 4300 digit).
+    digits = text.lstrip("0")
+    minutes = int(digits or "0") if len(digits) <= 9 else MAX_CHART_MINUTES + 1
+    message = problem(minutes)
+    return (fallback, message) if message else (minutes, "")
+
+
+def _base_candles(
+    rows: list[Row],
+    forming: Mapping[str, Any] | None,
+    *,
+    base_ms: int,
+    chart_ms: int,
+    max_bars: int,
+    equity_mark: float | None = None,
+) -> tuple[list[Row], Row | None, int]:
+    """`build_candles` di atas EKOR candle dasar yang cukup untuk `max_bars` candle chart.
+
+    `base.jsonl` bisa berisi puluhan ribu baris sedangkan layar membaca tiap detik, jadi yang digabung cukup
+    ekornya. Ekor dipotong di batas candle chart (kelompok pertama tidak terbelah). Bila ada lubang panjang
+    sehingga ekor itu menghasilkan kurang dari `max_bars` candle, ekornya digandakan sampai cukup atau sampai
+    seluruh baris terpakai. `rows` harus bersih dan urut (`clean_base`).
+    """
+    take = (max_bars + 2) * (chart_ms // base_ms)
+    while True:
+        start = max(len(rows) - take, 0)
+        while start > 0 and rows[start - 1]["open_time"] // chart_ms == rows[start]["open_time"] // chart_ms:
+            start -= 1  # mundur ke awal kelompoknya
+        closed, running, dropped = build_candles(
+            rows[start:], forming, tf_ms=base_ms, chart_ms=chart_ms, equity_mark=equity_mark
+        )
+        if len(closed) >= max_bars or start == 0:
+            return closed, running, dropped
+        take *= 2
+
+
+def tail_is_enough(rows: list[Row], sent_last: int | None, sent_dropped: int, dropped: int, tail_bars: int) -> bool:
+    """Apakah chart di browser cukup dikirimi `tail_bars + 1` candle terakhir, atau perlu data penuh.
+
+    Browser hanya menambah dan menimpa candle dari kiriman ekor. Kiriman ekor TIDAK cukup bila:
+
+    - candle baru sejak kiriman terakhir lebih banyak dari `tail_bars` (tab tertidur, atau candle yang terlewat
+      baru diisi lewat REST), karena sebagian tidak akan pernah sampai;
+    - jumlah candle yang dibuang berubah (kelompok yang tadinya tampil kini dibuang, atau lubang terisi);
+    - chart menjadi kosong padahal tadinya berisi.
+
+    Args:
+        rows: Hasil `chart_rows` sekarang (waktu dalam detik).
+        sent_last: Waktu candle terakhir pada kiriman sebelumnya; None bila kiriman itu kosong.
+        sent_dropped: `dropped_candles` pada kiriman sebelumnya.
+        dropped: `dropped_candles` sekarang.
+        tail_bars: Jumlah candle tutup yang ikut dikirim di belakang candle terakhir.
+    """
+    if dropped != sent_dropped:
+        return False
+    if not rows:
+        return sent_last is None
+    if sent_last is None:
+        return len(rows) <= tail_bars + 1
+    newer = 0
+    for candle in reversed(rows):
+        if candle["time"] <= sent_last:
+            break
+        newer += 1
+    return newer <= tail_bars
+
+
+def _equity_steps(bars: list[Row], tf_ms: int) -> tuple[list[int], list[float | None]]:
+    """Waktu TUTUP tiap candle strategi dan ekuitas yang tercatat saat itu (urut waktu)."""
+    closes: list[int] = []
+    values: list[float | None] = []
+    for bar in bars:
+        close_ms = int(bar["open_time"]) + tf_ms
+        if closes and close_ms <= closes[-1]:
+            continue  # ganda atau mundur: lewati, sama seperti `build_candles`
+        closes.append(close_ms)
+        values.append(_number(bar.get("equity")))
+    return closes, values
+
+
+def _equity_at(steps: tuple[list[int], list[float | None]], close_ms: int) -> float | None:
+    """Ekuitas candle strategi terakhir yang sudah tutup pada `close_ms`. None bila belum ada."""
+    closes, values = steps
+    position = bisect_right(closes, close_ms) - 1
+    return None if position < 0 else values[position]
 
 
 # ---------------------------------------------------------------------- status
@@ -504,7 +654,8 @@ def load_view(
 
     Args:
         directory: Folder sesi (`runtime/live/<nama>`).
-        chart_minutes: Timeframe chart dalam menit; kosong = timeframe sesi. Harus kelipatan timeframe sesi.
+        chart_minutes: Timeframe chart dalam menit, angka bebas; kosong = timeframe sesi. Kelipatan timeframe
+            sesi disusun dari candle strategi, angka lain dari candle dasar (lihat `chart_source`).
         max_bars: Jumlah candle chart terakhir yang dikirim ke layar.
         now: Jam nyata (detik) untuk menilai apakah denyut masih segar. Kosong = jam sistem.
         profile_ticks: Tick per baris untuk Volume Profile dan TPO harian. Kosong = profil tidak dihitung.
@@ -527,14 +678,13 @@ def load_view(
     except (KeyError, TypeError, ValueError) as exc:
         raise ViewError(f"{folder}: isi state.json tidak dikenali ({exc}).") from exc
 
-    chart_minutes = tf_minutes if chart_minutes is None else int(chart_minutes)
-    if chart_minutes < 1:
-        raise ViewError("Timeframe chart minimal 1 menit.")
-    if chart_minutes % tf_minutes:
-        raise ViewError(
-            f"Timeframe chart {chart_minutes} menit bukan kelipatan timeframe sesi ({tf_minutes} menit). "
-            "Candle yang lebih kecil dari timeframe sesi tidak disimpan."
-        )
+    base_minutes = int(identity.get("base_minutes", 1))
+    chart_minutes = tf_minutes if chart_minutes is None else chart_minutes  # disahkan `chart_source`
+    # Cukup dicek ada tidaknya: isi `base.jsonl` baru dibaca bila chart atau profil memang memakainya.
+    has_base = _stamp(folder / "base.jsonl") is not None
+    source = chart_source(
+        tf_minutes=tf_minutes, base_minutes=base_minutes, chart_minutes=chart_minutes, has_base=has_base
+    )
     max_bars = max(10, min(int(max_bars), MAX_BARS_LIMIT))
     tf_ms, chart_ms = tf_minutes * MINUTE_MS, chart_minutes * MINUTE_MS
 
@@ -553,7 +703,38 @@ def load_view(
         price = float(bars[-1]["close"])
 
     forming = live.get("forming") if live and isinstance(live.get("forming"), dict) else None
-    closed, running, dropped = build_candles(bars, forming, tf_ms=tf_ms, chart_ms=chart_ms, equity_mark=equity_mark)
+    chart_note = ""
+    if source == SOURCE_BARS:
+        closed, running, dropped = build_candles(bars, forming, tf_ms=tf_ms, chart_ms=chart_ms, equity_mark=equity_mark)
+        member = "candle sesi"
+    else:
+        # Timeframe yang bukan kelipatan timeframe sesi: susun dari candle dasar. Ekuitas = catatan candle dasar
+        # terakhir di dalamnya; baris lama tanpa catatan itu memakai candle strategi terakhir yang sudah tutup.
+        base_rows = _cached(folder / "base.jsonl", _parse_lines, None) or []
+        base_ms = base_minutes * MINUTE_MS
+        cleaned = clean_base_cached(base_rows)
+        minute = live.get("forming_base") if live and isinstance(live.get("forming_base"), dict) else None
+        closed, running, dropped = _base_candles(
+            cleaned, minute, base_ms=base_ms, chart_ms=chart_ms, max_bars=max_bars, equity_mark=equity_mark
+        )
+        steps = _equity_steps(bars, tf_ms)
+        for candle in closed:
+            if candle["equity"] is None:
+                candle["equity"] = _equity_at(steps, candle["open_time"] + chart_ms)
+        if running is not None and running["equity"] is None and cleaned:
+            # Candle berjalan tanpa nilai langsung (tidak ada candle dasar berjalan): pakai catatan sampai candle
+            # dasar terakhir yang BENAR-BENAR ada, bukan sampai ujung candle chart yang belum tercapai.
+            running["equity"] = _equity_at(steps, int(cleaned[-1]["open_time"]) + base_ms)
+        member = "candle dasar"
+        if live and live.get("running") and "forming_base" not in live:
+            chart_note = (
+                "Proses sesi masih memakai kode lama, jadi candle yang sedang berjalan belum dikirim untuk timeframe "
+                "ini: chart baru bertambah tiap candle dasar tutup. Jalankan ulang sesinya dengan --resume (sesi "
+                "demo: mulai demo baru)."
+            )
+    if dropped:
+        text = f"{dropped} candle chart dibuang karena {member} di dalamnya tidak lengkap."
+        chart_note = f"{text} {chart_note}".strip()
     closed = closed[-max_bars:]
     times = {candle["open_time"] for candle in closed}
     if running is not None:
@@ -565,7 +746,7 @@ def load_view(
         profiles, profile_note, profile_error = _profiles(
             folder,
             str(identity.get("symbol", "")),
-            int(identity.get("base_minutes", 1)) * MINUTE_MS,
+            base_minutes * MINUTE_MS,
             sorted(times),
             profile_ticks,
             va_percent,
@@ -589,7 +770,7 @@ def load_view(
             "strategy": str(identity.get("strategy", "")),
             "symbol": str(identity.get("symbol", "")),
             "timeframe_minutes": tf_minutes,
-            "base_minutes": int(identity.get("base_minutes", 1)),
+            "base_minutes": base_minutes,
             "params": dict(identity.get("params") or {}),
             "initial_equity": initial,
             "fee_rate": _number(identity.get("fee_rate")),
@@ -598,9 +779,12 @@ def load_view(
         "info": info,
         "synthetic": info["data_source"] == "synthetic",
         "chart_minutes": chart_minutes,
+        "chart_source": source,
+        "has_base": has_base,
         "candles": closed,
         "forming": running,
         "dropped_candles": dropped,
+        "chart_note": chart_note,
         "profiles": profiles,
         "profile_note": profile_note,
         "profile_error": profile_error,

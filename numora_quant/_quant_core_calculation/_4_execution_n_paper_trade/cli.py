@@ -387,8 +387,10 @@ def live_payload(
     """Isi `live.json`: denyut untuk chart live dan panel status. Hanya untuk ditampilkan.
 
     `forming` adalah candle timeframe strategi yang sedang berjalan (candle dasar yang sudah terkumpul digabung
-    dengan candle dasar yang belum tutup dari stream). `equity_mark` adalah ekuitas akun paper bila posisi
-    dinilai di harga terakhir. Keduanya masih berubah dan tidak pernah dipakai engine mengambil keputusan.
+    dengan candle dasar yang belum tutup dari stream). `forming_base` adalah candle dasar yang belum tutup itu
+    sendiri, dipakai layar saat chart memakai timeframe yang disusun dari candle dasar (mis. 1 menit di sesi 15
+    menit). `equity_mark` adalah ekuitas akun paper bila posisi dinilai di harga terakhir. Semuanya masih berubah
+    dan tidak pernah dipakai engine mengambil keputusan.
     """
     base = stream.forming
     last = engine.last_base_time
@@ -396,17 +398,20 @@ def live_payload(
         base = None  # sisa candle yang sudah diproses (mis. setelah sambung ulang)
     bar = engine.aggregator.preview(base)
     price = None if bar is None else bar.close
-    forming = None
-    if bar is not None:
-        forming = {
-            "open_time": bar.open_time,
-            "open": bar.open,
-            "high": bar.high,
-            "low": bar.low,
-            "close": bar.close,
-            "volume": bar.volume,
-            "taker_buy_base": None if bar.taker_buy_base != bar.taker_buy_base else bar.taker_buy_base,
+
+    def shown(candle: Bar | None) -> dict[str, Any] | None:
+        if candle is None:
+            return None
+        return {
+            "open_time": candle.open_time,
+            "open": candle.open,
+            "high": candle.high,
+            "low": candle.low,
+            "close": candle.close,
+            "volume": candle.volume,
+            "taker_buy_base": None if candle.taker_buy_base != candle.taker_buy_base else candle.taker_buy_base,
         }
+
     heard = stream.last_message_at
     return {
         "version": LIVE_VERSION,
@@ -419,7 +424,8 @@ def live_payload(
         "backfilled": stream.backfilled,
         "price": price,
         "equity_mark": engine.status()["equity"] if price is None else engine.broker.equity(price),
-        "forming": forming,
+        "forming": shown(bar),
+        "forming_base": shown(base),
     }
 
 
@@ -437,10 +443,11 @@ def _beat(
         store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason))
 
 
-def _keep_base(store: SessionStore, bar: Bar) -> None:
-    """Simpan satu candle dasar untuk layar. Gagal menulis tidak boleh menghentikan sesi."""
+def _keep_base(store: SessionStore, bar: Bar, equity: float | None = None) -> None:
+    """Simpan satu candle dasar untuk layar, beserta ekuitas saat candle itu tutup. Gagal menulis tidak boleh
+    menghentikan sesi."""
     with contextlib.suppress(OSError, ValueError):
-        store.append_base(bar)
+        store.append_base(bar, equity)
 
 
 def _backfill_base(store: SessionStore, engine: LiveEngine, fetch: FetchBars) -> tuple[int, str]:
@@ -491,7 +498,7 @@ async def _paper_loop(
     async def pump() -> None:
         async for bar in stream.bars():
             events = engine.on_bar(bar)
-            _keep_base(store, bar)
+            _keep_base(store, bar, engine.status()["equity"])  # ekuitas setelah candle ini diproses
             store.save(engine, events)
             if beating:
                 _beat(engine, store, stream, clock)

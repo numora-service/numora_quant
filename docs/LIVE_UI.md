@@ -114,8 +114,22 @@ demo (yang jamnya buatan) tetap dinilai benar.
 
 ## Setting chart
 
-- Timeframe chart: angka menit bebas. Harus sama dengan timeframe sesi atau kelipatannya (sesi 5 menit bisa
-  ditampilkan 5, 15, 45, 60, ...). Angka lain ditolak dengan pesan dan chart tetap di nilai sah terakhir.
+- Timeframe chart: angka menit bebas mulai 1 menit (1, 5, 20, 45, 60, ...). Kosong = timeframe sesi.
+  - Kelipatan timeframe sesi (sesi 15 menit: 15, 30, 45, 60, ...) disusun dari candle strategi (`bars.jsonl`).
+    Riwayatnya sepanjang sesi.
+  - Angka lain (sesi 15 menit: 1, 5, 20, ...) disusun dari candle dasar 1 menit (`base.jsonl`). Riwayatnya
+    sepanjang isi file itu. Ekuitas tiap candle = ekuitas yang dicatat engine saat candle dasar terakhir di
+    dalamnya tutup (kolom `equity` di `base.jsonl`), jadi garisnya bergerak tiap menit. Candle dasar yang
+    tidak punya catatan itu (candle pemanasan, candle isi mundur lewat REST, atau tulisan kode sebelum 29 Des
+    2026) memakai catatan candle strategi terakhir yang sudah tutup, sehingga di bagian itu garisnya berbentuk
+    tangga. Di candle yang sedang berjalan ekuitas dinilai di harga terakhir, kecuali bila candle dasar yang
+    berjalan sedang tidak ada (mis. tepat setelah menit tutup): saat itu dipakai catatan terakhir.
+  - Batas candle chart dihitung dari 00.00 UTC tanggal 1 Januari 1970 (sama dengan Binance), bukan dari awal
+    hari. Timeframe yang tidak membagi habis 24 jam (mis. 7 atau 11 menit) jadi tidak selalu mulai tepat pukul
+    08.00 WITA. Yang membagi habis (1, 5, 15, 20, 45, 60, ...) selalu sejajar.
+  - Paling besar 43.200 menit (30 hari). Angka yang tidak bisa dipakai ditolak dengan pesan dan chart tetap di
+    nilai sah terakhir.
+  - Mengganti timeframe chart TIDAK mengubah strategi: sinyal tetap dihitung di timeframe sesi.
 - Jumlah candle: 10 sampai 5000, bawaan 500.
 - Saklar Volume, Ekuitas, Penanda trade, Garis posisi.
 
@@ -183,8 +197,14 @@ punya arti apa pun tentang strategi.
 
 ## Batasan
 
-- Chart hanya bisa menampilkan timeframe sesi dan kelipatannya. Candle dasar 1 menit kini disimpan
-  (`base.jsonl`) tetapi hanya dipakai untuk profil; sesi 15 menit belum bisa dilihat per 1 menit.
+- Timeframe chart yang bukan kelipatan timeframe sesi butuh `base.jsonl`. Sesi lama yang belum punya file itu
+  hanya bisa ditampilkan pada timeframe sesi dan kelipatannya sampai dilanjutkan dengan `--resume` (sesi demo
+  tidak bisa dilanjutkan; mulai demo baru).
+- Candle yang sedang berjalan pada timeframe dari candle dasar butuh `forming_base` di `live.json`. Proses sesi
+  yang masih memakai kode lama tidak menulisnya: chart tetap tampil tetapi baru bertambah tiap menit tutup, dan
+  layar memberi catatan untuk menjalankan ulang sesinya.
+- Timeframe terkecil = candle dasar sesi (bawaan 1 menit). Chart per detik atau per transaksi belum ada karena
+  stream hanya kline.
 - Sesi yang dibuat sebelum M7 bagian 2 tidak punya `base.jsonl`. Saat dilanjutkan dengan `--resume`, candle
   dasarnya diunduh ulang lewat REST, paling banyak 10.080 candle terakhir (7 hari candle 1 menit). Hari yang
   lebih lama tidak punya profil. Bila unduhan gagal, sesi tetap jalan dan profil baru terisi dari candle

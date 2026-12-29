@@ -168,9 +168,181 @@ def test_delta_is_unknown_when_any_member_lacks_taker_volume():
 
 
 @pytest.mark.parametrize("chart", [MINUTE, 7 * MINUTE, 12 * MINUTE])
-def test_chart_timeframe_must_be_a_multiple_of_the_session_timeframe(chart):
+def test_chart_timeframe_must_be_a_multiple_of_the_source_candle(chart):
     with pytest.raises(sv.ViewError, match="kelipatannya"):
         build([row(0)], chart=chart)
+
+
+# ---------------------------------------------------------------------- sumber candle dan isian timeframe
+@pytest.mark.parametrize(
+    ("tf", "base", "chart", "has_base", "expected"),
+    [
+        (15, 1, 15, False, "bars"),
+        (15, 1, 60, False, "bars"),
+        (15, 1, 45, True, "bars"),  # kelipatan sesi tetap dari candle strategi walau candle dasar ada
+        (15, 1, 1, True, "base"),
+        (15, 1, 5, True, "base"),
+        (15, 1, 20, True, "base"),  # lebih besar dari sesi tetapi bukan kelipatannya
+        (15, 5, 10, True, "base"),
+        (1, 1, 7, False, "bars"),  # sesi 1 menit: semua angka kelipatannya
+        (15, 1, 43_200, True, "bars"),  # batas atas masih diterima
+    ],
+)
+def test_chart_source_picks_strategy_candles_for_multiples_and_base_candles_otherwise(
+    tf, base, chart, has_base, expected
+):
+    assert sv.chart_source(tf_minutes=tf, base_minutes=base, chart_minutes=chart, has_base=has_base) == expected
+
+
+@pytest.mark.parametrize(
+    ("tf", "base", "chart", "has_base", "message"),
+    [
+        (15, 1, 0, True, "minimal 1 menit"),
+        (15, 1, -5, True, "minimal 1 menit"),
+        (15, 1, True, True, "minimal 1 menit"),
+        (15, 1, 1.5, True, "minimal 1 menit"),
+        (15, 1, "5", True, "minimal 1 menit"),
+        (15, 1, 43_201, True, "paling besar 43200 menit"),
+        (1, 1, 10**30, True, "paling besar 43200 menit"),
+        (15, 5, 7, True, r"bukan kelipatan candle dasar sesi \(5 menit\)"),
+        (15, 5, 1, True, r"bukan kelipatan candle dasar sesi \(5 menit\)"),
+        (15, 1, 5, False, r"belum menyimpannya \(base.jsonl\).*--resume.*kelipatan 15 menit"),
+        (15, 1, 20, False, "bukan kelipatan timeframe sesi"),
+    ],
+)
+def test_chart_source_refuses_what_the_files_cannot_build(tf, base, chart, has_base, message):
+    with pytest.raises(sv.ViewError, match=message):
+        sv.chart_source(tf_minutes=tf, base_minutes=base, chart_minutes=chart, has_base=has_base)
+
+
+def pick(text, last=15, *, tf=15, base=1, has_base=True):
+    return sv.pick_chart_minutes(text, last, tf_minutes=tf, base_minutes=base, has_base=has_base)
+
+
+def test_pick_chart_minutes_accepts_any_whole_minute_the_session_can_build():
+    assert pick("") == (15, "") and pick("   ", last=60) == (15, "")  # kosong = timeframe sesi
+    assert pick("1") == (1, "") and pick(" 5 ") == (5, "") and pick("20") == (20, "") and pick("45") == (45, "")
+    assert pick("007") == (7, "")
+    assert pick("60", has_base=False) == (60, "")
+
+
+@pytest.mark.parametrize("text", ["abc", "1.5", "-5", "5m", "1e2", "٥", "²"])
+def test_pick_chart_minutes_keeps_the_last_good_value_when_the_text_is_not_a_whole_number(text):
+    minutes, message = pick(text, last=45)
+    assert minutes == 45 and message.startswith("Timeframe chart harus angka menit bulat")
+
+
+def test_pick_chart_minutes_explains_a_number_the_session_cannot_build():
+    assert pick("0", last=30) == (30, "Timeframe chart minimal 1 menit (angka bulat).")
+    minutes, message = pick("5", last=30, has_base=False)
+    assert minutes == 30 and "belum menyimpannya" in message
+    minutes, message = pick("7", last=30, base=5)
+    assert minutes == 30 and "bukan kelipatan candle dasar" in message
+    assert pick("43200") == (43_200, "")
+    for text in ("43201", "999999999", "9999999999", "9" * 4300, "9" * 5000, "0" * 5000 + "9" * 10):
+        assert pick(text, last=30) == (30, "Timeframe chart paling besar 43200 menit (30 hari).")
+    assert pick("0" * 5000 + "20") == (20, "")  # nol di depan tidak dihitung
+
+
+def test_pick_chart_minutes_falls_back_to_the_session_timeframe_when_the_last_value_no_longer_fits():
+    # Nilai sah terakhir berasal dari sesi lain (mis. 1 menit) dan sesi ini tidak punya candle dasar.
+    assert pick("abc", last=1, has_base=False)[0] == 15
+    assert pick("abc", last=0)[0] == 15  # belum pernah diisi
+    assert pick("7", last=1, has_base=False)[0] == 15
+    assert pick("abc", last=1)[0] == 1  # masih berlaku: dipertahankan
+
+
+def base_candles(rows, forming=None, *, chart=FIVE, max_bars=3, mark=None):
+    return sv._base_candles(rows, forming, base_ms=MINUTE, chart_ms=chart, max_bars=max_bars, equity_mark=mark)
+
+
+def test_base_candles_merge_only_the_tail_and_never_split_the_first_group(monkeypatch):
+    rows = [row(k, 100.0 + k, step=MINUTE) for k in range(3, 100)]  # menit 3..99
+    seen = []
+    real = sv.build_candles
+    monkeypatch.setattr(sv, "build_candles", lambda bars, *a, **kw: seen.append(len(bars)) or real(bars, *a, **kw))
+    closed, running, dropped = base_candles(rows)
+    # (3 + 2) candle chart x 5 menit = 25 baris terakhir (menit 75..99), tepat di batas 5 menit.
+    assert seen == [25] and running is None and dropped == 0
+    assert [c["open_time"] for c in closed] == [T0 + k * MINUTE for k in (75, 80, 85, 90, 95)]
+    assert closed[-1]["open"] == 195.0 and closed[-1]["close"] == 200.0
+    # Hasilnya sama dengan menggabung seluruh baris lalu mengambil ekornya.
+    whole, _, whole_dropped = real(rows, None, tf_ms=MINUTE, chart_ms=FIVE)
+    assert closed[-3:] == whole[-3:] and whole_dropped == 1  # kelompok menit 3..4 di awal file memang tidak utuh
+
+    # Potongan yang jatuh di tengah kelompok dimundurkan ke awal kelompoknya (7 menit: 7 x 5 = 35 baris -> 65..99,
+    # sedangkan kelompok 7 menit yang memuat menit 65 mulai di menit 63).
+    seen.clear()
+    seven = 7 * MINUTE
+    closed, running, dropped = base_candles(rows, chart=seven)
+    first = (T0 + 65 * MINUTE) // seven * seven
+    assert seen == [(T0 + 100 * MINUTE - first) // MINUTE] and dropped == 0
+    assert closed[0]["open_time"] == first and all(c["volume"] == 7.0 for c in closed)
+
+    assert base_candles([]) == ([], None, 0)
+    few = base_candles(rows[:7], max_bars=1000)  # baris lebih sedikit dari yang diminta: semua dipakai
+    assert [c["open_time"] for c in few[0]] == [T0 + 5 * MINUTE] and few[2] == 1
+
+
+def test_base_candles_reach_back_over_a_long_hole_until_enough_candles_are_found():
+    # 100 menit, lubang 60 menit, lalu 1 menit baru. Ekor berdasarkan jumlah baris saja akan berisi sedikit candle.
+    rows = [row(k, step=MINUTE) for k in range(100)] + [row(160, step=MINUTE)]
+    closed, running, dropped = base_candles(rows, chart=MINUTE, max_bars=10)
+    assert [c["open_time"] for c in closed[-10:]] == [T0 + k * MINUTE for k in (*range(91, 100), 160)]
+    assert running is None and dropped == 0
+    # Timeframe 5 menit: menit 160 sendirian jadi candle berjalan; 10 candle utuh diambil dari sebelum lubang.
+    closed, running, dropped = base_candles(rows, max_bars=10)
+    assert len(closed) >= 10 and closed[-1]["open_time"] == T0 + 95 * MINUTE
+    assert running is not None and running["open_time"] == T0 + 160 * MINUTE and dropped == 0
+    # Minta lebih banyak dari yang ada: berhenti saat seluruh baris sudah dipakai.
+    closed, _, _ = base_candles(rows, max_bars=500)
+    assert len(closed) == 20
+
+
+def test_base_candles_reach_back_when_the_newest_groups_are_all_incomplete():
+    # 100 menit utuh, lalu 20 kelompok 5 menit yang masing-masing kehilangan satu menit (semuanya dibuang).
+    # Ekor pertama (12 kelompok x 5 baris) hanya berisi kelompok rusak; ekornya harus diperpanjang sampai
+    # 10 candle utuh dari bagian lama ikut terambil, bukan menampilkan chart kosong.
+    broken = [k for k in range(100, 200) if k % 5 != 2]
+    rows = [row(k, step=MINUTE) for k in (*range(100), *broken)]
+    closed, running, dropped = base_candles(rows, max_bars=10)
+    assert len(closed) >= 10 and closed[-1]["open_time"] == T0 + 95 * MINUTE
+    assert dropped == 19 and running is not None and running["open_time"] == T0 + 195 * MINUTE
+    whole, _, _ = sv.build_candles(rows, None, tf_ms=MINUTE, chart_ms=FIVE)
+    assert closed[-10:] == whole[-10:]
+
+
+def chart(*times):
+    return [{"time": t} for t in times]
+
+
+def test_tail_is_enough_only_when_everything_new_fits_in_the_tail():
+    enough = sv.tail_is_enough
+    assert enough(chart(1, 2, 3, 4, 5), 5, 0, 0, 3) is True  # tidak ada yang baru
+    assert enough(chart(1, 2, 3, 4, 5, 6), 5, 0, 0, 3) is True  # satu candle baru
+    assert enough(chart(1, 2, 3, 4, 5, 6, 7, 8), 5, 0, 0, 3) is True  # tiga baru: masih di dalam ekor
+    assert enough(chart(1, 2, 3, 4, 5, 6, 7, 8, 9), 5, 0, 0, 3) is False  # empat baru: candle 5 tak ikut terkirim
+    assert enough(chart(*range(1, 20)), 5, 0, 0, 3) is False  # tab tertidur atau isi ulang lewat REST
+    assert enough(chart(1, 2, 3), 5, 0, 0, 3) is True  # chart memendek: browser membuang kelebihannya sendiri
+    # Jumlah candle dibuang berubah = ada kelompok yang hilang atau lubang yang terisi di tengah.
+    assert enough(chart(1, 2, 3, 4, 5), 5, 0, 1, 3) is False and enough(chart(1, 2, 3, 4, 5), 5, 2, 1, 3) is False
+    # Kosong.
+    assert enough([], None, 0, 0, 3) is True and enough([], 5, 0, 0, 3) is False
+    assert enough(chart(1, 2, 3, 4), None, 0, 0, 3) is True and enough(chart(1, 2, 3, 4, 5), None, 0, 0, 3) is False
+    assert enough(chart(1, 2), 0, 0, 0, 0) is False and enough(chart(1, 2), 2, 0, 0, 0) is True
+
+
+def test_equity_steps_give_the_last_recorded_equity_at_a_closing_time():
+    bars = [row(0, equity=None), row(1, equity=10.0), row(1, equity=99.0), row(2, equity=12.0), row(0, equity=7.0)]
+    steps = sv._equity_steps(bars, FIVE)
+    assert steps == ([T0 + FIVE, T0 + 2 * FIVE, T0 + 3 * FIVE], [None, 10.0, 12.0])  # ganda dan mundur dilewati
+    assert sv._equity_at(steps, T0 + FIVE - 1) is None  # belum ada candle strategi yang tutup
+    assert sv._equity_at(steps, T0 + FIVE) is None  # candle pemanasan: ekuitas memang belum dicatat
+    assert sv._equity_at(steps, T0 + 2 * FIVE - 1) is None
+    assert sv._equity_at(steps, T0 + 2 * FIVE) == 10.0  # tepat saat tutup sudah dihitung
+    assert sv._equity_at(steps, T0 + 3 * FIVE - 1) == 10.0
+    assert sv._equity_at(steps, T0 + 99 * FIVE) == 12.0
+    assert sv._equity_at(([], []), T0) is None
 
 
 # ---------------------------------------------------------------------- format
@@ -384,11 +556,262 @@ def test_max_bars_limits_candles_and_drops_markers_outside_the_range(folder):
 
 @pytest.mark.parametrize(
     ("minutes", "message"),
-    [(7, "bukan kelipatan timeframe sesi"), (1, "bukan kelipatan timeframe sesi"), (0, "minimal 1 menit")],
+    [(7, "belum menyimpannya"), (1, "belum menyimpannya"), (0, "minimal 1 menit"), (-5, "minimal 1 menit")],
 )
 def test_bad_chart_timeframe_is_refused_with_a_reason(folder, minutes, message):
+    (folder / "base.jsonl").unlink()  # sesi lama tanpa candle dasar: hanya kelipatan timeframe sesi
     with pytest.raises(sv.ViewError, match=message):
         sv.load_view(folder, chart_minutes=minutes)
+    for odd in (True, 1.5, "5", 43_201):  # tidak dibulatkan diam-diam menjadi angka lain
+        with pytest.raises(sv.ViewError, match="minimal 1 menit|paling besar"):
+            sv.load_view(folder, chart_minutes=odd)
+    view = sv.load_view(folder, chart_minutes=15)
+    assert view["chart_source"] == "bars" and view["has_base"] is False and len(view["candles"]) > 100
+
+
+# ---------------------------------------------------------------------- timeframe dari candle dasar
+def expected_equity(bars, close_ms):
+    """Ekuitas candle strategi terakhir yang sudah tutup pada `close_ms`, dihitung dengan cara lugas."""
+    done = [b for b in bars if b["open_time"] + FIVE <= close_ms]
+    return done[-1]["equity"] if done else None
+
+
+def without_equity(folder):
+    """Jadikan base.jsonl seperti tulisan kode lama atau isi mundur REST: tanpa catatan ekuitas per candle."""
+    path = folder / "base.jsonl"
+    rows = [{k: v for k, v in b.items() if k != "equity"} for b in lines_of(path)]
+    path.write_text("".join(json.dumps(b) + "\n" for b in rows), encoding="utf-8")
+    return rows
+
+
+def test_one_minute_chart_on_a_five_minute_session_shows_the_base_candles(folder):
+    base, bars = lines_of(folder / "base.jsonl"), lines_of(folder / "bars.jsonl")
+    view = sv.load_view(folder, chart_minutes=1, max_bars=120)
+    assert view["chart_source"] == "base" and view["has_base"] is True and view["chart_minutes"] == 1
+    assert view["forming"] is None and view["dropped_candles"] == 0 and view["chart_note"] == ""
+    tail = base[-120:]
+    assert len(view["candles"]) == 120
+    # Tiap candle = baris base.jsonl apa adanya, termasuk ekuitas yang dicatat engine saat menit itu tutup.
+    assert view["candles"] == tail and all(b["equity"] is not None for b in tail)
+    equities = [c["equity"] for c in view["candles"]]
+    assert equities[-1] == bars[-1]["equity"]
+    # Ekuitas bergerak tiap menit selama ada posisi, bukan hanya saat candle strategi 5 menit tutup.
+    changes = [
+        c["open_time"] for c, before in zip(view["candles"][1:], equities, strict=False) if c["equity"] != before
+    ]
+    assert any((t + MINUTE) % FIVE for t in changes)
+    # Di menit yang menutup candle strategi, nilainya sama dengan catatan candle strategi itu.
+    closing = [c for c in view["candles"] if (c["open_time"] + MINUTE) % FIVE == 0]
+    assert len(closing) == 24
+    assert all(c["equity"] == expected_equity(bars, c["open_time"] + MINUTE) for c in closing)
+
+    rows = sv.chart_rows(view)
+    assert [r["time"] for r in rows] == [b["open_time"] // 1000 for b in tail]
+    assert [r["delta"] for r in rows] == [pytest.approx(2 * b["taker_buy_base"] - b["volume"]) for b in tail]
+    # Penanda tetap di dalam rentang chart dan jatuh di menit kejadiannya.
+    times = {c["open_time"] for c in view["candles"]}
+    assert view["markers"] and all(m["time_ms"] in times for m in view["markers"])
+    json.dumps(rows, allow_nan=False)
+
+
+def test_base_rows_without_recorded_equity_fall_back_to_the_last_closed_strategy_candle(folder):
+    # Sesi lama: base.jsonl diisi mundur lewat REST atau ditulis sebelum ekuitas per menit dicatat.
+    base, bars = without_equity(folder), lines_of(folder / "bars.jsonl")
+    view = sv.load_view(folder, chart_minutes=1, max_bars=120)
+    for candle, source in zip(view["candles"], base[-120:], strict=True):
+        assert candle == {**source, "equity": expected_equity(bars, source["open_time"] + MINUTE)}
+    # Bentuknya tangga: berubah hanya saat candle strategi 5 menit tutup, dan tidak pernah mendahuluinya.
+    equities = [c["equity"] for c in view["candles"]]
+    assert equities[-1] == bars[-1]["equity"] and None not in equities
+    changes = [
+        c["open_time"] for c, before in zip(view["candles"][1:], equities, strict=False) if c["equity"] != before
+    ]
+    assert changes and all((t + MINUTE) % FIVE == 0 for t in changes)
+    # Campuran: baris yang punya catatan memakainya, yang tidak punya memakai tangga.
+    mixed = [dict(b) for b in base]
+    mixed[-1]["equity"] = 123.0
+    (folder / "base.jsonl").write_text("".join(json.dumps(b) + "\n" for b in mixed), encoding="utf-8")
+    view = sv.load_view(folder, chart_minutes=1, max_bars=20)
+    assert view["candles"][-1]["equity"] == 123.0 and view["candles"][-2]["equity"] == equities[-2]
+    three = sv.load_view(folder, chart_minutes=3, max_bars=20)
+    last = three["forming"] or three["candles"][-1]
+    assert last["equity"] == 123.0  # candle chart memakai catatan candle dasar TERAKHIR di dalamnya
+
+
+def test_strategy_multiples_still_come_from_the_strategy_candles(folder):
+    bars = lines_of(folder / "bars.jsonl")
+    for minutes in (5, 15, 60):
+        assert sv.load_view(folder, chart_minutes=minutes)["chart_source"] == "bars"
+    view = sv.load_view(folder)
+    assert view["chart_source"] == "bars" and len(view["candles"]) == len(bars)  # riwayat sepanjang sesi
+    assert [c["equity"] for c in view["candles"]] == [b["equity"] for b in bars]
+
+
+@pytest.mark.parametrize("minutes", [2, 3, 7, 12])
+def test_any_other_timeframe_is_grouped_from_base_candles_on_utc_boundaries(folder, minutes):
+    base, bars = lines_of(folder / "base.jsonl"), lines_of(folder / "bars.jsonl")
+    width = minutes * MINUTE
+    view = sv.load_view(folder, chart_minutes=minutes, max_bars=5000)
+    assert view["chart_source"] == "base"
+    groups = {}
+    for b in base:
+        groups.setdefault(b["open_time"] // width * width, []).append(b)
+    order = sorted(groups)
+    whole = [start for start in order if len(groups[start]) == minutes]
+    assert [c["open_time"] for c in view["candles"]] == whole
+    for candle in view["candles"][:: max(len(whole) // 25, 1)]:
+        members = groups[candle["open_time"]]
+        assert candle["open"] == members[0]["open"] and candle["close"] == members[-1]["close"]
+        assert candle["high"] == max(b["high"] for b in members) and candle["low"] == min(b["low"] for b in members)
+        assert candle["volume"] == pytest.approx(sum(b["volume"] for b in members))
+        assert candle["taker_buy_base"] == pytest.approx(sum(b["taker_buy_base"] for b in members))
+        recorded = members[-1]["equity"]  # pemanasan tidak punya catatan: pakai candle strategi terakhir
+        tangga = expected_equity(bars, candle["open_time"] + width)
+        assert candle["equity"] == (tangga if recorded is None else recorded)
+    # Kelompok terakhir yang belum penuh menjadi candle berjalan; kelompok lain yang tidak penuh dibuang.
+    last = order[-1]
+    broken = [start for start in order[:-1] if len(groups[start]) != minutes]
+    if len(groups[last]) == minutes:
+        assert view["forming"] is None
+    else:
+        assert view["forming"]["open_time"] == last and view["forming"]["close"] == base[-1]["close"]
+        assert view["forming"]["equity"] == base[-1]["equity"] and base[-1]["equity"] is not None
+    assert view["dropped_candles"] == len(broken)
+    note = f"{len(broken)} candle chart dibuang karena candle dasar di dalamnya tidak lengkap."
+    assert view["chart_note"] == (note if broken else "")
+    assert all(m["time_ms"] % width == 0 for m in view["markers"])
+
+
+def test_running_candle_of_a_base_timeframe_uses_the_running_base_candle(folder):
+    base = lines_of(folder / "base.jsonl")
+    last = base[-1]["open_time"]  # menit 699; menit 700 sedang berjalan
+    minute = {"open_time": last + MINUTE, "open": 5.0, "high": 9e7, "low": 1.0, "close": 7.0, "volume": 2.0}
+    minute["taker_buy_base"] = 1.5
+    # `forming` (candle strategi berjalan) sengaja diisi angka lain: timeframe ini tidak boleh memakainya.
+    wrong = {"open_time": last + MINUTE, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 99.0}
+    set_live(folder, running=True, forming=wrong, forming_base=minute, price=7.0, equity_mark=4321.0)
+
+    view = sv.load_view(folder, chart_minutes=1, max_bars=20)
+    assert view["forming"] == {**minute, "equity": 4321.0} and view["chart_note"] == ""
+    assert view["candles"][-1]["open_time"] == last
+    rows = sv.chart_rows(view)
+    assert rows[-1]["time"] == (last + MINUTE) // 1000 and rows[-1]["delta"] == pytest.approx(1.0)
+
+    # 3 menit: menit 699 sudah tutup (kelompok 699..701), digabung dengan menit 700 yang berjalan.
+    view = sv.load_view(folder, chart_minutes=3)
+    start = (last + MINUTE) // (3 * MINUTE) * (3 * MINUTE)
+    assert start == last
+    assert view["forming"] == {
+        "open_time": start,
+        "open": base[-1]["open"],
+        "high": 9e7,
+        "low": 1.0,
+        "close": 7.0,
+        "volume": pytest.approx(base[-1]["volume"] + 2.0),
+        "taker_buy_base": pytest.approx(base[-1]["taker_buy_base"] + 1.5),
+        "equity": 4321.0,
+    }
+
+    # Candle dasar berjalan yang basi (menit yang sudah tutup) diabaikan, sama seperti candle strategi.
+    set_live(folder, forming_base={**minute, "open_time": last})
+    view = sv.load_view(folder, chart_minutes=1, max_bars=20)
+    assert view["forming"] is None and view["candles"][-1]["open_time"] == last
+
+
+def test_old_engine_without_the_running_base_candle_is_explained(folder):
+    live = set_live(folder, running=True)
+    assert live["forming_base"] is None
+    assert sv.load_view(folder, chart_minutes=1)["chart_note"] == ""  # kunci ada, isinya kosong: bukan kode lama
+    del live["forming_base"]
+    (folder / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    note = sv.load_view(folder, chart_minutes=1)["chart_note"]
+    assert note.startswith("Proses sesi masih memakai kode lama") and "--resume" in note and "demo baru" in note
+    # Digabung dengan catatan candle dibuang; timeframe dari candle strategi tidak terpengaruh.
+    both = sv.load_view(folder, chart_minutes=7, max_bars=5000)["chart_note"]
+    assert both.startswith("1 candle chart dibuang karena candle dasar") and both.endswith("demo baru).")
+    assert "kode lama" not in sv.load_view(folder, chart_minutes=15)["chart_note"]
+    # Sesi yang sudah berhenti tidak perlu catatan itu.
+    live["running"] = False
+    (folder / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    assert sv.load_view(folder, chart_minutes=1)["chart_note"] == ""
+    (folder / "live.json").unlink()
+    assert sv.load_view(folder, chart_minutes=1)["chart_note"] == ""
+
+
+def test_running_candle_without_a_live_minute_never_takes_equity_from_a_later_strategy_candle(folder):
+    # base.jsonl tertinggal (gagal ditulis) di menit 692, padahal candle strategi 690 (tutup menit 695) sudah
+    # tercatat. Candle chart 7 menit yang berjalan (mulai menit 686) belum sampai menit 695: ekuitasnya harus
+    # catatan sampai candle dasar terakhir yang ada (menit 692 tutup di 693 -> candle strategi 685), bukan
+    # catatan candle strategi yang tutup setelahnya.
+    path = folder / "base.jsonl"
+    base, bars = without_equity(folder), lines_of(folder / "bars.jsonl")
+    cut = T0 + 692 * MINUTE
+    path.write_text("".join(json.dumps(b) + "\n" for b in base if b["open_time"] <= cut), encoding="utf-8")
+    view = sv.load_view(folder, chart_minutes=7)
+    seven = 7 * MINUTE
+    assert (
+        view["forming"]["open_time"] == cut // seven * seven and view["forming"]["close"] == base[692 + 1400]["close"]
+    )
+    by_open = {b["open_time"]: b["equity"] for b in bars}
+    assert view["forming"]["equity"] == by_open[T0 + 685 * MINUTE]
+    assert by_open[T0 + 690 * MINUTE] != by_open[T0 + 685 * MINUTE]  # tes ini memang membedakan keduanya
+    # 12 menit: candle berjalan (menit 684..695) BERAKHIR setelah candle strategi 690 tutup, tetapi candle dasar
+    # terakhir yang ada baru sampai menit 693. Ekuitasnya tetap catatan candle strategi 685.
+    twelve = sv.load_view(folder, chart_minutes=12)
+    assert twelve["forming"]["open_time"] == cut // (12 * MINUTE) * (12 * MINUTE)
+    assert twelve["forming"]["open_time"] + 12 * MINUTE >= T0 + 695 * MINUTE
+    assert twelve["forming"]["equity"] == by_open[T0 + 685 * MINUTE]
+    # Sama untuk 1 menit: candle terakhir = menit 692.
+    one = sv.load_view(folder, chart_minutes=1, max_bars=10)
+    assert one["candles"][-1]["open_time"] == cut and one["candles"][-1]["equity"] == by_open[T0 + 685 * MINUTE]
+
+
+def test_a_missing_base_candle_drops_only_its_chart_candle(folder):
+    path = folder / "base.jsonl"
+    base = lines_of(path)
+    gone = base[-10]["open_time"]  # menit 690
+    path.write_text("".join(json.dumps(b) + "\n" for b in base if b["open_time"] != gone), encoding="utf-8")
+    view = sv.load_view(folder, chart_minutes=3, max_bars=30)
+    times = [c["open_time"] for c in view["candles"]]
+    hole = gone // (3 * MINUTE) * (3 * MINUTE)
+    assert hole not in times and hole - 3 * MINUTE in times and hole + 3 * MINUTE in times
+    assert view["dropped_candles"] == 1
+    assert view["chart_note"] == "1 candle chart dibuang karena candle dasar di dalamnya tidak lengkap."
+    # Di timeframe 1 menit tidak ada yang dibuang: menit itu memang tidak ada.
+    one = sv.load_view(folder, chart_minutes=1, max_bars=30)
+    assert one["dropped_candles"] == 0 and gone not in [c["open_time"] for c in one["candles"]]
+
+
+def test_repeated_and_broken_base_rows_do_not_reach_the_chart(folder):
+    path = folder / "base.jsonl"
+    base = lines_of(path)
+    again = {**base[-3], "close": base[-3]["high"]}  # menit yang diproses ulang: tulisan terakhir yang dipakai
+    broken = {**base[-2], "high": base[-2]["low"] - 1}  # high di bawah low: dibuang
+    text = path.read_text(encoding="utf-8") + json.dumps(again) + "\n" + json.dumps(broken) + "\n"
+    path.write_text(text, encoding="utf-8")
+    view = sv.load_view(folder, chart_minutes=1, max_bars=10)
+    times = [c["open_time"] for c in view["candles"]]
+    assert times == sorted(set(times)) and times[-3:] == [b["open_time"] for b in base[-3:]]
+    assert view["candles"][-3]["close"] == base[-3]["high"] and view["candles"][-2]["high"] == base[-2]["high"]
+
+
+def test_profiles_follow_a_base_timeframe_chart(folder):
+    view = sv.load_view(folder, chart_minutes=1, max_bars=5000, profile_ticks=100)
+    times = [c["open_time"] for c in view["candles"]]
+    assert [d["day_ms"] for d in view["profiles"]] == sorted({t // DAY * DAY for t in times})
+    for day in view["profiles"]:
+        inside = [t for t in times if day["day_ms"] <= t < day["end_ms"]]
+        assert (day["from_ms"], day["to_ms"]) == (inside[0], inside[-1])
+    # Profil sama dengan yang tampil di timeframe sesi: sumbernya candle dasar yang sama.
+    coarse = sv.load_view(folder, profile_ticks=100)["profiles"]
+    assert view["profiles"][-1]["vp"] == coarse[-1]["vp"] and view["profiles"][-1]["tpo"] == coarse[-1]["tpo"]
+
+
+def test_empty_base_file_gives_an_empty_base_chart(folder):
+    (folder / "base.jsonl").write_text("", encoding="utf-8")
+    view = sv.load_view(folder, chart_minutes=1)
+    assert view["has_base"] is True and view["candles"] == [] and view["forming"] is None
+    assert view["markers"] == [] and sv.chart_rows(view) == []
 
 
 def test_folder_that_is_not_a_session_is_refused(tmp_path):
@@ -614,13 +1037,18 @@ def test_files_are_parsed_again_only_when_they_change(folder, monkeypatch):
 
     monkeypatch.setattr(sv, "_parse_lines", counting)
     sv.load_view(folder)
-    assert len(calls) == 3  # bars, trades, journal
+    assert len(calls) == 3  # bars, trades, journal; candle dasar tidak dibaca bila tidak dipakai
     sv.load_view(folder, chart_minutes=15)
     assert len(calls) == 3
     with (folder / "trades.jsonl").open("a", encoding="utf-8") as handle:
         handle.write("\n")
     sv.load_view(folder)
     assert len(calls) == 4
+    # Timeframe dari candle dasar: base.jsonl dibaca sekali, lalu dipakai ulang selama filenya tidak berubah.
+    sv.load_view(folder, chart_minutes=1)
+    assert len(calls) == 5
+    sv.load_view(folder, chart_minutes=3, profile_ticks=100)
+    assert len(calls) == 5
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "../sesi", "sesi/..", "a/b", "a\\b", "/etc", "sesi\x00", "tidak_ada"])
