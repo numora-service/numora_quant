@@ -158,9 +158,10 @@ app = rx.App(
     head_components=[
         rx.script(src="/plotly_events_fix.js"),   # tanpa ini klik pada grafik bisa diam
         # rx.script(src=rx.asset("chart.js")), 
-        # rx.script(src=rx.asset("lightweight_chart.js")),
-        # rx.script(src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"),
-        # https://app.unpkg.com/lightweight-charts@5.1.0/files/dist/lightweight-charts.standalone.development.js
+        # Chart live halaman Execution: TradingView Lightweight Charts 5.4.0 (build production, Apache-2.0)
+        # dan pembungkusnya. Disimpan di assets/ supaya aplikasi tidak bergantung pada CDN.
+        rx.script(src="/lightweight_chart.js"),
+        rx.script(src="/numora_live_chart.js"),
         ],
     style={
         "*:focus":{

@@ -331,3 +331,19 @@ def test_kill_file_lives_in_the_session_folder_and_default_dir_is_outside_the_pa
     assert store.kill_path == tmp_path / "sesi" / "KILL"
     assert DEFAULT_RUNTIME_DIR.parts[-2:] == ("runtime", "live")
     assert (DEFAULT_RUNTIME_DIR.parents[1] / "rxconfig.py").exists()
+
+
+# ---------------------------------------------------------------------- live.json
+def test_live_file_round_trip_is_atomic_and_strict(tmp_path):
+    store = SessionStore(tmp_path / "sesi")
+    assert store.live_path == tmp_path / "sesi" / "live.json" and store.read_live() is None
+    store.write_live({"running": True, "forming": {"open_time": 1, "close": 2.5}, "price": None})
+    assert store.read_live() == {"running": True, "forming": {"open_time": 1, "close": 2.5}, "price": None}
+    assert not (tmp_path / "sesi" / "live.json.tmp").exists()
+    with pytest.raises(ValueError):
+        store.write_live({"price": float("nan")})  # NaN bukan JSON yang sah untuk browser
+    assert store.read_live()["running"] is True  # tulisan gagal tidak merusak file lama
+    store.live_path.write_text("{terpotong", encoding="utf-8")
+    assert store.read_live() is None
+    store.live_path.write_text("[1, 2]", encoding="utf-8")
+    assert store.read_live() is None

@@ -572,3 +572,21 @@ def test_library_connection_is_opened_without_client_pings(monkeypatch):
     assert isinstance(connection, FakeConnection)
     assert seen["url"].endswith("/market/ws/btcusdt@kline_1m") and seen["ping_interval"] is None
     assert seen["open_timeout"] == 10 and seen["max_size"] == 2**20
+
+
+# ---------------------------------------------------------------------- keterangan untuk layar
+def test_connected_flag_and_last_message_time_follow_the_connection():
+    seen: list[tuple[bool, float | None]] = []
+
+    class Peek(FakeConnection):
+        async def recv(self):
+            seen.append((stream.connected, stream.last_message_at))
+            return await super().recv()
+
+    network = FakeNetwork([Peek([msg(0), msg(1)])])
+    stream, clock = make(network)
+    assert stream.connected is False and stream.last_message_at is None
+    drain(stream)
+    # Selama koneksi terbuka: tersambung. Waktu pesan terakhir terisi setelah pesan pertama diterima.
+    assert seen[0] == (True, None) and seen[1] == (True, clock()) and seen[2] == (True, clock())
+    assert stream.connected is False and stream.last_message_at == clock()

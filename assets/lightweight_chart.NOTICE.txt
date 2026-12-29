@@ -1,0 +1,8 @@
+lightweight_chart.js adalah TradingView Lightweight Charts v5.4.0 (build "standalone production"), tidak diubah.
+Sumber: https://github.com/tradingview/lightweight-charts
+Lisensi: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+
+Isi file NOTICE dari repo sumbernya:
+
+TradingView Lightweight Charts™
+Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/

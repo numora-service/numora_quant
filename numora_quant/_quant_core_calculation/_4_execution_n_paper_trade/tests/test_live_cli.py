@@ -24,9 +24,11 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tracker impor
     TestTracker,
 )
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import (
+    LIVE_VERSION,
     base_interval,
     build_parser,
     compare_results,
+    live_payload,
     main,
 )
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.replay import ReplayConnection
@@ -293,7 +295,8 @@ def test_paper_session_end_to_end_with_fake_connection(tmp_path):
     assert record["params"]["probability"] == 0.6 and record["hypothesis"].startswith("Sesi uji mesin")
     assert not any(key in record for key in ("final_equity", "n_trades"))  # dicatat saat mulai, tanpa hasil
 
-    assert sorted(p.name for p in folder.iterdir()) == ["bars.jsonl", "journal.jsonl", "state.json", "trades.jsonl"]
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == ["bars.jsonl", "journal.jsonl", "live.json", "state.json", "trades.jsonl"]
     bars = read_lines(folder / "bars.jsonl")
     assert len(bars) == 60 and bars[0]["equity"] is None and bars[20]["equity"] is not None
     assert [b["open_time"] for b in bars] == [T0 + k * 5 * MINUTE for k in range(60)]
@@ -475,3 +478,232 @@ def test_base_interval_names_and_parser_defaults():
     assert args.equity == 10_000.0 and args.market == "futures" and args.resume is False
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--mode", "live", "--strategy", "x", "--tf", "45"])  # tidak ada mode LIVE
+
+
+# ---------------------------------------------------------------------- live.json (denyut untuk chart)
+def test_live_json_is_written_and_marks_the_session_as_stopped_at_the_end(tmp_path):
+    code, _, folder = paper(tmp_path, "denyut", script=range(100, 300))
+    assert code == 0
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    state = json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]
+    assert live["version"] == LIVE_VERSION and live["running"] is False and live["connected"] is False
+    assert live["reason"] == "rekaman pesan habis"
+    assert live["written_ms"] == T0 + int(100.5 * MINUTE) and live["reconnects"] == 0
+    # Menit 299 menutup candle 5 menit, jadi tidak ada candle yang sedang berjalan.
+    assert live["forming"] is None and live["price"] is None
+    assert live["equity_mark"] == state["last_equity"]
+    assert not (folder / "live.json.tmp").exists()
+    assert journal_start(folder)["data_source"] == "binance" and journal_start(folder)["market"] == "futures"
+
+
+def journal_start(folder):
+    return read_lines(folder / "journal.jsonl")[0]
+
+
+def test_live_json_carries_the_running_strategy_candle(tmp_path):
+    # Berhenti di menit 297: candle 5 menit 295-299 baru terisi 3 menit, lalu ada pembaruan menit 298 yang belum tutup.
+    half = dataclasses.replace(ROWS[298], close=ROWS[298].open, high=ROWS[298].open, low=ROWS[298].open, volume=0.25)
+    script = [kline_message(ROWS[k]) for k in range(100, 298)] + [kline_message(half, closed=False)]
+
+    async def connect(url):
+        return ReplayConnection(script)
+
+    code, _, folder = paper(tmp_path, "jalan", connect=connect, minute=100.5)
+    assert code == 0
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    part = ROWS[295:298]
+    assert live["forming"] == {
+        "open_time": ROWS[295].open_time,
+        "open": part[0].open,
+        "high": max([b.high for b in part] + [half.high]),
+        "low": min([b.low for b in part] + [half.low]),
+        "close": half.close,
+        "volume": pytest.approx(sum(b.volume for b in part) + 0.25),
+    }
+    assert live["price"] == half.close and live["running"] is False
+
+
+def test_heartbeat_zero_writes_no_live_json(tmp_path):
+    code, _, folder = paper(tmp_path, "tanpa", "--heartbeat-seconds", "0", script=range(100, 200))
+    assert code == 0 and not (folder / "live.json").exists()
+    code, text, _ = paper(tmp_path, "minus", "--heartbeat-seconds", "-1", script=range(100, 200))
+    assert code == 2 and "--heartbeat-seconds tidak boleh negatif" in text
+
+
+def test_heartbeat_keeps_ticking_between_candles_and_survives_a_write_error(tmp_path, monkeypatch):
+    import asyncio
+
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade import cli as live_cli
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import SessionStore
+
+    writes: list[dict] = []
+    real = SessionStore.write_live
+
+    def flaky(self, payload):
+        writes.append(dict(payload))
+        if len(writes) == 2:
+            raise OSError("disk penuh")
+        real(self, payload)
+
+    monkeypatch.setattr(SessionStore, "write_live", flaky)
+
+    class Slow(ReplayConnection):
+        async def recv(self):
+            await asyncio.sleep(0.03)  # pasar sepi: jeda antara pesan lebih panjang dari jeda denyut
+            return await super().recv()
+
+    script = [kline_message(ROWS[k]) for k in range(100, 104)]
+
+    async def slow(url):
+        return Slow(script)
+
+    lines: list[str] = []
+    argv = [*PAPER, "--session", "sepi", "--runtime-dir", str(tmp_path / "live"), "--heartbeat-seconds", "0.005"]
+    argv += ["--tracker", str(tmp_path / "tracker.jsonl"), "--hypothesis", "uji denyut"]
+    code = live_cli.main(
+        argv,
+        out=lines.append,
+        now=NOW,
+        connect=slow,
+        fetch_bars=fetcher(),
+        clock=FakeClock(T0 + int(100.5 * MINUTE)),
+    )
+    assert code == 0, lines
+    # 4 candle tutup + 1 penutup = 5 tulisan bila tanpa detak; detak menambah banyak tulisan di antaranya,
+    # dan satu kegagalan tulis tidak menghentikan sesi.
+    assert len(writes) > 8
+    assert writes[-1]["running"] is False and all(w["running"] for w in writes[:-1])
+    assert json.loads((tmp_path / "live" / "sepi" / "live.json").read_text(encoding="utf-8"))["running"] is False
+
+
+# ---------------------------------------------------------------------- demo (candle buatan)
+DEMO = ["--mode", "demo", "--strategy", "random_entry", "--tf", "5", "--param", "probability=0.6"]
+DEMO += ["--speed", "1e9", "--warmup-bars", "30"]
+
+
+def demo(tmp_path, session, *extra, bars="60"):
+    lines: list[str] = []
+    argv = [*DEMO, "--session", session, "--runtime-dir", str(tmp_path / "live"), "--demo-bars", bars]
+    argv += ["--tracker", str(tmp_path / "asli.jsonl")]
+    code = main([*argv, *extra], out=lines.append, now=NOW, clock=FakeClock(T0 + int(100.5 * MINUTE)))
+    return code, "\n".join(lines), tmp_path / "live" / session
+
+
+def test_demo_session_runs_end_to_end_without_touching_the_real_tracker(tmp_path):
+    code, text, folder = demo(tmp_path, "demo")
+    assert code == 0, text
+    assert text.startswith("Candle di sesi ini BUATAN (jalan acak).")
+    assert "DEMO (candle buatan) | random_entry | BTCUSDT futures | 5 menit | sesi 'demo'" in text
+    assert "Berhenti: candle demo habis (--demo-bars)" in text
+    assert "Sesi demo tidak bisa dilanjutkan" in text and "--resume" not in text
+    # Tracker asli tidak disentuh; catatan demo ada di folder sesinya sendiri.
+    assert not (tmp_path / "asli.jsonl").exists()
+    (record,) = TestTracker(folder / "demo_tracker.jsonl").records()
+    assert record["kind"] == KIND_PAPER and "candle buatan" in record["note"]
+    start = journal_start(folder)
+    assert start["data_source"] == "synthetic" and start["hypothesis"].startswith("Demo candle buatan")
+    bars = read_lines(folder / "bars.jsonl")
+    assert len(bars) == 30 + 12 and bars[29]["equity"] is None and bars[30]["equity"] is not None
+    steps = {b["open_time"] - a["open_time"] for a, b in zip(bars, bars[1:], strict=False)}
+    assert steps == {5 * MINUTE}
+    assert bars[30]["open_time"] == T0 + 100 * MINUTE  # candle live pertama mulai di menit jam tiruan
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert live["running"] is False and live["reason"] == "candle demo habis (--demo-bars)"
+
+
+def test_demo_is_repeatable_for_the_same_seed_and_differs_for_another(tmp_path):
+    _, _, a = demo(tmp_path, "a")
+    _, _, b = demo(tmp_path, "b")
+    _, _, c = demo(tmp_path, "c", "--seed", "8")
+    assert (a / "bars.jsonl").read_text() == (b / "bars.jsonl").read_text()
+    assert (a / "bars.jsonl").read_text() != (c / "bars.jsonl").read_text()
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--resume"], "Sesi demo tidak bisa dilanjutkan"),
+        (["--speed", "0"], "--speed harus lebih dari 0"),
+        (["--demo-bars", "0"], "--demo-bars minimal 1"),
+    ],
+)
+def test_demo_rejects_bad_arguments(tmp_path, extra, message):
+    code, text, folder = demo(tmp_path, "salah", *extra)
+    assert code == 2 and message in text and not folder.exists()
+
+
+def test_demo_needs_a_session_name(tmp_path):
+    lines: list[str] = []
+    assert main(DEMO, out=lines.append, now=NOW) == 2
+    assert "--mode demo butuh --session NAMA" in lines[-1]
+
+
+# ---------------------------------------------------------------------- live_payload (isi denyut)
+def _payload_parts(*, held=(), last_base=None, forming=None, connected=True, heard=12.5):
+    """Engine dan stream tiruan seperlunya: penggabung asli, akun yang ekuitasnya mudah dikenali."""
+    from types import SimpleNamespace
+
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.aggregator import BarAggregator
+
+    aggregator = BarAggregator(5, 1)
+    for k, price in held:
+        aggregator.push(Bar(T0 + k * MINUTE, price, price + 1, price - 1, price, 1.0))
+    engine = SimpleNamespace(
+        aggregator=aggregator,
+        last_base_time=last_base,
+        status=lambda: {"equity": 1000.0},
+        broker=SimpleNamespace(equity=lambda price: 2 * price),
+    )
+    stream = SimpleNamespace(forming=forming, connected=connected, last_message_at=heard, reconnects=2, backfilled=7)
+    return engine, stream
+
+
+def test_live_payload_marks_equity_at_the_last_price_of_the_running_candle():
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+
+    forming = Bar(T0 + 2 * MINUTE, 50.0, 60.0, 40.0, 55.0, 0.5)
+    engine, stream = _payload_parts(held=[(0, 100.0), (1, 110.0)], last_base=T0 + MINUTE, forming=forming)
+    payload = live_payload(engine, stream, 99)
+    assert payload == {
+        "version": LIVE_VERSION,
+        "running": True,
+        "reason": "",
+        "written_ms": 99,
+        "connected": True,
+        "last_message_ms": 12_500,
+        "reconnects": 2,
+        "backfilled": 7,
+        "price": 55.0,
+        "equity_mark": 110.0,  # akun dinilai di harga terakhir (55), bukan di tutup candle terakhir
+        "forming": {"open_time": T0, "open": 100.0, "high": 111.0, "low": 40.0, "close": 55.0, "volume": 2.5},
+    }
+
+
+def test_live_payload_ignores_a_forming_minute_the_engine_already_processed():
+    from numora_quant._quant_core_calculation._1_data_n_research.features.incremental.bar import Bar
+
+    # Setelah sambung ulang, stream masih memegang menit 1 yang belum tutup, padahal engine sudah memproses
+    # menit 1 dari REST. Sisa itu tidak boleh ikut digabung (volumenya akan terhitung dua kali).
+    stale = Bar(T0 + MINUTE, 110.0, 999.0, 1.0, 500.0, 9.0)
+    engine, stream = _payload_parts(held=[(0, 100.0), (1, 110.0)], last_base=T0 + MINUTE, forming=stale)
+    payload = live_payload(engine, stream, 99)
+    assert payload["forming"] == {
+        "open_time": T0,
+        "open": 100.0,
+        "high": 111.0,
+        "low": 99.0,
+        "close": 110.0,
+        "volume": 2.0,
+    }
+    assert payload["price"] == 110.0 and payload["equity_mark"] == 220.0
+
+
+def test_live_payload_without_any_candle_and_after_the_session_stopped():
+    engine, stream = _payload_parts(heard=None)
+    payload = live_payload(engine, stream, 5, running=False, reason="selesai")
+    assert payload["forming"] is None and payload["price"] is None
+    assert payload["equity_mark"] == 1000.0  # tanpa harga: ekuitas candle terakhir dari engine
+    assert payload["last_message_ms"] is None
+    # Sesi yang sudah berhenti tidak pernah dilaporkan tersambung, apa pun kata stream.
+    assert payload["running"] is False and payload["connected"] is False and payload["reason"] == "selesai"

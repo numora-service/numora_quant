@@ -77,4 +77,6 @@ Sesi harian dimulai pukul 08.00 WITA (00.00 UTC).
 - [Aturan kerja dan konvensi kode](AGENTS.md)
 - [Progres pengembangan](docs/PROGRESS.md)
 - [Binance: endpoint, batas pemakaian, dan pipeline data](docs/BINANCE.md)
+- [Live engine: replay, paper, demo](docs/LIVE_ENGINE.md)
+- [Halaman Execution: chart live sesi paper](docs/LIVE_UI.md)
 - [Rancangan lima pilar dan kontrak data](docs/blueprint/)

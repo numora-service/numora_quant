@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import Callable, Sequence
@@ -41,6 +42,7 @@ from .._3_backtest_n_optimizing.tracker import (
     TestTracker,
     TrackerError,
 )
+from .demo import DemoFinished, SyntheticFeed
 from .engine import (
     EVENT_BAR,
     EVENT_ENTRY,
@@ -56,7 +58,10 @@ from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
 from .replay import RecordingConnection, ReplayFinished, replay_bars
 from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
 
-MODES = ("replay", "paper", "parity")
+MODES = ("replay", "paper", "parity", "demo")
+LIVE_VERSION = 1
+DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
+DEMO_MAX_MINUTES = 10.0
 PAPER_MARKETS = ("futures", "futures_testnet", "spot", "spot_testnet")
 EXIT_OK, EXIT_INPUT, EXIT_STREAM = 0, 2, 3
 
@@ -64,8 +69,9 @@ EXIT_OK, EXIT_INPUT, EXIT_STREAM = 0, 2, 3
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="run_live",
-        description="Live engine Numora: replay candle tersimpan, sesi paper di data langsung, atau cek paritas. "
-        "Tidak ada order sungguhan di mode mana pun.",
+        description="Live engine Numora: replay candle tersimpan, sesi paper di data langsung, cek paritas, atau "
+        "demo dengan candle buatan (untuk melihat halaman Execution tanpa Binance). Tidak ada order sungguhan "
+        "di mode mana pun.",
     )
     p.add_argument("--mode", required=True, choices=MODES)
     p.add_argument("--strategy", required=True, help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}")
@@ -103,6 +109,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--warmup-bars", type=int, default=300, help="Candle strategi yang diunduh sebelum mulai")
     s.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR, help="Folder akar sesi")
     s.add_argument("--record-ws", type=Path, default=None, help="Rekam pesan WebSocket mentah ke file ini")
+    s.add_argument(
+        "--heartbeat-seconds",
+        type=float,
+        default=1.0,
+        help="Jeda penulisan live.json (candle yang sedang berjalan, untuk chart live). 0 = tidak ditulis",
+    )
+
+    m = p.add_argument_group("demo: candle buatan, bukan data pasar dan bukan pengujian strategi")
+    m.add_argument("--speed", type=float, default=30.0, help="Detik pasar buatan per detik nyata. Bawaan 30")
+    m.add_argument("--seed", type=int, default=7, help="Biji pengacak candle buatan")
+    m.add_argument("--demo-bars", type=int, default=None, help="Berhenti setelah sekian candle dasar buatan")
 
     r = p.add_argument_group("aturan risiko (persen); kosong = bawaan RiskConfig")
     r.add_argument("--risk-pct", type=float)
@@ -363,19 +380,89 @@ def _summary_lines(engine: LiveEngine) -> list[str]:
     ]
 
 
+def live_payload(
+    engine: LiveEngine, stream: KlineStream, now_ms: int, *, running: bool = True, reason: str = ""
+) -> dict[str, Any]:
+    """Isi `live.json`: denyut untuk chart live dan panel status. Hanya untuk ditampilkan.
+
+    `forming` adalah candle timeframe strategi yang sedang berjalan (candle dasar yang sudah terkumpul digabung
+    dengan candle dasar yang belum tutup dari stream). `equity_mark` adalah ekuitas akun paper bila posisi
+    dinilai di harga terakhir. Keduanya masih berubah dan tidak pernah dipakai engine mengambil keputusan.
+    """
+    base = stream.forming
+    last = engine.last_base_time
+    if base is not None and last is not None and base.open_time <= last:
+        base = None  # sisa candle yang sudah diproses (mis. setelah sambung ulang)
+    bar = engine.aggregator.preview(base)
+    price = None if bar is None else bar.close
+    forming = None
+    if bar is not None:
+        forming = {
+            "open_time": bar.open_time,
+            "open": bar.open,
+            "high": bar.high,
+            "low": bar.low,
+            "close": bar.close,
+            "volume": bar.volume,
+        }
+    heard = stream.last_message_at
+    return {
+        "version": LIVE_VERSION,
+        "running": running,
+        "reason": reason,
+        "written_ms": now_ms,
+        "connected": bool(stream.connected) and running,
+        "last_message_ms": None if heard is None else int(heard * 1000),
+        "reconnects": stream.reconnects,
+        "backfilled": stream.backfilled,
+        "price": price,
+        "equity_mark": engine.status()["equity"] if price is None else engine.broker.equity(price),
+        "forming": forming,
+    }
+
+
+def _beat(
+    engine: LiveEngine,
+    store: SessionStore,
+    stream: KlineStream,
+    clock: Callable[[], float],
+    *,
+    running: bool = True,
+    reason: str = "",
+) -> None:
+    """Tulis `live.json`. Gagal menulis tidak boleh menghentikan sesi: file ini hanya untuk layar."""
+    with contextlib.suppress(OSError, ValueError):
+        store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason))
+
+
 async def _paper_loop(
     engine: LiveEngine,
     store: SessionStore,
     stream: KlineStream,
     out: Callable[[str], None],
     max_seconds: float | None,
+    *,
+    clock: Callable[[], float] = time.time,
+    heartbeat_seconds: float = 0.0,
 ) -> str:
-    """Putaran sesi paper. Mengembalikan alasan berhenti."""
+    """Putaran sesi paper. Mengembalikan alasan berhenti.
+
+    Bila `heartbeat_seconds` lebih dari 0, `live.json` ditulis tiap candle dasar tutup dan tiap sekian detik
+    di antaranya, supaya chart live bisa menggambar candle yang sedang berjalan.
+    """
+    beating = heartbeat_seconds > 0
+
+    async def ticker() -> None:
+        while True:
+            _beat(engine, store, stream, clock)
+            await asyncio.sleep(heartbeat_seconds)
 
     async def pump() -> None:
         async for bar in stream.bars():
             events = engine.on_bar(bar)
             store.save(engine, events)
+            if beating:
+                _beat(engine, store, stream, clock)
             for event in events:
                 line = _describe(event)
                 if line is None:
@@ -385,13 +472,21 @@ async def _paper_loop(
                     line += "; posisi " + ("tidak ada" if held is None else f"{held['side']} qty {held['qty']}")
                 out(line)
 
+    task = asyncio.create_task(ticker()) if beating else None
     try:
         async with asyncio.timeout(max_seconds):
             await pump()
     except TimeoutError:
         return "batas waktu --max-minutes tercapai"
+    except DemoFinished:
+        return "candle demo habis (--demo-bars)"
     except ReplayFinished:
         return "rekaman pesan habis"
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     return "stream selesai"
 
 
@@ -416,9 +511,13 @@ def _run_paper(
     connect: Connect | None,
     fetch_bars: FetchBars | None,
     clock: Callable[[], float],
+    *,
+    data_source: str = "binance",
 ) -> int:
     if not args.session or not args.session.strip():
-        raise ValueError("--mode paper butuh --session NAMA")
+        raise ValueError(f"--mode {args.mode} butuh --session NAMA")
+    if args.heartbeat_seconds < 0:
+        raise ValueError("--heartbeat-seconds tidak boleh negatif")
     if any(ch in args.session for ch in "/\\") or args.session.startswith("."):
         raise ValueError("--session hanya nama folder, tanpa garis miring dan tidak diawali titik")
     if args.warmup_bars < 1:
@@ -434,8 +533,8 @@ def _run_paper(
         raise SessionError(f"Sesi '{args.session}' belum ada di {store.directory}; jalankan tanpa --resume.")
     engine = LiveEngine(spec, params, config, kill_file=store.kill_path)
     fetch = fetch_bars or rest_fetcher(args.symbol, interval, BinanceRestClient(args.market))
-    title = f"PAPER | {spec.name} | {args.symbol} {args.market} | {args.tf} menit | sesi '{args.session}'"
-    out(title)
+    label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"
+    out(f"{label} | {spec.name} | {args.symbol} {args.market} | {args.tf} menit | sesi '{args.session}'")
 
     if args.resume:
         loaded = store.restore(engine)
@@ -475,7 +574,15 @@ def _run_paper(
         )
         store.write_warmup(engine.history())
         store.save(engine)
-        store.log("start", now_ms, tracker_id=record["id"], warmup_bars=added, hypothesis=args.hypothesis)
+        store.log(
+            "start",
+            now_ms,
+            tracker_id=record["id"],
+            warmup_bars=added,
+            hypothesis=args.hypothesis,
+            data_source=data_source,
+            market=args.market,
+        )
         out(f"Catatan tracker : {record['id']} (1 pengujian). Pemanasan: {added} candle strategi.")
     out(f"Folder sesi     : {store.directory}")
     out(f"Tombol darurat  : buat file kosong {store.kill_path} untuk menolak order pembuka. Ctrl+C untuk berhenti.")
@@ -511,18 +618,63 @@ def _run_paper(
     code = EXIT_OK
     max_seconds = None if args.max_minutes is None else args.max_minutes * 60.0
     try:
-        reason = asyncio.run(_paper_loop(engine, store, stream, out, max_seconds))
+        reason = asyncio.run(
+            _paper_loop(engine, store, stream, out, max_seconds, clock=clock, heartbeat_seconds=args.heartbeat_seconds)
+        )
     except KeyboardInterrupt:
         reason = "dihentikan pemilik (Ctrl+C)"
     except (StreamError, EngineGapError) as exc:
         reason = f"{type(exc).__name__}: {exc}"
         code = EXIT_STREAM
     store.log("stop", int(clock() * 1000), reason=reason, status=engine.status())
+    if args.heartbeat_seconds > 0:
+        _beat(engine, store, stream, clock, running=False, reason=reason)
     out(f"Berhenti: {reason}")
     for line in _summary_lines(engine):
         out(line)
-    out("Lanjutkan dengan argumen yang sama ditambah --resume. Posisi terbuka TIDAK ditutup saat berhenti.")
+    if data_source == "synthetic":
+        out("Sesi demo tidak bisa dilanjutkan. Jalankan lagi dengan nama sesi baru atau hapus foldernya.")
+    else:
+        out("Lanjutkan dengan argumen yang sama ditambah --resume. Posisi terbuka TIDAK ditutup saat berhenti.")
     return code
+
+
+def _run_demo(
+    args: argparse.Namespace, out: Callable[[str], None], now: datetime | None, clock: Callable[[], float] = time.time
+) -> int:
+    """Sesi paper di atas candle buatan, untuk melihat halaman Execution dan chart live tanpa Binance.
+
+    Bukan pengujian strategi: harganya jalan acak, jadi hasilnya tidak berarti apa pun. Catatan tracker-nya
+    ditulis ke file di dalam folder sesi, bukan ke `research/test_tracker.jsonl`, supaya hitungan pengujian
+    pada data asli tidak ikut bertambah. Berhenti sendiri setelah `--max-minutes` (bawaan 10 menit).
+    """
+    if not args.session or not args.session.strip():
+        raise ValueError("--mode demo butuh --session NAMA")
+    if args.resume:
+        raise ValueError("Sesi demo tidak bisa dilanjutkan; pakai nama sesi baru.")
+    if args.speed <= 0:
+        raise ValueError("--speed harus lebih dari 0")
+    if args.demo_bars is not None and args.demo_bars < 1:
+        raise ValueError("--demo-bars minimal 1")
+    for name, value in DEMO_FILTERS.items():
+        if args.filters_file is None and getattr(args, name) is None:
+            setattr(args, name, value)
+    if args.max_minutes is None:
+        args.max_minutes = DEMO_MAX_MINUTES
+    args.hypothesis = args.hypothesis.strip() or "Demo candle buatan; bukan pengujian strategi."
+    args.note = args.note or "sesi demo: candle buatan (jalan acak), tidak dihitung sebagai pengujian"
+    args.tracker = args.runtime_dir / args.session / "demo_tracker.jsonl"
+    feed = SyntheticFeed(
+        symbol=args.symbol,
+        interval=base_interval(args.base_minutes),
+        history_bars=(args.warmup_bars + 2) * max(args.tf // args.base_minutes, 1),
+        speed=args.speed,
+        seed=args.seed,
+        max_live_bars=args.demo_bars,
+        anchor_ms=int(clock() * 1000),
+    )
+    out("Candle di sesi ini BUATAN (jalan acak). Hasilnya tidak berarti apa pun dan tidak masuk test tracker.")
+    return _run_paper(args, out, now, feed.connect, feed.fetch, feed.now, data_source="synthetic")
 
 
 def main(
@@ -541,6 +693,8 @@ def main(
             return _run_replay(args, out, now)
         if args.mode == "parity":
             return _run_parity(args, out, now)
+        if args.mode == "demo":
+            return _run_demo(args, out, now, clock)
         return _run_paper(args, out, now, connect, fetch_bars, clock)
     except (
         ValueError,
@@ -558,4 +712,4 @@ def main(
         return EXIT_INPUT
 
 
-__all__ = ["base_interval", "build_parser", "compare_results", "main"]
+__all__ = ["LIVE_VERSION", "base_interval", "build_parser", "compare_results", "live_payload", "main"]

@@ -34,6 +34,10 @@ def _ignored(name: str) -> bool:
         "trades.jsonl",
         "journal.jsonl",
         "KILL",
+        # Denyut chart live ditulis tiap detik; sesi demo punya tracker sendiri.
+        "live.json",
+        "live.json.tmp",
+        "demo_tracker.jsonl",
     ],
 )
 def test_data_files_do_not_trigger_hot_reload(name):

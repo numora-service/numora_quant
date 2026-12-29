@@ -7,6 +7,8 @@ Satu sesi = satu folder (bawaan `runtime/live/<nama_sesi>/` di root repo, tidak 
 - `bars.jsonl`   candle strategi yang sudah tutup, satu baris per candle, ditambah ekuitas di tutup candle itu.
 - `trades.jsonl` trade yang sudah tertutup, satu baris per trade.
 - `journal.jsonl` buku harian kejadian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, berhenti.
+- `live.json`    denyut tiap detik untuk layar: candle yang sedang berjalan, harga terakhir, status
+                 koneksi. Hanya untuk ditampilkan; tidak pernah dibaca kembali oleh engine.
 - `KILL`         file kosong buatan pemilik. Selama file ini ada, order pembuka posisi ditolak.
 
 Semua nama file di atas tidak memicu hot reload Reflex (lihat `rxconfig.py`).
@@ -80,6 +82,7 @@ class SessionStore:
         self.trades_path = self.directory / "trades.jsonl"
         self.journal_path = self.directory / "journal.jsonl"
         self.kill_path = self.directory / "KILL"
+        self.live_path = self.directory / "live.json"
 
     def exists(self) -> bool:
         """True bila sesi ini sudah pernah disimpan."""
@@ -145,6 +148,22 @@ class SessionStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         payload = {"store_version": STORE_VERSION, "engine": engine.state_dict()}
         _write_atomic(self.state_path, json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=1))
+
+    def write_live(self, payload: Mapping[str, Any]) -> None:
+        """Tulis denyut layar ke `live.json` (ganti nama atomik, tanpa fsync karena ditulis tiap detik dan
+        boleh hilang). Nilai NaN ditolak supaya pembaca di browser tidak tersandung."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        temp = self.live_path.with_name(self.live_path.name + ".tmp")
+        temp.write_text(_dumps(payload), encoding="utf-8")
+        os.replace(temp, self.live_path)
+
+    def read_live(self) -> dict[str, Any] | None:
+        """Isi `live.json`, atau None bila belum ada atau tidak terbaca."""
+        try:
+            payload = json.loads(self.live_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
 
     # ------------------------------------------------------------------ baca
     def restore(self, engine: LiveEngine) -> dict[str, int]:

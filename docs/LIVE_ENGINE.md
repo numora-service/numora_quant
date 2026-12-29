@@ -1,4 +1,4 @@
-# Live engine: replay, paper, dan stream data pasar (M6 bagian 1)
+# Live engine: replay, paper, demo, dan stream data pasar (M6 bagian 1, ditambah M7)
 
 Kode: `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/`. Perintah: `scripts/run_live.py`.
 
@@ -21,7 +21,7 @@ Kegunaannya:
 Yang TIDAK dilakukan: mencari atau membuktikan keuntungan. Akun paper tidak merasakan antrean order,
 likuiditas, atau funding. Hasil paper yang bagus bukan bukti strategi layak.
 
-## Tiga mode
+## Empat mode
 
 Semua dari root repo. Angka aturan ukuran order (`--step`, `--min-qty`, `--min-notional`) diambil dari
 `python scripts/risk_check.py` di mesin sendiri.
@@ -69,6 +69,20 @@ selama mati tetap tercatat. Melanjutkan sesi bukan pengujian baru.
 Dijalankan di mesin pemilik. Environment pengembangan (sandbox) tidak bisa menjangkau Binance dan tidak untuk
 proses yang hidup terus.
 
+Sesi yang sedang jalan bisa dilihat di halaman Execution aplikasi (chart live, akun, risiko): `docs/LIVE_UI.md`.
+
+### 4. `demo`: candle buatan untuk mencoba layar
+
+```bash
+python scripts/run_live.py --mode demo --strategy random_entry --tf 5 --session demo
+```
+
+Engine dan folder sesinya sama dengan mode paper, tetapi candlenya dibuat sendiri (jalan acak) dan dipercepat
+(`--speed`, bawaan 30 kali). Tidak butuh internet. Berhenti sendiri setelah 10 menit (`--max-minutes`).
+Gunanya hanya untuk melihat halaman Execution bekerja. Hasilnya tidak punya arti tentang strategi, tidak
+masuk `research/test_tracker.jsonl` (catatannya di `<folder sesi>/demo_tracker.jsonl`), dan sesinya tidak bisa
+dilanjutkan dengan `--resume`. Rinciannya di `docs/LIVE_UI.md`.
+
 ### Argumen yang sering dipakai
 
 | Argumen | Arti |
@@ -81,6 +95,8 @@ proses yang hidup terus.
 | `--max-history` | Jumlah candle strategi terakhir untuk menghitung sinyal (bawaan 5000; 0 = semua) |
 | `--warmup-bars` | Candle strategi yang diunduh sebelum sesi paper mulai (bawaan 300) |
 | `--record-ws FILE` | Rekam pesan WebSocket mentah ke file, untuk diputar ulang di tes |
+| `--heartbeat-seconds` | Jeda penulisan `live.json` untuk chart live (bawaan 1 detik; 0 = tidak ditulis) |
+| `--speed`, `--seed`, `--demo-bars` | Khusus mode demo: percepatan waktu, biji pengacak candle, batas jumlah candle |
 | `--risk-pct`, `--daily-loss-pct`, `--max-dd-pct`, `--fee-pct`, `--slippage-pct` | Aturan risiko dan biaya; kosong = bawaan `RiskConfig` |
 
 Daftar lengkap: `python scripts/run_live.py --help`.
@@ -131,6 +147,7 @@ Tiap sesi paper punya folder `runtime/live/<nama sesi>/` di root repo. Folder `r
 | `bars.jsonl` | Candle strategi yang sudah tutup dan ekuitas di tutup candle itu (candle pemanasan tanpa ekuitas) |
 | `trades.jsonl` | Satu baris per trade tertutup, kolomnya sama dengan tabel trade backtest |
 | `journal.jsonl` | Buku harian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, status stream, berhenti |
+| `live.json` | Denyut untuk chart live: candle strategi yang sedang berjalan, harga terakhir, ekuitas di harga itu, keadaan stream. Ditulis ulang tiap candle dasar tutup dan tiap detik. Hanya untuk ditampilkan; tidak dibaca saat `--resume` |
 | `KILL` | File kosong buatan pemilik (lihat bawah) |
 
 Bila program mati di tengah penulisan, saat dilanjutkan baris `bars.jsonl` dan `trades.jsonl` yang lebih baru
@@ -152,6 +169,8 @@ Buat file kosong bernama `KILL` di folder sesi:
 ```bash
 touch runtime/live/coba1/KILL
 ```
+
+File yang sama bisa dibuat dan dihapus lewat tombol di halaman Execution.
 
 Selama file itu ada, semua order pembuka posisi ditolak. Posisi yang sudah terbuka TIDAK ditutup otomatis;
 stop, take profit, dan sinyal keluar tetap bekerja. Hapus file itu untuk mengizinkan order lagi. Kill switch
@@ -225,4 +244,6 @@ Di `_4_execution_n_paper_trade/tests/`, semuanya tanpa jaringan luar:
 - `test_journal.py`: folder sesi, termasuk program mati di tengah penulisan dan saat sesi baru dimulai.
 - `test_stream.py`: candle tutup saja, duplikat, lubang, sambung ulang, penolakan tetap, koneksi diam,
   penggantian koneksi; tiga tes memakai pustaka `websockets` asli lewat 127.0.0.1 (termasuk ping dijawab pong).
-- `test_replay.py`, `test_live_cli.py`: rekaman pesan dan perintah `run_live.py` dari ujung ke ujung.
+- `test_replay.py`, `test_live_cli.py`: rekaman pesan dan perintah `run_live.py` dari ujung ke ujung, termasuk
+  `live.json` dan mode demo.
+- `test_session_view.py`: pembaca folder sesi untuk halaman Execution (lihat `docs/LIVE_UI.md`).
