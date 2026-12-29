@@ -480,6 +480,19 @@ Yang ketemu dan diperbaiki lewat uji mutasi:
 - `restore` dulu diam-diam memotong `trades.jsonl` agar cocok dengan `state.json`. Sekarang ketidakcocokan di
   masa lalu ditolak dengan pesan jelas (hanya sisa proses mati yang dibuang).
 
+Verifikasi di mesin pemilik (29 Des 2026, Python 3.12, setelah PR #21 di-merge):
+
+- Paritas `donchian_breakout` 60 menit, 1 Jan–30 Jun 2024, 4.368 candle: backtest 132 trade, live engine 132
+  trade, IDENTIK. Tercatat T000014 di mesin pemilik (hitungan 0).
+- Sesi paper `coba1` (`donchian_breakout`, 15 menit, `--max-minutes 30`) berhasil mulai: 300 candle pemanasan
+  terunduh lewat REST futures produksi (jadi REST futures terjangkau dari mesin pemilik). Tercatat T000015
+  (1 pengujian jenis `paper`). Hasil sambungan WebSocket dan ringkasan akhir sesi BELUM dilaporkan.
+- Catatan T000014 dan T000015 ada di `research/test_tracker.jsonl` mesin pemilik dan perlu di-commit dan
+  di-push pemilik; kalau tidak, nomor catatan berikutnya dari sandbox akan bertabrakan.
+- Kekurangan yang ketemu: layar diam setelah baris "Tombol darurat" sehingga tidak terlihat apakah stream
+  tersambung. Diperbaiki di PR lanjutan: baris `[stream] tersambung ke ...` dan satu baris tiap candle strategi
+  tutup (harga tutup, ekuitas, posisi).
+
 Keputusan dan asumsi M6 (perlu dikonfirmasi pemilik):
 
 - M6 dibagi dua. Bagian 1 (sesi ini): data pasar, live engine, replay, paper. Bagian 2: order ke testnet lewat

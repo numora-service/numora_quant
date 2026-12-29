@@ -275,6 +275,15 @@ def test_paper_session_end_to_end_with_fake_connection(tmp_path):
     assert "Posisi terbuka TIDAK ditutup saat berhenti" in text
     assert "MASUK" in text and "KELUAR" in text and "biaya" in text
     assert urls == ["wss://fstream.binance.com/market/ws/btcusdt@kline_1m"]
+    # Layar memberi tahu bahwa stream tersambung dan mencetak satu baris tiap candle strategi tutup.
+    assert "[stream] tersambung ke wss://fstream.binance.com/market/ws/btcusdt@kline_1m" in text
+    assert "tiap candle 5 menit tutup" in text
+    candle_lines = [line for line in text.splitlines() if " candle tutup di " in line]
+    assert len(candle_lines) == 40
+    assert candle_lines[0] == (
+        f"2024-01-01 01:45 candle tutup di {ROWS[104].close:.2f}; ekuitas 10000.00; posisi tidak ada"
+    )
+    assert any("; posisi LONG qty " in line or "; posisi SHORT qty " in line for line in candle_lines)
     # Pemanasan: 20 candle 5 menit sebelum ember yang sedang berjalan (menit 100), sampai jam tiruan.
     assert calls[0] == (T0, T0 + int(100.5 * MINUTE))
 

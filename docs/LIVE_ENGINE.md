@@ -178,13 +178,18 @@ Sumber aturan ada di `docs/BINANCE.md`.
 ```
 PAPER | donchian_breakout | BTCUSDT futures | 15 menit | sesi 'coba1'
 Catatan tracker : T000014 (1 pengujian). Pemanasan: 300 candle strategi.
+[stream] tersambung ke wss://fstream.binance.com/market/ws/btcusdt@kline_1m. Satu baris muncul tiap candle 15 menit tutup (waktu UTC); kalau sepi di antaranya, itu wajar.
+2027-01-02 03:15 candle tutup di 94180.20; ekuitas 10000.00; posisi tidak ada
 2027-01-02 03:15 MASUK LONG qty 0.021 di 94210.50 (stop 93800.00, biaya 0.9892)
+2027-01-02 03:30 candle tutup di 94305.00; ekuitas 10000.99; posisi LONG qty 0.021
 2027-01-02 04:07 KELUAR LONG karena STOP di 93781.24; bersih -9.9871 (biaya 2.3613)
 2027-01-02 05:00 ORDER DITOLAK risk engine: DAILY_LOSS_LIMIT
 [stream] reconnect: {'reason': 'tidak ada pesan', 'delay': 1.1}
 ```
 
-(Contoh bentuk baris, bukan hasil nyata.) Waktu dalam UTC. Alasan keluar: `STOP`, `STOP_GAP` (harga buka sudah
+(Contoh bentuk baris, bukan hasil nyata.) Waktu dalam UTC. Baris `candle tutup` muncul tiap candle strategi
+tutup, jadi layar yang diam lebih lama dari satu timeframe berarti ada masalah. Bila baris `[stream] tersambung`
+tidak muncul dalam sekitar 10 detik, koneksi belum terbuka; lihat `journal.jsonl` di folder sesi. Alasan keluar: `STOP`, `STOP_GAP` (harga buka sudah
 melewati stop), `TAKE_PROFIT`, `SIGNAL`, `TIME` (batas `--max-hold-bars`), `END`. Saat berhenti dicetak
 ringkasan: jumlah candle, jumlah trade, biaya, hasil bersih, ekuitas, posisi yang masih terbuka, dan order yang
 ditolak. Posisi terbuka tidak ditutup saat berhenti.
