@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M7 bagian 1).
+Pembaruan terakhir: 30 Des 2026 (sesi M7 bagian 3).
 
 ## Status milestone
 
@@ -15,7 +15,7 @@ Pembaruan terakhir: 29 Des 2026 (sesi M7 bagian 1).
 | M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order ke testnet) BELUM dibuat |
-| M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik; di sandbox hanya diuji dengan sesi demo (candle buatan). Tampilan ML (M5) dan halaman pilar lain BELUM |
+| M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Belum |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
@@ -750,6 +750,113 @@ Batasan:
 - Timeframe chart paling besar 43.200 menit (30 hari).
 - Timeframe terkecil 1 menit (candle dasar). Di bawah itu butuh stream transaksi (aggTrade), belum ada.
 
+## M7 bagian 3: Footprint di chart live dari stream aggTrade (30 Des 2026)
+
+Permintaan pemilik (29 Des malam, "oke lanjut" atas usulan): stream aggTrade supaya Footprint dan delta
+akurat bisa tampil di chart live. Panduan: `docs/LIVE_UI.md` bagian "Footprint per candle",
+`docs/LIVE_ENGINE.md` bagian "Stream transaksi untuk Footprint", `docs/BINANCE.md` bagian "aggTrade untuk
+footprint live". Tidak ada order sungguhan, tidak ada API key, holdout tidak dibuka, hitungan pengujian tidak
+bertambah (Footprint adalah alat baca; imbalance tidak diuji sebagai sinyal). PR ditumpuk di atas PR #26 yang
+belum di-merge.
+
+Yang selesai:
+
+- `io/binance_client.py`: `agg_trades` (REST `aggTrades`, bobot dihitung sebelum mengirim, `from_id` tidak boleh
+  dicampur waktu). `binance_endpoints.py`: bobot dan batas `aggTrades`.
+- `trade_stream.py` (baru): `TradeStream` membaca stream `aggTrade` satu simbol di koneksi terpisah dari kline.
+  Sambung ulang, pergantian koneksi tiap 23 jam, penambalan lewat REST mulai dari nomor terakhir (maks 20
+  halaman). Lubang yang tidak tertambal dilaporkan sebagai `TradeGap` dan stream lanjut; tidak pernah
+  menghentikan sesi.
+- `trade_flow.py` (baru, logika murni): `FlowBuilder` menumpuk transaksi per candle dasar (harga pada langkah 1
+  satuan harga, volume beli agresif, volume jual agresif); `footprints` menggabungnya menjadi footprint per
+  candle chart pada tinggi baris pilihan. Rumus dipakai ulang: baris harga sama dengan `_tpo_compute`,
+  imbalance lewat `diagonal_imbalance`, metrik lewat `extract_footprint_metrics`.
+- `features/footprint.py`: `diagonal_imbalance` dipindah apa adanya dari `figures/tpo_figures.py` (visual) ke
+  calculation, supaya Footprint tab Research dan chart live memakai satu rumus. Tab Research tidak berubah.
+- `flow.jsonl` (file baru di folder sesi): ringkasan transaksi per candle dasar yang tutup. `live.json`
+  menambah `forming_flow` (menit berjalan) dan `flow` (keadaan stream transaksi). Hanya untuk layar.
+- `run_live.py`: jalur Footprint berjalan sebagai tugas terpisah di samping engine; `--no-footprint`
+  mematikannya. Saat berhenti, menit yang sedang ditumpuk ikut ditulis (`open: true` bila belum berakhir).
+  `--resume` melanjutkan baris terakhir `flow.jsonl` (`FlowBuilder.restore`) dan menambal dari nomor aggTrade
+  terakhirnya. Menit tidak ditutup lewat jam selama stream putus atau belum selesai menambal. Kegagalan jalur
+  ini hanya dicatat (`flow_stopped`, `flow_write_failed`), sesi tetap jalan.
+- Mode demo membuat transaksi buatan yang jumlah volumenya sama dengan candle buatannya.
+- `session_view.load_view(..., footprint_ticks, footprint_ratio)`: menambah `footprints`, `footprint_note`,
+  `footprint_error`; `chart_footprints`, `footprint_marks`, `footprint_changes` (layar mengirim semua footprint
+  yang berubah dan daftar yang hilang, bukan hanya candle terakhir). `flow.jsonl` dibaca bertahap (hanya
+  tambahan baru; dibaca ulang dari awal bila file diganti atau ditulis ulang). Candle yang melewati 400 baris
+  dilewati sendiri, candle lain tetap tampil.
+- Chart: primitive kedua di depan candle menggambar sel jual (kiri) dan beli (kanan), kotak POC candle, tanda
+  imbalance, delta di bawah candle, tanda "sebagian". Angka ditulis bila sel cukup besar; bila tidak, baris
+  Footprint di pojok chart menyebut sebabnya dan angka tick yang perlu diisi.
+- Halaman: kartu baru "Order flow" (saklar volume delta dipindah ke sini, saklar Footprint, tick per baris,
+  perbandingan imbalance). Jumlah kartu jadi 6 (batas pemilik), disusun 3 kolom 2 baris. Saat Footprint
+  menyala chart ditinggikan (520 menjadi 860 piksel) dan menampilkan 12 candle terakhir.
+
+Pemeriksaan:
+
+- `ruff check` dan `ruff format --check` bersih; `mypy` bersih (162 file sumber); `node --check` untuk
+  `assets/numora_live_chart.js` lulus.
+- Python 3.14: 1.463 tes lulus, 1 dilewati, cakupan 88,97%. Python 3.12: 1.463 lulus, 1 dilewati. Paket
+  pilar 4 saja 745 tes; file baru: `test_trade_flow.py` 143, `test_trade_stream.py` 42, `test_demo_trades.py`
+  8, `test_binance_agg_trades.py` 13.
+- Dua putaran tinjauan kode oleh peninjau terpisah sebelum commit. Putaran 1 menemukan dan kode diperbaiki:
+  `--resume` gagal oleh baris `flow.jsonl` yang rusak; cache footprint tanpa sidik isi; menit terakhir hilang
+  saat sesi berhenti; `forming_flow` diabaikan bila `flow.jsonl` belum ada; ekor file rusak dan file yang
+  ditulis ulang; isian `²` dan angka sangat panjang; layar hanya mengirim candle terakhir dan tidak pernah
+  menghapus footprint; satu candle terlalu lebar mengosongkan semua footprint; transaksi tambalan terbuang
+  saat putus-sambung di batas menit; `--resume` menimpa volume menit yang dilanjutkan. Putaran 2: tanda
+  `settled` saat koneksi ditutup, transaksi ganda pertama mematikan pemeriksaan lubang, menit berjalan yang
+  sama dengan baris tersimpan saat `--resume`, menit hasil `restore` yang lengkap diturunkan jadi `open`,
+  harga raksasa di file. Semua diperbaiki dan diberi tes regresi.
+- Uji mutasi tangan: 72 mutasi di `trade_flow.py`, `trade_stream.py`, `cli.py`, `journal.py`,
+  `session_view.py`. Putaran pertama 66 dari 70 tertangkap. Tiga yang lolos ditutup dengan 4 tes baru (tanda
+  lubang yang berakhir lebih jauh, file pengganti dengan ekor sama, file berubah tanpa bertambah besar, baris
+  pertama ekor yang terpotong) dan diulang bersama 2 varian tambahan: semuanya tertangkap. Satu mutasi setara
+  dibiarkan: syarat `not running` saat membaca cache footprint (candle berjalan tidak pernah disimpan ke
+  cache, dan isi cache hanya bergantung pada kuncinya).
+- Uji browser dengan sesi demo (30 Des 2026, diulang setelah perbaikan): saklar Footprint nyala dan mati
+  (tinggi chart 860 dan 520 piksel), footprint bertambah tiap candle (9 menjadi 18), tick 100, 250, 500
+  diterima dan petunjuk tick ikut berganti, `abc`, 5, `²`, dan angka 20 digit ditolak dengan pesan,
+  perbandingan 0,5 dan 1000 ditolak, roda mouse menggulir halaman tanpa mengubah rentang chart, 6 kartu
+  dalam 3 kolom 2 baris. Ctrl+C pada sesi demo menulis menit terakhir ke `flow.jsonl`.
+- Stream aggTrade belum pernah tersambung ke Binance asli (sandbox ditolak HTTP 451). Uji pertama dilakukan
+  pemilik.
+
+Keputusan dan asumsi M7 bagian 3 (perlu dikonfirmasi pemilik):
+
+- Footprint bawaan MATI, karena saat menyala tampilan candle dan tinggi chart berubah.
+- Bawaan tick per baris 100 (BTCUSDT: 10 USDT), sama dengan Footprint tab Research, dan perbandingan 3. Pada
+  timeframe 15 menit baris 10 USDT biasanya terlalu tipis untuk memuat angka; chart menyebut angka yang perlu
+  diisi. Tick otomatis tidak dibuat (pemilik lebih suka isian bebas); ditawarkan sebagai pertanyaan.
+- Disimpan per candle dasar (1 menit) pada langkah 1 satuan harga, bukan per transaksi. Cukup untuk semua
+  timeframe chart dan tinggi baris yang didukung aplikasi; tidak cukup untuk chart di bawah 1 menit.
+- Stream transaksi di koneksi terpisah dari kline. Alasannya: stream kline menghentikan sesi bila berlubang,
+  sedangkan data layar tidak boleh menghentikan apa pun.
+- Riwayat footprint sebelum sesi dijalankan tidak diisi mundur (REST hanya 48 jam, bobot 20 per 1000
+  transaksi).
+- ASUMSI yang tidak terdokumentasi Binance: nomor aggTrade tidak dijamin naik tepat 1. Jadi lompatan nomor di
+  tengah satu koneksi tidak dianggap lubang; kehilangan di sana hanya terlihat dari cakupan volume terhadap
+  kline (candle ditandai "sebagian" bila di bawah 99,5%).
+- Candle "sebagian" tetap digambar dari transaksi yang ada, tidak disembunyikan.
+
+Batasan:
+
+- Belum pernah tersambung ke stream aggTrade Binance asli (sandbox ditolak HTTP 451). Diuji dengan koneksi
+  tiruan, pustaka `websockets` asli lewat 127.0.0.1, dan transaksi buatan sesi demo.
+- Ukuran `flow.jsonl` di pasar asli belum diukur (demo: sekitar 1 kB per menit) dan file belum dirotasi.
+- Footprint paling banyak 300 candle chart terakhir dan 400 baris per candle.
+- Belum ada delta kumulatif (CVD). Fitur Footprint untuk penelitian (kolom per candle di tab Research) tidak
+  diisi dari stream ini.
+- Kode UI dan JavaScript tetap tanpa tes otomatis; hanya diperiksa di browser dengan sesi demo.
+- `flow.jsonl` dianggap hanya-tambah: tulis ulang di tengah file di luar 256 byte penjaga, bersamaan dengan
+  penambahan baris, tidak terdeteksi sampai halaman dibuka ulang.
+- Transaksi yang tiba setelah menitnya ditulis (lebih dari 2 detik terlambat) dibuang, hanya dihitung.
+- Cakupan di atas 100% tidak ditandai "sebagian".
+- Setelah `--resume`, `first_id` menit yang dilanjutkan dan `last_trade_ms` kosong sampai transaksi baru
+  pertama (hanya keterangan).
+- Antrean transaksi buatan mode demo dibatasi 10.000; tidak pernah tercapai pada kecepatan yang diuji.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -811,6 +918,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M7 bagian 1 dan 2 (29 Des 2026): tidak ada pengujian strategi; hitungan di repo tetap 2.635 (T000014 dan
   T000015 dari mesin pemilik menunggu PR #25). Holdout tidak dibuka. Profil dan delta di chart live dihitung
   dari candle sesi paper atau demo, bukan dari store data riset.
+- M7 bagian 3 (30 Des 2026): tidak ada pengujian strategi; hitungan tetap 2.635. Holdout tidak dibuka.
+  Footprint dihitung dari transaksi sesi paper atau demo. Imbalance tidak diuji sebagai sinyal.
 
 ## Keputusan
 
@@ -906,14 +1015,16 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M6: live engine menghitung ulang sinyal pada seluruh riwayat tiap candle strategi (8–19 ms). Cukup untuk
   timeframe menit; strategi inkremental murni belum ada. Replay rentang panjang jadi lambat.
 - M6: `journal.jsonl` tumbuh terus dan tidak dirotasi; `bars.jsonl` dibaca seluruhnya saat `--resume`.
-- M6: stream hanya satu simbol dan satu jenis (kline). aggTrade, depth, dan stream akun belum ada.
+- M6: stream hanya satu simbol. Kline untuk engine; aggTrade (sejak M7 bagian 3) hanya untuk Footprint di
+  layar. Depth dan stream akun belum ada.
 - M7: candle dasar 1 menit disimpan (`base.jsonl`) dan dipakai profil serta chart timeframe kecil; di bawah 1
   menit belum bisa (butuh aggTrade). `base.jsonl` tumbuh sekitar 1.440 baris per hari dan tidak dirotasi;
   layar membaca seluruh file tiap kali file itu berubah.
 - M7: kode UI halaman Execution tanpa tes otomatis. Judul templat tetap "Dashboard" bila URL halaman dibuka
   langsung (perilaku lama templat, judul baru berganti saat menu samping diklik).
 - M7: belum ada indikator garis (EMA, Donchian, VWAP, dan sejenisnya) dan belum ada delta kumulatif di chart
-  live. Footprint dan Aggression hanya di tab Research.
+  live. Aggression hanya di tab Research. Footprint chart live (bagian 3) hanya terisi selama sesi hidup;
+  `flow.jsonl` tidak dirotasi dan ukurannya di pasar asli belum diukur.
 
 ## Langkah berikutnya
 
@@ -963,5 +1074,21 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `BINANCE:BTCUSDT.P`. Pertanyaan: (g) tata letak TPO kiri dan Volume Profile di kanannya sudah pas atau mau
    ditumpuk; (h) bawaan tick per baris 200 cocok atau tidak; (i) perlu garis delta kumulatif (CVD) atau
    tidak; (j) berikutnya sisa M7 (tampilan ML), M6 bagian 2 (order testnet), atau M8.
-12. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+12. M7 bagian 3 (30 Des 2026): pemilik review dan merge PR #26 lalu PR M7 bagian 3 (berurutan). Di mesin
+   sendiri: lanjutkan `coba1` dengan `--resume` (stream transaksi ikut terbuka), buka `/terminal/execution`,
+   nyalakan saklar Footprint di kartu Order flow. Ini uji pertama stream aggTrade ke server Binance asli;
+   laporkan bila terminal menulis `[footprint] stream transaksi berhenti`, bila banyak candle bertanda
+   "sebagian", atau bila angka cakupan jauh dari 100%. Laporkan juga ukuran `flow.jsonl` setelah beberapa
+   jam. Pertanyaan: (k) bawaan tick footprint 100 dan perbandingan 3 cocok atau tidak; (l) tick per baris
+   otomatis (dipilih dari rentang candle) perlu atau cukup petunjuk di chart; (m) tinggi chart 860 piksel
+   saat Footprint menyala sudah pas atau tidak; (n) berikutnya CVD, sisa M7 (tampilan ML), M6 bagian 2, atau
+   M8.
+   Catatan 30 Des 2026: pemilik memberi tahu sudah punya API key Binance. Kuncinya tidak diminta, tidak
+   ditempel, dan belum dipakai kode mana pun (semua yang ada memakai data publik). Baru dibutuhkan di M6
+   bagian 2 (order ke testnet; testnet memakai kunci testnet terpisah), dibaca dari environment variable di
+   mesin pemilik. Pemilik juga menanyakan Monte Carlo: BELUM ada. Yang ada hanya tulisan di halaman Risk
+   Management (`_quant_core_visual/_2_strategy/index.py`) dan rencana di `docs/blueprint/` (VaR Monte Carlo,
+   simulasi kurva ekuitas). Tidak termasuk urutan milestone M0 sampai M9; perlu keputusan pemilik kapan
+   dikerjakan dan untuk apa (acak ulang urutan trade hasil backtest, atau VaR).
+13. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.

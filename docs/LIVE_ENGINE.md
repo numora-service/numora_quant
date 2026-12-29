@@ -71,6 +71,9 @@ proses yang hidup terus.
 
 Sesi yang sedang jalan bisa dilihat di halaman Execution aplikasi (chart live, akun, risiko): `docs/LIVE_UI.md`.
 
+Sejak M7 bagian 3 sesi paper juga membuka stream transaksi (`aggTrade`) di koneksi kedua, hanya untuk
+Footprint di chart live. Matikan dengan `--no-footprint`. Stream ini tidak dibuka bila `--heartbeat-seconds 0`.
+
 ### 4. `demo`: candle buatan untuk mencoba layar
 
 ```bash
@@ -96,6 +99,7 @@ dilanjutkan dengan `--resume`. Rinciannya di `docs/LIVE_UI.md`.
 | `--warmup-bars` | Candle strategi yang diunduh sebelum sesi paper mulai (bawaan 300) |
 | `--record-ws FILE` | Rekam pesan WebSocket mentah ke file, untuk diputar ulang di tes |
 | `--heartbeat-seconds` | Jeda penulisan `live.json` untuk chart live (bawaan 1 detik; 0 = tidak ditulis) |
+| `--no-footprint` | Jangan buka stream transaksi (`aggTrade`). Footprint di chart live tidak terisi; sesi tetap jalan |
 | `--speed`, `--seed`, `--demo-bars` | Khusus mode demo: percepatan waktu, biji pengacak candle, batas jumlah candle |
 | `--risk-pct`, `--daily-loss-pct`, `--max-dd-pct`, `--fee-pct`, `--slippage-pct` | Aturan risiko dan biaya; kosong = bawaan `RiskConfig` |
 
@@ -146,9 +150,10 @@ Tiap sesi paper punya folder `runtime/live/<nama sesi>/` di root repo. Folder `r
 | `state.json` | Keadaan kecil engine: saldo, posisi, keadaan risk engine, keputusan tertunda. Ditulis ulang tiap candle secara atomik |
 | `bars.jsonl` | Candle strategi yang sudah tutup dan ekuitas di tutup candle itu (candle pemanasan tanpa ekuitas) |
 | `base.jsonl` | Candle dasar (bawaan 1 menit) yang sudah tutup, termasuk candle pemanasan. Hanya untuk layar (Volume Profile, TPO, dan chart pada timeframe yang bukan kelipatan timeframe sesi); tidak dibaca saat `--resume` dan tidak memengaruhi hasil sesi. Tiap baris juga memuat `equity`: ekuitas engine setelah candle itu diproses (`null` untuk candle pemanasan dan isi mundur), dipakai garis ekuitas pada timeframe kecil. Baris ganda boleh ada; pembaca memakai baris terakhir per waktu. Belum dirotasi |
+| `flow.jsonl` | Ringkasan transaksi per candle dasar yang sudah tutup: harga (langkah 1 satuan harga), volume beli agresif, volume jual agresif, jumlah transaksi, nomor aggTrade pertama dan terakhir, tanda `partial`. Hanya untuk Footprint di layar; tidak memengaruhi hasil sesi. Saat `--resume` hanya nomor aggTrade terakhirnya yang dibaca, untuk menambal transaksi yang terlewat. Belum dirotasi |
 | `trades.jsonl` | Satu baris per trade tertutup, kolomnya sama dengan tabel trade backtest |
 | `journal.jsonl` | Buku harian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, status stream, berhenti |
-| `live.json` | Denyut untuk chart live: candle strategi yang sedang berjalan (`forming`), candle dasar yang sedang berjalan (`forming_base`), harga terakhir, ekuitas di harga itu, keadaan stream. Ditulis ulang tiap candle dasar tutup dan tiap detik. Hanya untuk ditampilkan; tidak dibaca saat `--resume` |
+| `live.json` | Denyut untuk chart live: candle strategi yang sedang berjalan (`forming`), candle dasar yang sedang berjalan (`forming_base`), ringkasan transaksi menit yang sedang berjalan (`forming_flow`) dan keadaan stream transaksi (`flow`), harga terakhir, ekuitas di harga itu, keadaan stream. Ditulis ulang tiap candle dasar tutup dan tiap detik. Hanya untuk ditampilkan; tidak dibaca saat `--resume` |
 | `KILL` | File kosong buatan pemilik (lihat bawah) |
 
 Bila program mati di tengah penulisan, saat dilanjutkan baris `bars.jsonl` dan `trades.jsonl` yang lebih baru
@@ -193,6 +198,34 @@ karena drawdown hanya bisa dilepas lewat `RiskEngine.reset_kill_switch("RESET")`
 
 Sumber aturan ada di `docs/BINANCE.md`.
 
+### Stream transaksi untuk Footprint
+
+`trade_stream.py` membaca stream `aggTrade` di koneksi terpisah dan `trade_flow.FlowBuilder` menumpuknya per
+candle dasar. Bedanya dengan stream kline: data ini hanya untuk layar, jadi tidak ada yang boleh menghentikan
+sesi.
+
+- Putus disambung ulang dengan jeda yang sama. Transaksi yang terlewat diambil lewat REST `aggTrades` mulai
+  dari nomor terakhir, paling banyak 20 halaman (bobot 400) per sambung ulang.
+- Lubang yang tidak tertambal TIDAK menghentikan apa pun: dicatat di jurnal (`flow_gap`) dan menit yang kena
+  ditandai `partial`.
+- Menit pertama setelah stream tersambung di sesi baru ditandai `partial` (transaksi sebelum tersambung tidak
+  ada).
+- Menit ditutup saat transaksi menit berikutnya datang, atau lewat jam bila 2 detik setelah menit berakhir
+  belum ada transaksi baru. Penutupan lewat jam hanya berlaku saat stream utuh: selama koneksi putus atau
+  tambalan belum selesai, menit dibiarkan terbuka supaya transaksi tambalan untuk menit itu tidak terbuang.
+  Transaksi yang tetap datang setelah menitnya ditulis dibuang dan dihitung (`late`).
+- Saat sesi berhenti, menit yang sedang ditumpuk ditulis juga. Bila menit itu belum berakhir (atau stream
+  sedang tidak utuh), barisnya diberi `open: true` dan layar menandainya "sebagian".
+- Saat `--resume`, baris terakhir `flow.jsonl` dilanjutkan: transaksi sesudah nomor aggTrade terakhirnya
+  ditambal lewat REST, digabung ke menit yang sama, lalu menit itu ditulis ulang (baris terakhir untuk satu
+  menit yang dipakai layar). Baris rusak di file itu dilewati; bila jalur Footprint gagal disiapkan, sesi jalan
+  tanpa Footprint.
+- `flow.jsonl` yang gagal ditulis tidak menghentikan sesi: dicatat sekali (`flow_write_failed`) dan jumlah menit
+  yang hilang muncul di `live.json` (`flow.unsaved`) dan di catatan kartu.
+- Penolakan tetap (HTTP 403, 418, 451) atau kegagalan lain pada stream ini hanya mematikan Footprint
+  (`flow_stopped` di jurnal). Engine, stop, dan akun paper tetap berjalan.
+- Mode demo membuat transaksi buatan yang jumlah volumenya sama dengan candle buatannya.
+
 ## Cara membaca keluaran sesi paper
 
 ```
@@ -231,6 +264,9 @@ ditolak. Posisi terbuka tidak ditutup saat berhenti.
 - Sinyal dari candle pemanasan terakhir tidak dieksekusi: saat sesi mulai sinyal itu sudah basi.
 - Candle pemanasan sesi paper bisa berasal dari periode holdout (bila sesi dimulai tidak lama setelah 25 Des
   2026). Candle itu hanya dipakai menghitung indikator; tidak ada trade dan tidak ada hasil yang dinilai di sana.
+- Stream transaksi (Footprint) belum pernah disambungkan ke server Binance asli. Nomor aggTrade tidak dijamin
+  naik tepat 1 (tidak terdokumentasi), jadi transaksi yang hilang di tengah satu koneksi tidak terdeteksi dari
+  nomornya; layar menilainya dari cakupan volume terhadap kline.
 - Satu simbol, satu posisi, satu strategi per sesi.
 - Tidak ada mode LIVE. Order sungguhan butuh izin eksplisit pemilik dan belum ada kodenya.
 
@@ -248,3 +284,5 @@ Di `_4_execution_n_paper_trade/tests/`, semuanya tanpa jaringan luar:
 - `test_replay.py`, `test_live_cli.py`: rekaman pesan dan perintah `run_live.py` dari ujung ke ujung, termasuk
   `live.json` dan mode demo.
 - `test_session_view.py`: pembaca folder sesi untuk halaman Execution (lihat `docs/LIVE_UI.md`).
+- `test_trade_stream.py`, `test_trade_flow.py`, `test_demo_trades.py`: stream transaksi, penumpukan per menit,
+  footprint per candle, dan transaksi buatan mode demo.

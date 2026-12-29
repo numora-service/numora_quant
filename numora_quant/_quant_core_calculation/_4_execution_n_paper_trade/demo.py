@@ -9,6 +9,11 @@ dicatat sebagai pengujian.
 Cara kerjanya: `SyntheticFeed` punya jam sendiri (jam pasar buatan) yang berjalan `speed` kali lebih cepat dari
 jam nyata. Tiap candle dasar dikirim dalam beberapa pesan: pesan antara (candle belum tutup) lalu pesan penutup.
 `fetch` menjawab permintaan candle lama seperti REST, dan `connect` membuka koneksi tiruan untuk `KlineStream`.
+
+Transaksi buatan (untuk Footprint): bila `connect_trades` dibuka, tiap pesan kline disertai beberapa pesan
+`aggTrade` buatan di sepanjang jalur harga candle itu. Jumlahnya dibuat cocok dengan candle: total volume transaksi
+sama dengan volume candle, dan volume beli agresifnya sama dengan `taker_buy_base`. Candle lama (pemanasan) tidak
+punya transaksi, sama seperti sesi sungguhan yang footprint-nya baru ada sejak sesi dijalankan.
 """
 
 from __future__ import annotations
@@ -17,15 +22,20 @@ import asyncio
 import json
 import math
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 import numpy as np
 
 from .._1_data_n_research.features.incremental.bar import Bar
 from .._1_data_n_research.io.binance_endpoints import INTERVAL_MS
+from .._1_data_n_research.io.binance_ws import AggTradeEvent
 from .replay import ReplayFinished
 
 CLOSE_MARGIN_MS = 2_000  # sama dengan batas "candle REST sudah tutup" di stream.py
+TRADES_PER_UPDATE = 12  # transaksi buatan per pesan kline (separuh beli agresif, separuh jual agresif)
+TRADE_TICK = 0.1  # kelipatan harga transaksi buatan
+_TRADE_QUEUE_MAX = 10_000
 
 
 class DemoFinished(ReplayFinished):
@@ -92,6 +102,13 @@ class SyntheticFeed:
         self._now_ms = float(self.anchor_ms + CLOSE_MARGIN_MS + 1)
         self._tick = 0  # pesan yang sudah dikirim untuk candle live yang sedang berjalan
         self.sent = 0
+        # Transaksi buatan. Pengacaknya terpisah supaya urutan candle tidak berubah saat Footprint dinyalakan.
+        self._trade_rng = np.random.default_rng(seed + 1)
+        self._trades: deque[str] = deque(maxlen=_TRADE_QUEUE_MAX)
+        self._trade_ready: asyncio.Event | None = None
+        self._trade_listening = False
+        self._trade_id = 0
+        self.trades_sent = 0
 
     # ------------------------------------------------------------------ pembuat candle
     def _make(self, open_time: int) -> Bar:
@@ -136,6 +153,75 @@ class SyntheticFeed:
             full.volume * share,
             full.taker_buy_base * share,
         )
+
+    # ------------------------------------------------------------------ transaksi buatan
+    def _price_at(self, index: int, position: float) -> float:
+        """Harga di jalur candle ke-`index`; `position` 0 sampai 3 (buka, ujung pertama, ujung kedua, tutup)."""
+        ways = self._ways[index]
+        ruas = min(int(position), 2)
+        return ways[ruas] + (ways[ruas + 1] - ways[ruas]) * (position - ruas)
+
+    def _trade_messages(self, index: int, tick: int) -> list[str]:
+        """Pesan aggTrade buatan untuk pesan kline ke-`tick` candle ke-`index`.
+
+        Volume candle yang bertambah pada pesan ini dibagi ke `TRADES_PER_UPDATE` transaksi di sepanjang jalur
+        harga yang ditempuh: bagian beli agresif ke transaksi beli, sisanya ke transaksi jual.
+        """
+        full = self._bars[index]
+        total = self.updates_per_bar
+        count = TRADES_PER_UPDATE
+        buy_share = self._trade_rng.dirichlet(np.ones(count // 2)) * (full.taker_buy_base / total)
+        sell_share = self._trade_rng.dirichlet(np.ones(count - count // 2)) * (
+            (full.volume - full.taker_buy_base) / total
+        )
+        messages = []
+        for number in range(count):
+            part = (tick - 1 + (number + 0.5) / count) / total  # bagian candle yang sudah dilalui, 0 sampai 1
+            seller = number % 2 == 1
+            quantity = float(sell_share[number // 2] if seller else buy_share[number // 2])
+            if quantity <= 0:
+                continue
+            self._trade_id += 1
+            messages.append(
+                json.dumps(
+                    {
+                        "e": "aggTrade",
+                        "E": int(full.open_time + self.step * part),
+                        "s": self.symbol,
+                        "a": self._trade_id,
+                        "p": repr(round(self._price_at(index, part * 3.0) / TRADE_TICK) * TRADE_TICK),
+                        "q": repr(quantity),
+                        "f": self._trade_id,
+                        "l": self._trade_id,
+                        "T": int(full.open_time + self.step * part),
+                        "m": seller,  # pembeli maker = penjual yang agresif
+                    }
+                )
+            )
+        return messages
+
+    def fetch_trades(self, from_id: int) -> list[AggTradeEvent]:
+        """Jawaban REST tiruan untuk tambalan transaksi: selalu kosong (demo tidak pernah putus)."""
+        return []
+
+    def pending_trades(self) -> int:
+        """Jumlah pesan aggTrade buatan yang sudah dibuat tetapi belum dibaca."""
+        return len(self._trades)
+
+    async def next_trade(self) -> str:
+        """Pesan aggTrade buatan berikutnya; menunggu sampai pesan kline berikutnya membuatnya."""
+        if self._trade_ready is None:
+            self._trade_ready = asyncio.Event()
+        while not self._trades:
+            self._trade_ready.clear()
+            await self._trade_ready.wait()
+        self.trades_sent += 1
+        return self._trades.popleft()
+
+    async def connect_trades(self, url: str) -> SyntheticTradeConnection:
+        """Pembuka koneksi untuk `TradeStream` (alamat diabaikan). Transaksi dibuat sejak koneksi ini dibuka."""
+        self._trade_listening = True
+        return SyntheticTradeConnection(self)
 
     # ------------------------------------------------------------------ jam, REST tiruan, koneksi tiruan
     def now(self) -> float:
@@ -194,6 +280,10 @@ class SyntheticFeed:
         self.live_closed += int(closed)
         self._now_ms = float(bar.open_time + self.step * self._tick / total + (CLOSE_MARGIN_MS + 1 if closed else 0))
         self.sent += 1
+        if self._trade_listening:
+            self._trades.extend(self._trade_messages(index, self._tick))
+            if self._trade_ready is not None:
+                self._trade_ready.set()
         return self.message(bar, closed=closed)
 
     async def connect(self, url: str) -> SyntheticConnection:
@@ -215,4 +305,18 @@ class SyntheticConnection:
         self.closed = True
 
 
-__all__ = ["DemoFinished", "SyntheticConnection", "SyntheticFeed"]
+class SyntheticTradeConnection:
+    """Koneksi tiruan: setiap `recv` mengembalikan pesan aggTrade buatan berikutnya."""
+
+    def __init__(self, feed: SyntheticFeed) -> None:
+        self._feed = feed
+        self.closed = False
+
+    async def recv(self) -> str | bytes:
+        return await self._feed.next_trade()
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+__all__ = ["DemoFinished", "SyntheticConnection", "SyntheticFeed", "SyntheticTradeConnection"]

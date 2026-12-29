@@ -9,6 +9,7 @@ Yang dihasilkan `load_view`:
 
 - candle chart pada timeframe pilihan (angka menit bebas), termasuk candle yang sedang berjalan,
 - garis ekuitas, penanda masuk/keluar/order ditolak, dan garis harga posisi terbuka,
+- Volume Profile dan TPO harian (dari candle dasar) dan Footprint per candle chart (dari ringkasan transaksi),
 - status sesi (hidup, berhenti, atau diam), koneksi, akun, risiko,
 - baris tabel trade, order ditolak, dan jurnal dengan waktu WITA.
 
@@ -35,7 +36,8 @@ from typing import Any
 
 from .._2_strategy.risk.engine import RiskEngine
 from .._2_strategy.risk.models import REASON_TEXT, RiskConfig
-from .live_profile import DEFAULT_VA_PERCENT, ProfileError, clean_base_cached, day_profiles
+from .live_profile import DEFAULT_VA_PERCENT, ProfileError, clean_base_cached, day_profiles, row_size
+from .trade_flow import DEFAULT_RATIO, MAX_CANDLES, MAX_ROWS_PER_CANDLE, FlowError, clean_minute, footprints
 
 MINUTE_MS = 60_000
 WITA_OFFSET_SECONDS = 8 * 3600
@@ -44,6 +46,8 @@ MAX_BARS_LIMIT = 5000
 MAX_CHART_MINUTES = 43_200  # 30 hari; di atas ini satu candle chart sudah lebih panjang dari kebanyakan sesi
 MAX_JOURNAL_ROWS = 200
 STALE_SECONDS = 10.0  # denyut lebih tua dari ini = proses dianggap diam
+FLOW_TAIL_BYTES = 24_000_000  # saat pertama dibuka, paling banyak sekian byte terakhir `flow.jsonl` yang dibaca
+FLOW_KEEP_MINUTES = 20_000  # ringkasan menit yang disimpan di memori (sekitar dua minggu candle 1 menit)
 
 HEALTH_RUNNING = "running"  # denyut segar
 HEALTH_STALE = "stale"  # mestinya jalan tapi denyut berhenti (proses mati atau macet)
@@ -109,9 +113,87 @@ def _parse_object(text: str) -> Row:
     return value
 
 
+_GUARD_BYTES = 256  # byte terakhir sebelum posisi baca, dicocokkan lagi sebelum bacaan dilanjutkan
+_TAILS_MAX = 8  # paling banyak sekian sesi yang ringkasannya diingat
+# alamat -> ((mtime, ukuran, inode), posisi, byte penjaga, baris)
+_TAILS: dict[str, tuple[tuple[int, int, int], int, bytes, list[Row]]] = {}
+
+
+def _flow_rows(path: Path) -> list[Row] | None:
+    """Ringkasan menit dari `flow.jsonl`, urut waktu, satu per menit. None bila filenya tidak ada.
+
+    File ini hanya pernah DITAMBAH dan bisa besar (satu baris berisi puluhan harga tiap menit), jadi tidak diurai
+    ulang seluruhnya: pembaca mengingat posisi terakhir dan hanya mengurai byte yang baru. Baris terakhir yang
+    belum selesai ditulis (belum berakhiran baris baru) ditinggal untuk bacaan berikutnya. Bila file mengecil,
+    diganti (inode lain), berubah tanpa bertambah besar, atau byte tepat sebelum posisi terakhir tidak lagi sama
+    (ditulis ulang di tempat), bacaan diulang dari awal. Daftar yang dikembalikan adalah objek yang sama selama
+    file belum berubah.
+    """
+    key = str(path)
+    try:
+        info = path.stat()
+    except OSError:
+        _TAILS.pop(key, None)
+        return None
+    stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+    hit = _TAILS.get(key)
+    same = hit is not None and hit[0] == stamp
+    # File ini hanya pernah ditambah, jadi bacaan lanjutan hanya sah bila file yang sama bertambah besar.
+    grown = hit is not None and hit[0][2] == info.st_ino and hit[1] < info.st_size and hit[0][1] < info.st_size
+    try:
+        with path.open("rb") as handle:
+            offset, rows, guard = 0, [], b""
+            if (same or grown) and hit is not None:
+                # Cap file (waktu ubah, ukuran) bisa sama walau isinya diganti dalam satu detak jam, jadi byte
+                # tepat sebelum posisi terakhir selalu dicocokkan lagi.
+                handle.seek(max(hit[1] - len(hit[2]), 0))
+                if handle.read(len(hit[2])) == hit[2]:
+                    if same:
+                        _TAILS[key] = _TAILS.pop(key)  # baru saja dipakai: pindah ke ujung antrean pelepasan
+                        return hit[3]
+                    offset, rows, guard = hit[1], hit[3], hit[2]
+            skip = False
+            if offset == 0 and info.st_size > FLOW_TAIL_BYTES:
+                # Mulai satu byte lebih awal: bila byte itu akhir baris, baris pertama ekor utuh dan tidak dibuang.
+                offset, skip = info.st_size - FLOW_TAIL_BYTES - 1, True
+            handle.seek(offset)
+            chunk = handle.read()
+            end = chunk.rfind(b"\n") + 1  # hanya sampai baris utuh terakhir
+            if end:
+                start = max(offset + end - _GUARD_BYTES, 0)
+                handle.seek(start)
+                guard = handle.read(offset + end - start)
+    except OSError:
+        return hit[3] if hit is not None else None
+    lines = chunk[:end].split(b"\n")
+    fresh: list[Row] = []
+    for line in lines[1:] if skip else lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        cleaned = clean_minute(row) if isinstance(row, dict) else None
+        if cleaned is not None:
+            fresh.append(cleaned)
+    if fresh:
+        merged = rows + fresh
+        if any(a["open_time"] >= b["open_time"] for a, b in zip(merged, merged[1:], strict=False)):
+            unique = {row["open_time"]: row for row in merged}  # baris ganda: yang terakhir ditulis menang
+            merged = [unique[time] for time in sorted(unique)]
+        rows = merged[-FLOW_KEEP_MINUTES:]
+    _TAILS.pop(key, None)
+    _TAILS[key] = (stamp, offset + end, guard, rows)
+    while len(_TAILS) > _TAILS_MAX:  # sesi yang paling lama tidak dibuka dilepas dari memori
+        del _TAILS[next(iter(_TAILS))]
+    return rows
+
+
 def clear_cache() -> None:
     """Kosongkan cache bacaan file (dipakai tes)."""
     _CACHE.clear()
+    _TAILS.clear()
 
 
 # ---------------------------------------------------------------------- format tampilan
@@ -504,6 +586,20 @@ def _journal_text(row: Mapping[str, Any]) -> str | None:
         return f"Candle dasar untuk Volume Profile dan TPO diisi mundur: {row.get('count', '-')} candle."
     if kind == "stream_rotate":
         return "Koneksi diganti sebelum batas umur 24 jam."
+    if kind == "flow_connected":
+        return "Stream transaksi (Footprint) tersambung."
+    if kind == "flow_reconnect":
+        return f"Stream transaksi (Footprint) putus, menyambung ulang ({row.get('reason', '-')})."
+    if kind == "flow_backfill":
+        state = "lengkap" if row.get("complete") else "TIDAK lengkap"
+        return f"Transaksi yang terlewat ditambal dari REST: {row.get('count', '-')} transaksi, {state}."
+    if kind == "flow_gap":
+        return (
+            f"Footprint berlubang: transaksi dari {wita(row.get('start_ms'), seconds=True)} sampai "
+            f"{wita(row.get('end_ms'), seconds=True)} WITA tidak didapat. Candle di rentang itu ditandai sebagian."
+        )
+    if kind == "flow_stopped":
+        return f"Stream transaksi (Footprint) berhenti: {row.get('error', '-')}. Sesi tetap jalan."
     if kind == "signal":
         side = {1: "LONG", -1: "SHORT"}.get(int(row.get("side") or 0))
         if side is None:
@@ -633,11 +729,113 @@ def _profiles(
     return out, note, ""
 
 
+NO_FLOW_NOTE = (
+    "Footprint belum ada: sesi ini tidak punya ringkasan transaksi (flow.jsonl). Footprint dihitung dari tiap "
+    "transaksi (stream aggTrade), jadi hanya terisi selama proses sesi berjalan dengan kode terbaru dan tanpa "
+    "--no-footprint. Jalankan ulang sesinya dengan --resume; candle sebelum itu tetap tanpa footprint."
+)
+
+
+def _footprints(
+    folder: Path,
+    symbol: str,
+    chart_ms: int,
+    candles: list[Row],
+    running: Row | None,
+    live: Mapping[str, Any] | None,
+    ticks_per_row: int,
+    ratio: float,
+) -> tuple[list[Row], str, str]:
+    """Footprint per candle chart. Mengembalikan `(footprint, catatan, pesan_salah)`.
+
+    Bahannya `flow.jsonl` (ringkasan transaksi per candle dasar yang sudah tutup) ditambah ringkasan menit yang
+    sedang berjalan dari `live.json`. Rumusnya ada di `trade_flow.footprints`.
+    """
+    stored = _flow_rows(folder / "flow.jsonl")
+    status = live.get("flow") if live else None
+    alive = bool(live and live.get("running"))
+    if stored is None and not (alive and isinstance(status, dict)):
+        return [], NO_FLOW_NOTE, ""  # file baru dibuat saat menit pertama tutup; sesi yang sedang jalan lanjut
+    minutes = stored or []
+    forming = live.get("forming_flow") if live else None
+    if isinstance(forming, dict):
+        extra = clean_minute(forming)
+        if extra is not None and (not minutes or extra["open_time"] > minutes[-1]["open_time"]):
+            minutes = [*minutes, extra]
+        elif extra is not None and extra["open_time"] == minutes[-1]["open_time"]:
+            # Sesi dilanjutkan di menit yang sama: menit berjalan memuat isi baris tersimpan ditambah transaksi
+            # baru. Dipakai hanya bila memang lebih baru (nomor transaksi terakhirnya lebih besar).
+            old, new = minutes[-1]["last_id"], extra["last_id"]
+            if new is not None and (old is None or new > old):
+                minutes = [*minutes[:-1], extra]
+    shown = list(candles)
+    if running is not None:
+        shown.append(running)
+    skipped: list[int] = []
+    try:
+        prints = footprints(
+            minutes,
+            shown,
+            chart_ms=chart_ms,
+            row_size=row_size(symbol, ticks_per_row),
+            ratio=ratio,
+            forming_time=None if running is None else running["open_time"],
+            skipped=skipped,
+        )
+    except (FlowError, ProfileError) as exc:
+        return [], "", str(exc)
+    if skipped and not prints:
+        return (
+            [],
+            "",
+            f"Baris footprint terlalu kecil: {len(skipped)} candle menjadi lebih dari {MAX_ROWS_PER_CANDLE} baris "
+            "harga, jadi tidak ada yang bisa digambar. Perbesar tick per baris footprint.",
+        )
+    parts = []
+    window = shown[-MAX_CANDLES:]
+    if skipped:
+        parts.append(
+            f"{len(skipped)} candle dilewati karena menjadi lebih dari {MAX_ROWS_PER_CANDLE} baris harga (candle "
+            "sangat panjang); perbesar tick per baris footprint bila ingin melihatnya."
+        )
+    if not prints:
+        parts.append("Belum ada candle di chart yang punya transaksi tersimpan.")
+    else:
+        text = f"Footprint terisi di {len(prints)} dari {len(window)} candle terakhir"
+        partial = sum(1 for item in prints if item["partial"])
+        if partial:
+            text += (
+                f"; {partial} ditandai 'sebagian' (transaksinya tidak lengkap: stream baru tersambung di tengah "
+                "candle, sempat putus, atau volumenya tidak menutup volume kline)"
+            )
+        parts.append(text + ".")
+    if isinstance(status, dict) and alive:
+        if status.get("error"):
+            parts.append(f"Stream transaksi berhenti ({status['error']}); candle baru tidak mendapat footprint.")
+        elif not status.get("connected"):
+            parts.append("Stream transaksi sedang tidak tersambung.")
+        unsaved = status.get("unsaved")
+        if isinstance(unsaved, int) and not isinstance(unsaved, bool) and unsaved > 0:
+            parts.append(f"{unsaved} menit ringkasan transaksi gagal ditulis ke flow.jsonl dan tidak punya footprint.")
+    elif alive:
+        parts.append("Proses sesi berjalan tanpa stream transaksi, jadi candle baru tidak mendapat footprint.")
+    return prints, " ".join(parts), ""
+
+
 # ---------------------------------------------------------------------- pintu utama
 def signature(directory: str | Path) -> str:
     """Teks pendek yang berubah bila ada file sesi yang berubah. Dipakai layar untuk tahu perlu memuat ulang."""
     folder = Path(directory)
-    names = ("state.json", "bars.jsonl", "base.jsonl", "trades.jsonl", "journal.jsonl", "live.json", "KILL")
+    names = (
+        "state.json",
+        "bars.jsonl",
+        "base.jsonl",
+        "flow.jsonl",
+        "trades.jsonl",
+        "journal.jsonl",
+        "live.json",
+        "KILL",
+    )
     return "|".join(str(_stamp(folder / name)) for name in names)
 
 
@@ -649,6 +847,8 @@ def load_view(
     now: float | None = None,
     profile_ticks: int | None = None,
     va_percent: int = DEFAULT_VA_PERCENT,
+    footprint_ticks: int | None = None,
+    footprint_ratio: float = DEFAULT_RATIO,
 ) -> Row:
     """Baca satu folder sesi dan susun semua yang dibutuhkan halaman Execution.
 
@@ -660,6 +860,8 @@ def load_view(
         now: Jam nyata (detik) untuk menilai apakah denyut masih segar. Kosong = jam sistem.
         profile_ticks: Tick per baris untuk Volume Profile dan TPO harian. Kosong = profil tidak dihitung.
         va_percent: Persen value area profil.
+        footprint_ticks: Tick per baris untuk Footprint per candle. Kosong = footprint tidak dihitung.
+        footprint_ratio: Perbandingan imbalance diagonal Footprint (bawaan 3 banding 1).
 
     Raises:
         ViewError: Folder bukan sesi yang sah, atau timeframe chart tidak cocok.
@@ -752,6 +954,13 @@ def load_view(
             va_percent,
         )
 
+    prints: list[Row] = []
+    footprint_note = footprint_error = ""
+    if footprint_ticks is not None:
+        prints, footprint_note, footprint_error = _footprints(
+            folder, str(identity.get("symbol", "")), chart_ms, closed, running, live, footprint_ticks, footprint_ratio
+        )
+
     rejections = _rejections(journal)
     kill_path = folder / "KILL"
     beat = _stamp(folder / "live.json")
@@ -788,6 +997,9 @@ def load_view(
         "profiles": profiles,
         "profile_note": profile_note,
         "profile_error": profile_error,
+        "footprints": prints,
+        "footprint_note": footprint_note,
+        "footprint_error": footprint_error,
         "markers": _markers(trades, held, rejections, times, chart_ms),
         "lines": _lines(held),
         "health": _health(live, beat_age),
@@ -1012,6 +1224,78 @@ def profile_key(view: Mapping[str, Any]) -> str:
     return f"{len(days)}|{days[0]['from_ms']}|{last['to_ms']}|{last['last_ms']}|{last['bars']}|{last['row_size']}"
 
 
+_FOOTPRINT_KEYS = (
+    "row_size",
+    "prices",
+    "buy",
+    "sell",
+    "buy_marks",
+    "sell_marks",
+    "poc",
+    "delta",
+    "buy_total",
+    "sell_total",
+    "stacked_buy",
+    "stacked_sell",
+    "coverage",
+    "partial",
+)
+
+
+def chart_footprints(view: Mapping[str, Any]) -> list[Row]:
+    """Footprint untuk chart: waktu dalam detik UTC, hanya isi yang dipakai menggambar."""
+    return [
+        {"time": item["open_time"] // 1000, **{key: item[key] for key in _FOOTPRINT_KEYS}}
+        for item in view["footprints"]
+    ]
+
+
+def whole_number(text: str, *, max_digits: int = 9) -> int | None:
+    """Isian angka bulat dari browser, atau None bila bukan deretan angka 0-9 yang wajar.
+
+    `str.isdigit` saja tidak cukup: ia menerima angka pangkat ("²") yang ditolak `int`, dan deretan angka yang
+    sangat panjang membuat `int` atau hitungan sesudahnya melempar exception.
+    """
+    text = text.strip()
+    if not (text.isascii() and text.isdigit()) or len(text.lstrip("0")) > max_digits:
+        return None
+    return int(text)
+
+
+def footprint_marks(view: Mapping[str, Any]) -> dict[int, int]:
+    """Sidik isi tiap footprint: waktu candle (detik UTC) -> angka yang berubah bila isi yang digambar berubah
+    (volume per baris, tanda imbalance, POC, cakupan, tanda 'sebagian', tinggi baris)."""
+    return {
+        item["open_time"] // 1000: hash(
+            (
+                item["row_size"],
+                item["prices"][0],
+                tuple(item["buy"]),
+                tuple(item["sell"]),
+                tuple(item["buy_marks"]),
+                tuple(item["sell_marks"]),
+                item["poc"],
+                item["coverage"],
+                item["partial"],
+            )
+        )
+        for item in view["footprints"]
+    }
+
+
+def footprint_changes(
+    view: Mapping[str, Any], sent: Mapping[int, int], marks: Mapping[int, int]
+) -> tuple[list[Row], list[int]]:
+    """Selisih footprint terhadap yang sudah dikirim ke chart: `(yang baru atau berubah, waktu yang dihapus)`.
+
+    `sent` adalah `footprint_marks` kiriman sebelumnya, `marks` yang sekarang. Semua perubahan ikut, bukan hanya
+    candle terakhir: transaksi yang ditambal bisa mengisi beberapa candle lama sekaligus, cakupan candle lama bisa
+    berubah, dan footprint bisa hilang (keluar dari jendela, candle menjadi terlalu banyak baris).
+    """
+    changed = [row for row in chart_footprints(view) if sent.get(row["time"]) != marks[row["time"]]]
+    return changed, sorted(time for time in sent if time not in marks)
+
+
 def chart_markers(view: Mapping[str, Any]) -> list[Row]:
     """Penanda untuk chart, waktu dalam detik UTC."""
     return [{**mark, "time": mark["time_ms"] // 1000} for mark in view["markers"]]
@@ -1019,6 +1303,7 @@ def chart_markers(view: Mapping[str, Any]) -> list[Row]:
 
 __all__ = [
     "HEALTH_TEXT",
+    "chart_footprints",
     "chart_markers",
     "chart_profiles",
     "chart_rows",
@@ -1037,6 +1322,10 @@ __all__ = [
     "list_sessions",
     "load_view",
     "NO_BASE_NOTE",
+    "NO_FLOW_NOTE",
+    "footprint_changes",
+    "footprint_marks",
+    "whole_number",
     "num",
     "profile_key",
     "session_dir",

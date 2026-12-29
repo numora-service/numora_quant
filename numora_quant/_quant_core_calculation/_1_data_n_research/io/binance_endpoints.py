@@ -33,6 +33,9 @@ INTERVAL_MS: dict[str, int] = {
     "1w": 7 * 24 * 60 * 60_000,
 }
 
+# aggTrades: `limit` maksimum 1000 (bawaan 500) di USD-M Futures dan Spot.
+AGG_TRADES_MAX_LIMIT = 1000
+
 
 @dataclass(frozen=True)
 class BinanceMarket:
@@ -85,6 +88,12 @@ class BinanceMarket:
         if limit <= 1000:
             return 5
         return 10
+
+    def agg_trades_weight(self) -> int:
+        """Bobot permintaan aggTrades: 20 di USD-M Futures, 4 di Spot (tidak bergantung `limit`)."""
+        if self.api_prefix.startswith("/api/"):
+            return 4
+        return 20
 
 
 FUTURES = BinanceMarket(
@@ -167,6 +176,7 @@ def get_market(name: str | BinanceMarket, *, testnet: bool = False) -> BinanceMa
 
 
 __all__ = [
+    "AGG_TRADES_MAX_LIMIT",
     "CHECKED_ON",
     "FUTURES",
     "FUTURES_TESTNET",

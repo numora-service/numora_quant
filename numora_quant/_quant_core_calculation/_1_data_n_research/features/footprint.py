@@ -158,6 +158,21 @@ def extract_footprint_metrics(
     )
 
 
+def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list]:
+    """Imbalance diagonal footprint. Level harga urut naik.
+
+    Bearish di P: Bear[P] >= ratio x Bull[P+1]. Bullish di P: Bull[P] >= ratio x Bear[P-1].
+    Kedua sisi pembanding harus bervolume (> 0).
+
+    Dipindah dari `figures/tpo_figures.py` tanpa mengubah rumusnya, supaya Footprint tab Research dan Footprint
+    chart live memakai satu rumus yang sama.
+    """
+    n = min(len(bear), len(bull))
+    bear_flags = [i < n - 1 and bear[i] > 0 and bull[i + 1] > 0 and bear[i] >= ratio * bull[i + 1] for i in range(n)]
+    bull_flags = [i > 0 and bull[i] > 0 and bear[i - 1] > 0 and bull[i] >= ratio * bear[i - 1] for i in range(n)]
+    return bear_flags, bull_flags
+
+
 def add_footprint_columns_from_segments(
     df: pd.DataFrame,
     segments: list[dict],

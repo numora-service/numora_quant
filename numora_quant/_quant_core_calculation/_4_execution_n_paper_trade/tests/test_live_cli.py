@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import math
 from datetime import UTC, datetime
 
 import pandas as pd
@@ -898,3 +900,746 @@ def test_live_payload_without_any_candle_and_after_the_session_stopped():
     assert payload["last_message_ms"] is None
     # Sesi yang sudah berhenti tidak pernah dilaporkan tersambung, apa pun kata stream.
     assert payload["running"] is False and payload["connected"] is False and payload["reason"] == "selesai"
+
+
+# ---------------------------------------------------------------------- jalur Footprint (stream transaksi)
+def _deal(k, minute, *, seller=False, price=None, quantity=0.25):
+    """Pesan aggTrade buatan: id `k`, di menit ke-`minute` dari T0 (ms ke-k di menit itu)."""
+    return json.dumps(
+        {
+            "e": "aggTrade",
+            "E": T0 + minute * MINUTE + k,
+            "s": "BTCUSDT",
+            "a": k,
+            "p": str(price if price is not None else ROWS[minute].close),
+            "q": str(quantity),
+            "f": k,
+            "l": k,
+            "T": T0 + minute * MINUTE + k,
+            "m": seller,
+        }
+    )
+
+
+def _event(raw):
+    from numora_quant._quant_core_calculation._1_data_n_research.io.binance_ws import parse_agg_trade
+
+    return parse_agg_trade(json.loads(raw))
+
+
+def _deals(first_id, minutes, per_minute=2):
+    out, k = [], first_id
+    for m in minutes:
+        for n in range(per_minute):
+            out.append(_deal(k, m, seller=n % 2 == 1))
+            k += 1
+    return out
+
+
+class Polite(ReplayConnection):
+    """Rekaman kline yang memberi giliran ke tugas lain sebelum tiap pesan (supaya pembaca transaksi jalan)."""
+
+    async def recv(self):
+        for _ in range(20):
+            await asyncio.sleep(0)
+        return await super().recv()
+
+
+def polite(indices):
+    async def connect(url):
+        return Polite([kline_message(ROWS[k]) for k in indices])
+
+    return connect
+
+
+def trade_network(*attempts, urls=None):
+    queue = list(attempts)
+
+    async def connect(url):
+        if urls is not None:
+            urls.append(url)
+        item = queue.pop(0) if queue else FakeConnection([Hang()])
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    return connect
+
+
+def paper_flow(tmp_path, session, *extra, klines, trades, fetch_trades=None, minute=100.5, hypothesis=True):
+    lines: list[str] = []
+    argv = [*PAPER, "--session", session, "--runtime-dir", str(tmp_path / "live")]
+    argv += ["--tracker", str(tmp_path / "tracker.jsonl")]
+    if hypothesis:
+        argv += ["--hypothesis", "Sesi uji mesin; tidak ada harapan untung"]
+    code = main(
+        [*argv, *extra],
+        out=lines.append,
+        now=NOW,
+        connect=polite(klines),
+        fetch_bars=fetcher(),
+        clock=FakeClock(T0 + int(minute * MINUTE)),
+        connect_trades=trades,
+        fetch_trades=fetch_trades,
+    )
+    return code, "\n".join(lines), tmp_path / "live" / session
+
+
+def _kinds(folder):
+    return [row["type"] for row in read_lines(folder / "journal.jsonl")]
+
+
+def test_paper_session_writes_trade_flow_per_minute(tmp_path):
+    urls: list[str] = []
+    deals = _deals(1, range(100, 106))
+    code, text, folder = paper_flow(
+        tmp_path, "fp", klines=range(100, 110), trades=trade_network(FakeConnection([*deals, Hang()]), urls=urls)
+    )
+    assert code == 0, text
+    assert urls == ["wss://fstream.binance.com/market/ws/btcusdt@aggTrade"]
+    assert "[footprint] stream transaksi tersambung ke wss://fstream.binance.com/market/ws/btcusdt@aggTrade." in text
+    rows = read_lines(folder / "flow.jsonl")
+    times = [row["open_time"] for row in rows]
+    assert times == [T0 + m * MINUTE for m in range(100, 106)]
+    # Menit 105 belum ditutup transaksi berikutnya: ditulis saat sesi berhenti, ditandai terbuka.
+    assert [row.get("open", False) for row in rows] == [False] * 5 + [True]
+    assert [row["partial"] for row in rows[:5]] == [True, False, False, False, False]  # stream baru: menit pertama
+    first = rows[0]
+    price = math.ceil(ROWS[100].close)
+    assert first["prices"] == [price] and first["buy"] == [0.25] and first["sell"] == [0.25]
+    assert (first["first_id"], first["last_id"], first["trades"], first["step"]) == (1, 2, 2, 1)
+    assert "flow_connected" in _kinds(folder)
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert live["running"] is False and live["forming_flow"] is None
+    assert set(live["flow"]) == {
+        "connected",
+        "reconnects",
+        "backfilled",
+        "gaps",
+        "late",
+        "minutes",
+        "unsaved",
+        "last_trade_ms",
+        "error",
+    }
+    assert live["flow"]["minutes"] == 6 and live["flow"]["unsaved"] == 0
+    assert live["flow"]["late"] == 0 and live["flow"]["gaps"] == 0
+
+
+def test_resume_continues_the_trade_stream_from_the_last_stored_id(tmp_path):
+    deals = _deals(1, range(100, 104))  # id 1..8; menit 100-102 tutup, menit 103 masih berjalan saat berhenti
+    code, _, folder = paper_flow(
+        tmp_path, "lanjut", klines=range(100, 105), trades=trade_network(FakeConnection([*deals, Hang()]))
+    )
+    assert code == 0
+    stored = read_lines(folder / "flow.jsonl")
+    assert [row["open_time"] for row in stored] == [T0 + m * MINUTE for m in range(100, 104)]
+    # Menit terakhir ditulis saat sesi berhenti (tidak hilang), ditandai masih terbuka.
+    assert stored[-1]["open"] is True and stored[-1]["partial"] is False
+    assert (stored[-1]["first_id"], stored[-1]["last_id"]) == (7, 8)
+    last = stored[-1]["last_id"]
+    assert last == SessionStore(folder).last_flow_id()
+    assert SessionStore(folder).last_flow_row() == stored[-1]
+
+    calls: list[int] = []
+    # REST: sisa menit 103 (id 9-10) lalu menit 104 (id 11-12).
+    gap = [_deal(k, 103 if k <= last + 2 else 104, seller=k % 2 == 0) for k in range(last + 1, 13)]
+
+    fresh = [_deal(13, 105), _deal(14, 105, seller=True), _deal(15, 106)]
+
+    def fetch_trades(from_id):  # REST tiruan: semua transaksi sejak `from_id`, termasuk yang juga datang lewat stream
+        calls.append(from_id)
+        return [_event(raw) for raw in [*gap, *fresh] if json.loads(raw)["a"] >= from_id]
+
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lanjut",
+        "--resume",
+        klines=range(104, 110),
+        minute=104.5,
+        hypothesis=False,
+        trades=trade_network(FakeConnection([*fresh, Hang()])),
+        fetch_trades=fetch_trades,
+    )
+    assert code == 0, text
+    assert calls[0] == last + 1  # REST menambal dari id sesudah yang tersimpan
+    rows = read_lines(folder / "flow.jsonl")[len(stored) :]
+    resumed = {row["open_time"]: row for row in rows}
+    # Menit 103 dilanjutkan (digabung dengan yang tersimpan), bukan ditimpa; tidak sebagian, tidak terbuka.
+    again = resumed[T0 + 103 * MINUTE]
+    assert again["partial"] is False and "open" not in again
+    assert (again["first_id"], again["last_id"], again["trades"]) == (7, 10, 4)
+    assert sum(again["buy"]) + sum(again["sell"]) == pytest.approx(1.0)
+    assert resumed[T0 + 104 * MINUTE]["partial"] is False and resumed[T0 + 105 * MINUTE]["partial"] is False
+    assert "flow_gap" not in _kinds(folder)
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert live["flow"]["late"] == 0
+
+
+def test_trade_gap_is_journaled_and_marks_the_minutes(tmp_path):
+    deals = _deals(1, range(100, 102))
+
+    def broken(from_id):
+        raise OSError("REST mati")
+
+    # Lubang terjadi saat stream punya id terakhir lalu transaksi berikutnya melompat: buat sesi dulu.
+    code, _, folder = paper_flow(
+        tmp_path, "lubang", klines=range(100, 103), trades=trade_network(FakeConnection([*deals, Hang()]))
+    )
+    assert code == 0
+    last = SessionStore(folder).last_flow_id()
+    jump = [_deal(last + 50, 103), _deal(last + 51, 104), _deal(last + 52, 105)]
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lubang",
+        "--resume",
+        klines=range(103, 108),
+        minute=103.5,
+        hypothesis=False,
+        trades=trade_network(FakeConnection([*jump, Hang()])),
+        fetch_trades=broken,
+    )
+    assert code == 0, text
+    (gap,) = [row for row in read_lines(folder / "journal.jsonl") if row["type"] == "flow_gap"]
+    assert gap["after_id"] == last and gap["before_id"] == last + 50
+    assert gap["end_ms"] == T0 + 103 * MINUTE + last + 50
+    rows = {row["open_time"]: row for row in read_lines(folder / "flow.jsonl")}
+    assert rows[T0 + 103 * MINUTE]["partial"] is True  # menit yang memuat akhir lubang
+    assert rows[T0 + 104 * MINUTE]["partial"] is False  # menit sesudahnya lengkap
+
+
+class _Refused(Exception):
+    status_code = 451
+
+
+def test_failed_trade_stream_does_not_change_the_session(tmp_path):
+    code, text, folder = paper_flow(
+        tmp_path, "tolak", klines=range(100, 300), trades=trade_network(_Refused("wilayah"))
+    )
+    _, _, plain = paper(tmp_path, "biasa", script=range(100, 300))
+    assert code == 0, text
+    assert "[footprint] stream transaksi berhenti (StreamBlockedError:" in text and "Sesi tetap jalan" in text
+    (stopped,) = [row for row in read_lines(folder / "journal.jsonl") if row["type"] == "flow_stopped"]
+    assert "StreamBlockedError" in stopped["error"] and "451" in stopped["error"]
+    assert _final(folder) == _final(plain)  # engine tidak terpengaruh
+    assert not (folder / "flow.jsonl").exists()
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert live["flow"]["connected"] is False and "StreamBlockedError" in live["flow"]["error"]
+
+
+def test_no_footprint_and_injected_kline_connection_never_open_the_trade_stream(tmp_path):
+    def forbidden(url):
+        raise AssertionError("stream transaksi tidak boleh dibuka")
+
+    code, _, folder = paper_flow(tmp_path, "mati", "--no-footprint", klines=range(100, 110), trades=forbidden)
+    assert code == 0
+    assert not (folder / "flow.jsonl").exists()
+    assert not any(kind.startswith("flow_") for kind in _kinds(folder))
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert "flow" not in live and "forming_flow" not in live
+
+    # Koneksi kline disuntikkan tanpa koneksi transaksi: jalur Footprint tidak dibuka (tanpa jaringan).
+    code, _, folder = paper(tmp_path, "lama", script=range(100, 110))
+    assert code == 0 and not (folder / "flow.jsonl").exists()
+    assert not any(kind.startswith("flow_") for kind in _kinds(folder))
+    assert "flow" not in json.loads((folder / "live.json").read_text(encoding="utf-8"))
+
+    # Tanpa denyut tidak ada jalur Footprint (menit berjalan dikirim lewat live.json).
+    code, _, folder = paper_flow(
+        tmp_path, "sunyi", "--heartbeat-seconds", "0", klines=range(100, 110), trades=forbidden
+    )
+    assert code == 0 and not (folder / "flow.jsonl").exists()
+    assert build_parser().parse_args(["--mode", "paper", "--strategy", "x", "--tf", "5"]).no_footprint is False
+
+
+def test_demo_trade_flow_matches_the_base_candles(tmp_path):
+    code, text, folder = demo(tmp_path, "fp")
+    assert code == 0, text
+    assert "[footprint] stream transaksi tersambung" in text
+    base = {row["open_time"]: row for row in read_lines(folder / "base.jsonl")}
+    rows = read_lines(folder / "flow.jsonl")
+    live_minutes = [t for t in base if t >= T0 + 100 * MINUTE]
+    assert len(live_minutes) == 60
+    # Semua menit live tertulis, termasuk menit terakhir (ditulis saat sesi ditutup). Jam demo sudah lewat
+    # akhir menit itu, jadi barisnya tidak `open`.
+    assert [row["open_time"] for row in rows] == live_minutes
+    assert not any("open" in row for row in rows)
+    assert rows[0]["partial"] is True and not any(row["partial"] for row in rows[1:])
+    checked = 0
+    for row in rows:
+        if row["partial"]:
+            continue
+        candle = base[row["open_time"]]
+        # Tiap baris harga dibulatkan 6 desimal saat ditulis, jadi selisih kecil per baris terkumpul.
+        tolerance = 1e-6 * (len(row["prices"]) + 1)
+        assert sum(row["buy"]) + sum(row["sell"]) == pytest.approx(candle["volume"], abs=tolerance)
+        assert sum(row["buy"]) == pytest.approx(candle["taker_buy_base"], abs=tolerance)
+        assert min(row["prices"]) >= math.floor(candle["low"]) and max(row["prices"]) <= math.ceil(candle["high"]) + 1
+        checked += 1
+    assert checked == 59
+    assert "flow_gap" not in _kinds(folder) and "flow_stopped" not in _kinds(folder)
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert live["flow"]["late"] == 0 and live["flow"]["error"] == ""
+    assert live["flow"]["minutes"] == 60 and live["flow"]["unsaved"] == 0
+
+
+def test_demo_footprint_keeps_the_candles_of_a_demo_without_it(tmp_path):
+    _, _, a = demo(tmp_path, "dengan")
+    _, _, b = demo(tmp_path, "tanpa", "--no-footprint")
+    assert (a / "bars.jsonl").read_text() == (b / "bars.jsonl").read_text()
+    assert (a / "base.jsonl").read_text() == (b / "base.jsonl").read_text()
+    assert (a / "flow.jsonl").exists() and not (b / "flow.jsonl").exists()
+
+
+# ---------------------------------------------------------------------- TradeFlow langsung
+def _trade_flow(tmp_path, attempts, *, fetch=None, last_trade_id=None, clock=None):
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.trade_flow import FlowBuilder
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.trade_stream import TradeStream
+
+    clock = clock or FakeClock(T0 + 100 * MINUTE)
+    lines: list[str] = []
+    stream = TradeStream(
+        "BTCUSDT",
+        last_trade_id=last_trade_id,
+        connect=trade_network(*attempts),
+        fetch_trades=fetch or (lambda from_id: []),
+        max_retries=0,
+        max_backfill_pages=0 if fetch is None else 20,
+        now=clock,
+        sleep=clock.sleep,
+    )
+    flow = cli.TradeFlow(
+        stream, FlowBuilder(first_partial=last_trade_id is None), SessionStore(tmp_path / "s"), lines.append, clock
+    )
+    return flow, lines
+
+
+def test_trade_flow_run_writes_rows_journals_gaps_and_stops_without_raising(tmp_path):
+    deals = [_deal(5, 100), _deal(6, 100, seller=True), _deal(9, 101), _deal(10, 102)]
+    flow, lines = _trade_flow(tmp_path, [FakeConnection(deals)], last_trade_id=2)  # 3-4 hilang, REST tidak dipakai
+    asyncio.run(flow.run())  # koneksi habis lalu max_retries terlewati: berhenti tanpa exception
+    rows = read_lines(flow.store.flow_path)
+    assert [row["open_time"] for row in rows] == [T0 + m * MINUTE for m in (100, 101, 102)]
+    assert [row["partial"] for row in rows] == [True, False, False]  # hanya menit yang memuat akhir lubang
+    # Stream berhenti di tengah menit 102: menit itu tetap ditulis, ditandai terbuka (tidak lengkap).
+    assert [row.get("open", False) for row in rows] == [False, False, True]
+    assert flow.written == 3
+    journal = read_lines(flow.store.journal_path)
+    gap = next(row for row in journal if row["type"] == "flow_gap")
+    assert (gap["after_id"], gap["before_id"], gap["end_ms"]) == (2, 5, T0 + 100 * MINUTE + 5)
+    assert journal[-1]["type"] == "flow_stopped" and journal[-1]["error"].startswith("StreamError: ")
+    assert flow.error == journal[-1]["error"]
+    assert lines[-1].startswith("[footprint] stream transaksi berhenti (StreamError: ")
+    assert flow.payload() == {
+        "connected": False,
+        "reconnects": 0,
+        "backfilled": 0,
+        "gaps": 1,
+        "late": 0,
+        "minutes": 3,
+        "unsaved": 0,
+        "last_trade_ms": T0 + 102 * MINUTE + 10,
+        "error": flow.error,
+    }
+    assert flow.builder.forming() is None
+    flow.close()  # menit berjalan sudah ditulis oleh run: tidak ada baris ganda
+    assert len(read_lines(flow.store.flow_path)) == 3
+
+
+@pytest.mark.parametrize("error", [_Refused("wilayah"), RuntimeError("aneh")])
+def test_trade_flow_run_swallows_any_stream_error(tmp_path, error):
+    flow, lines = _trade_flow(tmp_path, [error])
+    asyncio.run(flow.run())
+    assert flow.error.startswith(("StreamBlockedError", "StreamError"))
+    (stopped,) = [row for row in read_lines(flow.store.journal_path) if row["type"] == "flow_stopped"]
+    assert stopped["error"] == flow.error and "Sesi tetap jalan" in lines[-1]
+
+
+def test_trade_flow_run_survives_unexpected_errors_inside_the_loop(tmp_path, monkeypatch):
+    flow, _ = _trade_flow(tmp_path, [FakeConnection([_deal(1, 100), Hang()])])
+
+    def explode(event):
+        raise KeyError("rusak")
+
+    monkeypatch.setattr(flow.builder, "add", explode)
+    asyncio.run(flow.run())
+    assert flow.error == "KeyError: 'rusak'"
+    assert read_lines(flow.store.journal_path)[-1]["type"] == "flow_stopped"
+
+
+def test_trade_flow_survives_write_errors(tmp_path, monkeypatch):
+    flow, _ = _trade_flow(tmp_path, [FakeConnection([_deal(1, 100), _deal(2, 101), _deal(3, 102)])])
+
+    def full(rows):
+        raise OSError("disk penuh")
+
+    monkeypatch.setattr(flow.store, "append_flow", full)
+    monkeypatch.setattr(flow.store, "log", lambda *a, **k: (_ for _ in ()).throw(OSError("disk penuh")))
+    asyncio.run(flow.run())  # tidak melempar walau file dan buku harian tidak bisa ditulis
+    assert flow.error.startswith("StreamError")
+    assert flow.builder.closed == 3 and flow.written == 0 and flow.unsaved == 3
+    assert flow.payload()["minutes"] == 0 and flow.payload()["unsaved"] == 3
+
+
+def test_trade_flow_tick_closes_minutes_by_the_clock(tmp_path):
+    clock = FakeClock(T0 + 100 * MINUTE)
+    flow, _ = _trade_flow(tmp_path, [], clock=clock)
+    flow.stream.connected = flow.stream.settled = True  # stream utuh: menit boleh ditutup oleh jam
+    flow.tick()  # belum ada apa-apa
+    assert not flow.store.flow_path.exists()
+    flow.builder.add(_event(_deal(1, 100)))
+    clock.advance(61.999)
+    flow.tick()
+    assert not flow.store.flow_path.exists()
+    clock.advance(0.001)
+    flow.tick()
+    assert [row["open_time"] for row in read_lines(flow.store.flow_path)] == [T0 + 100 * MINUTE]
+    assert flow.written == 1 and flow.payload()["minutes"] == 1
+    flow.stream.connected = False
+    assert flow.payload()["connected"] is False
+
+
+def test_live_payload_carries_flow_status_and_the_forming_minute(tmp_path):
+    flow, _ = _trade_flow(tmp_path, [])
+    flow.builder.add(_event(_deal(1, 100, price=42_000.5)))
+    flow.stream.connected = True
+    engine, stream = _payload_parts()
+    payload = live_payload(engine, stream, 7, flow=flow)
+    assert payload["flow"] == flow.payload() and payload["flow"]["connected"] is True
+    # Stream belum utuh (belum ada transaksi yang diperiksa): menit berjalan ditandai terbuka.
+    assert payload["forming_flow"] == {**flow.builder.forming(), "open": True}
+    assert payload["forming_flow"]["prices"] == [42_001] and payload["forming_flow"]["partial"] is True
+    flow.stream.settled = True
+    assert live_payload(engine, stream, 7, flow=flow)["forming_flow"] == flow.builder.forming()
+    assert "open" not in flow.builder.forming()
+    stopped = live_payload(engine, stream, 7, running=False, flow=flow)
+    assert stopped["forming_flow"] is None and stopped["flow"]["minutes"] == 0
+    flow.error = "berhenti"
+    assert live_payload(engine, stream, 7, flow=flow)["flow"]["connected"] is False
+    assert "flow" not in live_payload(engine, stream, 7)
+
+
+def test_trade_flow_run_reports_a_stream_that_simply_ends(tmp_path, monkeypatch):
+    flow, lines = _trade_flow(tmp_path, [])
+
+    async def nothing():
+        return
+        yield
+
+    monkeypatch.setattr(flow.stream, "events", nothing)
+    asyncio.run(flow.run())
+    assert flow.error == "stream transaksi selesai"
+    assert read_lines(flow.store.journal_path)[-1] == {
+        "type": "flow_stopped",
+        "time_ms": T0 + 100 * MINUTE,
+        "error": "stream transaksi selesai",
+    }
+    assert "stream transaksi selesai" in lines[-1]
+
+
+# ---------------------------------------------------------------------- TradeFlow: utuh, tutup, tulis gagal
+def _deal_at(k, ms, quantity, *, seller=False, price=100.0):
+    """aggTrade buatan id `k` pada T0 + `ms` (bukan per menit seperti `_deal`)."""
+    return json.dumps(
+        {
+            "e": "aggTrade",
+            "E": T0 + ms,
+            "s": "BTCUSDT",
+            "a": k,
+            "p": str(price),
+            "q": str(quantity),
+            "f": k,
+            "l": k,
+            "T": T0 + ms,
+            "m": seller,
+        }
+    )
+
+
+def test_reconnect_backfill_completes_the_minute_that_was_open_when_the_line_dropped(tmp_path):
+    """Skenario peninjau: putus di detik 55, jam lewat akhir menit, tambalan REST datang setelah sambung ulang."""
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.trade_flow import FlowBuilder
+    from numora_quant._quant_core_calculation._4_execution_n_paper_trade.trade_stream import TradeStream
+
+    clock = FakeClock(T0 + 55_000)
+    seen = []
+
+    def fetch(from_id):
+        return [_event(_deal_at(2, 59_000, 1.0)), _event(_deal_at(3, 64_000, 0.5))]
+
+    stream = TradeStream(
+        "BTCUSDT",
+        last_trade_id=0,
+        connect=trade_network(
+            FakeConnection([_deal_at(1, 55_000, 999.0), ConnectionError("putus")]),
+            FakeConnection([_deal_at(3, 64_000, 0.5)]),
+        ),
+        fetch_trades=fetch,
+        max_retries=1,
+        now=clock,
+        sleep=None,
+    )
+    flow = cli.TradeFlow(stream, FlowBuilder(first_partial=False), SessionStore(tmp_path / "s"), seen.append, clock)
+
+    async def backoff(seconds):  # jeda sambung ulang: jam sampai detik 62 dan denyut berjalan
+        clock.t = (T0 + 62_000) / 1000.0
+        flow.tick()
+        assert not flow.store.flow_path.exists()  # stream tidak utuh: menit 0 tidak boleh ditutup jam
+        assert flow.forming()["open"] is True
+
+    stream._sleep = backoff
+    asyncio.run(flow.run())
+    rows = read_lines(flow.store.flow_path)
+    first = rows[0]
+    assert first["open_time"] == T0 and first["buy"] == [1000.0] and first["partial"] is False
+    assert "open" not in first and (first["first_id"], first["last_id"], first["trades"]) == (1, 2, 2)
+    assert flow.builder.late == 0 and stream.backfilled == 1 and stream.gaps == 0
+    assert rows[1]["open_time"] == T0 + MINUTE and rows[1]["open"] is True  # stream berhenti di menit 1
+
+
+@pytest.mark.parametrize(("connected", "settled"), [(False, True), (True, False), (False, False)])
+def test_trade_flow_tick_and_forming_wait_for_a_whole_stream(tmp_path, connected, settled):
+    clock = FakeClock(T0 + 100 * MINUTE)
+    flow, _ = _trade_flow(tmp_path, [], clock=clock)
+    flow.builder.add(_event(_deal(1, 100)))
+    flow.stream.connected, flow.stream.settled = connected, settled
+    clock.advance(600)
+    flow.tick()
+    assert not flow.store.flow_path.exists() and flow.builder.forming() is not None
+    assert flow.forming()["open"] is True
+    flow.stream.connected = flow.stream.settled = True
+    assert "open" not in flow.forming()
+    flow.tick()
+    assert [row["open_time"] for row in read_lines(flow.store.flow_path)] == [T0 + 100 * MINUTE]
+
+
+def test_trade_flow_tick_does_nothing_after_an_error_or_close(tmp_path):
+    clock = FakeClock(T0 + 100 * MINUTE)
+    flow, _ = _trade_flow(tmp_path, [], clock=clock)
+    flow.stream.connected = flow.stream.settled = True
+    flow.builder.add(_event(_deal(1, 100)))
+    clock.advance(600)
+    flow.error = "berhenti"
+    flow.tick()
+    assert not flow.store.flow_path.exists()
+    flow.error = ""
+    flow.close()  # menulis menit berjalan sekali
+    flow.builder.add(_event(_deal(2, 120)))
+    clock.advance(6000)
+    flow.tick()
+    flow.close()
+    assert [row["open_time"] for row in read_lines(flow.store.flow_path)] == [T0 + 100 * MINUTE]
+    assert flow.forming()["open_time"] == T0 + 120 * MINUTE  # menit sesudah close tidak pernah ditulis
+
+
+def test_trade_flow_forming_is_none_without_a_minute(tmp_path):
+    flow, _ = _trade_flow(tmp_path, [])
+    assert flow.forming() is None
+
+
+@pytest.mark.parametrize(
+    ("settled", "advance", "still_open"),
+    # Menit berakhir 60 detik setelah jam awal. Jeda bawaan 2 detik: sebelum itu transaksi terakhir menit ini
+    # masih bisa di jalan, jadi barisnya belum boleh dianggap lengkap.
+    [(True, 0.0, True), (True, 61.9, True), (True, 62.0, False), (False, 62.0, True)],
+)
+def test_trade_flow_close_writes_the_running_minute_once(tmp_path, settled, advance, still_open):
+    clock = FakeClock(T0 + 100 * MINUTE)
+    flow, _ = _trade_flow(tmp_path, [], clock=clock)
+    flow.stream.connected = True
+    flow.stream.settled = settled
+    flow.builder.add(_event(_deal(1, 100, quantity=0.75)))
+    clock.advance(advance)
+    flow.close()
+    flow.close()
+    (row,) = read_lines(flow.store.flow_path)
+    assert row.get("open", False) is still_open and row["buy"] == [0.75]
+    assert flow.written == 1 and flow.payload()["minutes"] == 1
+
+
+def test_trade_flow_close_without_trades_writes_nothing_and_survives_errors(tmp_path, monkeypatch):
+    flow, _ = _trade_flow(tmp_path, [])
+    flow.close()
+    assert not flow.store.flow_path.exists() and flow.written == 0
+    broken, _ = _trade_flow(tmp_path / "b", [])
+    broken.builder.add(_event(_deal(1, 100)))
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("aneh")
+
+    monkeypatch.setattr(broken.builder, "finish", explode)
+    broken.close()  # penutupan sesi tidak boleh terganggu
+    assert broken.written == 0
+
+
+def test_trade_flow_reports_unwritable_file_once(tmp_path, monkeypatch):
+    clock = FakeClock(T0 + 100 * MINUTE)
+    flow, lines = _trade_flow(tmp_path, [], clock=clock)
+    flow.stream.connected = flow.stream.settled = True
+    calls = []
+
+    def full(rows):
+        calls.append(len(rows))
+        raise OSError("disk penuh")
+
+    monkeypatch.setattr(flow.store, "append_flow", full)
+    for m in (100, 101, 102):
+        flow.builder.add(_event(_deal(m, m)))
+        clock.t = (T0 + (m + 1) * MINUTE + 5_000) / 1000.0
+        flow.tick()
+    assert calls == [1, 1, 1] and flow.unsaved == 3 and flow.written == 0
+    messages = [line for line in lines if line.startswith("[footprint] flow.jsonl tidak bisa ditulis")]
+    assert messages == ["[footprint] flow.jsonl tidak bisa ditulis (OSError: disk penuh). Sesi tetap jalan."]
+    failed = [row for row in read_lines(flow.store.journal_path) if row["type"] == "flow_write_failed"]
+    assert len(failed) == 1 and failed[0]["error"] == "OSError: disk penuh"
+    assert flow.payload()["unsaved"] == 3 and flow.payload()["minutes"] == 0
+    monkeypatch.setattr(flow.store, "append_flow", lambda rows: (_ for _ in ()).throw(ValueError("aneh")))
+    flow.builder.add(_event(_deal(103, 103)))
+    flow.close()
+    assert flow.unsaved == 4
+    assert sum(line.startswith("[footprint] flow.jsonl tidak bisa ditulis") for line in lines) == 1
+
+
+def test_trade_flow_drain_waits_for_pending_synthetic_trades(tmp_path):
+    flow, _ = _trade_flow(tmp_path, [])
+    asyncio.run(flow.drain())  # tanpa `pending`: langsung selesai
+    left = [5]
+
+    def pending():
+        left[0] = max(left[0] - 1, 0)
+        return left[0]
+
+    flow.pending = pending
+    asyncio.run(flow.drain())
+    assert left == [0]
+    endless = [0]
+
+    def never_empty():
+        endless[0] += 1
+        return 1
+
+    flow.pending = never_empty
+    asyncio.run(flow.drain())
+    assert endless[0] == cli._DRAIN_TURNS  # dibatasi, tidak menunggu selamanya
+    flow.error, endless[0] = "berhenti", 0
+    asyncio.run(flow.drain())
+    assert endless[0] == 0
+
+
+def test_trade_flow_run_writes_the_running_minute_open_when_the_stream_stops(tmp_path):
+    flow, lines = _trade_flow(tmp_path, [FakeConnection([_deal(1, 100), _deal(2, 100, seller=True)])])
+    flow.clock.advance(3600)  # jam jauh lewat akhir menit, tetapi stream berhenti: tetap tidak lengkap
+    asyncio.run(flow.run())
+    (row,) = read_lines(flow.store.flow_path)
+    assert row["open"] is True and row["buy"] == [0.25] and row["sell"] == [0.25]
+    assert flow.builder.forming() is None and flow.written == 1
+    assert lines[-1].startswith("[footprint] stream transaksi berhenti")
+
+
+# ---------------------------------------------------------------------- --resume dan penyiapan jalur
+def _first_session(tmp_path, name="lanjut"):
+    deals = _deals(1, range(100, 104))
+    code, _, folder = paper_flow(
+        tmp_path, name, klines=range(100, 105), trades=trade_network(FakeConnection([*deals, Hang()]))
+    )
+    assert code == 0
+    return folder
+
+
+@pytest.mark.parametrize(
+    "junk",
+    [
+        '{"open_time": 1, "last_id": 9',
+        '{"last_id":' + "9" * 4301 + "}",
+        "[" * 50_000 + "]" * 50_000,
+        '{"open_time": 1704067200001, "prices": [1], "buy": [1], "sell": [0], "last_id": 99}',
+        '{"open_time": 1704067200000, "prices": [100], "buy": [1e999], "sell": [0], "last_id": 99}',
+    ],
+)
+def test_resume_survives_broken_or_giant_flow_lines(tmp_path, junk):
+    folder = _first_session(tmp_path)
+    with (folder / "flow.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(junk + "\n")
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lanjut",
+        "--resume",
+        klines=range(104, 108),
+        minute=104.5,
+        hypothesis=False,
+        trades=trade_network(FakeConnection([_deal(30, 105), Hang()])),
+        fetch_trades=lambda from_id: [],
+    )
+    assert code == 0, text
+    assert "tidak bisa disiapkan" not in text
+
+
+def test_resume_of_a_complete_minute_does_not_downgrade_it_when_the_stream_fails(tmp_path):
+    folder = _first_session(tmp_path)
+    path = folder / "flow.jsonl"
+    rows = read_lines(path)
+    rows[-1].pop("open")  # menit terakhir tersimpan lengkap
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lanjut",
+        "--resume",
+        klines=range(104, 108),
+        minute=104.5,
+        hypothesis=False,
+        trades=trade_network(_Refused("wilayah")),
+    )
+    assert code == 0, text
+    after = read_lines(path)
+    assert after == rows  # tidak ada baris `open` baru
+    assert after[-1]["partial"] is False and "open" not in after[-1]
+
+
+def test_flow_setup_failure_runs_the_session_without_footprint(tmp_path, monkeypatch):
+    def broken(self):
+        raise RuntimeError("rusak")
+
+    monkeypatch.setattr(SessionStore, "last_flow_row", broken)
+    folder = _first_session(tmp_path)
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lanjut",
+        "--resume",
+        klines=range(104, 108),
+        minute=104.5,
+        hypothesis=False,
+        trades=trade_network(FakeConnection([_deal(30, 105), Hang()])),
+    )
+    assert code == 0, text
+    assert "[footprint] jalur Footprint tidak bisa disiapkan (RuntimeError: rusak). Sesi jalan tanpa itu." in text
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    assert "flow" not in live
+
+
+def test_resume_with_an_unusable_last_row_starts_a_fresh_partial_stream(tmp_path):
+    folder = _first_session(tmp_path)
+    with (folder / "flow.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps({"open_time": T0 + 104 * MINUTE + 1, "prices": [1], "buy": [1], "sell": [0], "last_id": 50})
+            + "\n"
+        )
+    calls = []
+
+    def fetch(from_id):
+        calls.append(from_id)
+        return []
+
+    code, text, _ = paper_flow(
+        tmp_path,
+        "lanjut",
+        "--resume",
+        klines=range(104, 108),
+        minute=104.5,
+        hypothesis=False,
+        trades=trade_network(FakeConnection([_deal(60, 105), _deal(61, 106), Hang()])),
+        fetch_trades=fetch,
+    )
+    assert code == 0, text
+    assert calls == []  # baris terakhir tidak bisa dilanjutkan: stream mulai baru tanpa tambalan
+    new = [row for row in read_lines(folder / "flow.jsonl") if row.get("first_id") == 60]
+    assert new and new[0]["partial"] is True
