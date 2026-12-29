@@ -1,10 +1,13 @@
 # Binance: fakta yang dipakai kode dan sumbernya
 
-Semua angka di halaman ini diambil dari dokumentasi resmi Binance pada **29 Des 2026**. Binance mengubah
+Semua angka di halaman ini diambil dari dokumentasi resmi Binance pada **29 Des 2026** (bagian order
+bertanda tangan: **30 Des 2026**). Binance mengubah
 detailnya dari waktu ke waktu, jadi cek ulang tautannya sebelum mengubah `io/binance_endpoints.py`
 (konstanta `CHECKED_ON` di file itu mencatat tanggal pengecekan terakhir).
 
-Kode di M1 hanya memakai endpoint publik. Tidak ada API key yang dibaca, diminta, atau disimpan.
+Kode di M1 hanya memakai endpoint publik. Tidak ada API key yang dibaca, diminta, atau disimpan. Satu-satunya
+kode yang membaca kunci adalah `io/binance_signed.py` (M6 bagian 2): kunci TESTNET dari environment variable
+`BINANCE_TESTNET_API_KEY` dan `BINANCE_TESTNET_API_SECRET`, dan hanya dikirim ke alamat testnet.
 
 ## Alamat
 
@@ -165,6 +168,52 @@ bentuk; pembulatan qty memakai aturan futures, yang hasilnya sama selama `minQty
 Sumber: [Exchange Information](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Exchange-Information),
 [Common Definition](https://developers.binance.com/docs/derivatives/usds-margined-futures/common-definition),
 [Spot Filters](https://developers.binance.com/docs/binance-spot-api-docs/filters).
+
+## Order bertanda tangan ke testnet (M6 bagian 2)
+
+Dicek 30 Des 2026. Dipakai `io/binance_signed.py` dan `_4_execution_n_paper_trade/exchange_mirror.py`.
+Panduan pemakaian: `docs/TESTNET.md`.
+
+| Hal | Fakta | Dipakai untuk |
+|---|---|---|
+| Alamat REST testnet | `https://demo-fapi.binance.com` | Satu-satunya tujuan permintaan bertanda tangan; ditulis tetap di kode |
+| Kunci | Dibuat di Binance Demo Trading, menu API Management; terpisah dari kunci akun asli | `load_credentials` |
+| Tanda tangan | HMAC SHA256 atas seluruh parameter; `signature` di ujung; header `X-MBX-APIKEY` | `sign`, `_url` |
+| Waktu | `timestamp` wajib; `recvWindow` bawaan 5000 ms, paling besar 60000; kode -1021 = jam terlalu jauh | `sync_time`, sinkron ulang sekali |
+| Kirim order | `POST /fapi/v1/order`, `type=MARKET`, `quantity`, `newClientOrderId` (pola `^[\.A-Z\:/a-z0-9_-]{1,36}$`), `reduceOnly`, `newOrderRespType=RESULT` | `market_order` |
+| Jawaban kirim order | Tidak lagi memuat `avgPrice` dan `cumQuote` (berlaku penuh 30 Jun 2026) | Harga rata-rata dibaca lewat `GET /fapi/v1/order` |
+| Cari order | `GET /fapi/v1/order` dengan `origClientOrderId`; kode -2013 = order tidak ada | `find_order` |
+| Posisi | `GET /fapi/v3/positionRisk`; hanya mengembalikan simbol yang punya posisi atau order terbuka | `position_amount` |
+| Saldo | `GET /fapi/v3/balance`, kolom `availableBalance` | `available_balance` |
+| Mode posisi | `GET /fapi/v1/positionSide/dual`; `true` = hedge | Sesi ditolak bila hedge |
+| Order terbuka | `GET /fapi/v1/openOrders` dan `GET /fapi/v1/openAlgoOrders` | `open_order_count` |
+| Order bersyarat | STOP_MARKET dan sejenisnya pindah ke Algo Order API sejak 9 Des 2025 (kode -4120 di endpoint lama) | Belum dipakai; alasan belum ada stop di bursa |
+| Batas order | 300 per 10 detik dan 1200 per menit, dibagi bersama; header `X-MBX-ORDER-COUNT-*` | Hanya dicatat (`order_count_10s`, `order_count_1m`) |
+| HTTP 503, tiga macam | "Unknown error, please check your request or try again later." = nasib TIDAK DIKETAHUI; "Service Unavailable." = pasti gagal; kode -1008 = pasti gagal | Yang pertama tidak dikirim ulang; dua lainnya dicoba lagi |
+| Kode -1007 | Timeout dari mesin order; status tidak diketahui | Tidak dikirim ulang, ditanyakan |
+| Kode -1008 | Permintaan ditolak karena beban; pasti tidak dijalankan | Dicoba lagi |
+| HTTP 429 dan 418 | 429 = batas laju (header `Retry-After`); 418 = IP diblokir | 429 pada order tidak dikirim ulang; 418 berhenti |
+| `MIN_NOTIONAL` futures | Dihitung dengan mark price, bukan harga order | Order bisa ditolak bursa (kode -4164) walau lolos risk engine; cermin berhenti |
+
+Keputusan kode yang lebih ketat dari dokumentasi: semua HTTP 5xx dan 408 pada pengiriman order yang bukan
+"pasti gagal" di atas (termasuk halaman gateway yang bukan JSON, dan kode -1001 "Internal error") serta kode
+-1006 diperlakukan sebagai nasib tidak diketahui.
+
+Belum bisa dipastikan dari dokumentasi (perlu uji di mesin pemilik): apakah Algo Order API berlaku di Demo
+Trading, nilai filter BTCUSDT di Demo Trading, dan kode error bila kunci akun asli dipakai di alamat testnet.
+Binance menyatakan harga dan eksekusi Demo Trading bisa berbeda dari pasar asli, dan saldo virtualnya bisa
+direset.
+
+Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
+[REST API Trade](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade),
+[REST API Account](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account),
+[Important CM-UM Integration Notice](https://developers.binance.com/en/docs/products/derivatives-trading-coin-futures/Important-CM-UM-Integration-Notice),
+[Change Log](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/change-log),
+[Error Code](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code),
+[Common Definition](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/common-definition),
+[Quick Start](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/quick-start),
+[FAQ Demo Trading](https://www.binance.com/en/support/faq/detail/9be58f73e5e14338809e3b705b9687dd),
+[FAQ kunci API Demo Trading](https://www.binance.com/en/support/faq/detail/ab78f9a1b8824cf0a106b4229c76496d).
 
 ## Pipeline data
 

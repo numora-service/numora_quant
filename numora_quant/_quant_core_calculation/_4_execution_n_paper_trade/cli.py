@@ -17,7 +17,9 @@ import contextlib
 import json
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,14 @@ import numpy as np
 from .._1_data_n_research.features.incremental.bar import Bar
 from .._1_data_n_research.io.binance_client import BinanceRestClient, DataSourceError
 from .._1_data_n_research.io.binance_endpoints import INTERVAL_MS
+from .._1_data_n_research.io.binance_signed import (
+    CredentialsError,
+    LiveTradingBlocked,
+    SignedClient,
+    load_credentials,
+)
+from .._2_strategy.risk.filters import fetch_symbol_filters
+from .._2_strategy.risk.models import SymbolFilters
 from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
 from .._2_strategy.strategies.base import StrategySpec
 from .._3_backtest_n_optimizing.bars import DEFAULT_DATA_DIR, BarError, load_bars, resample_minutes
@@ -54,13 +64,15 @@ from .engine import (
     EngineStateError,
     LiveEngine,
 )
+from .exchange_mirror import ORDERS_FILE, Exchange, ExchangeMirror, MirrorError
 from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
 from .replay import RecordingConnection, ReplayFinished, replay_bars
 from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
 from .trade_flow import DEFAULT_GRACE_MS, FlowBuilder
 from .trade_stream import FetchTrades, TradeGap, TradeStream
 
-MODES = ("replay", "paper", "parity", "demo")
+MODES = ("replay", "paper", "parity", "demo", "testnet")
+TESTNET_MARKET = "futures_testnet"
 LIVE_VERSION = 1
 DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
 DEMO_MAX_MINUTES = 10.0
@@ -74,15 +86,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="run_live",
         description="Live engine Numora: replay candle tersimpan, sesi paper di data langsung, cek paritas, atau "
-        "demo dengan candle buatan (untuk melihat halaman Execution tanpa Binance). Tidak ada order sungguhan "
-        "di mode mana pun.",
+        "demo dengan candle buatan (untuk melihat halaman Execution tanpa Binance), atau sesi testnet (order "
+        "uang mainan ke Binance Demo Trading). Tidak ada order sungguhan di mode mana pun.",
     )
     p.add_argument("--mode", required=True, choices=MODES)
     p.add_argument("--strategy", required=True, help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}")
     p.add_argument("--hypothesis", default="", help="Wajib untuk replay dan sesi paper baru. Ditulis sebelum diuji")
     p.add_argument("--family", default=None, help="Keluarga hipotesis. Kosong = nama strategi")
     p.add_argument("--symbol", default="BTCUSDT")
-    p.add_argument("--market", default="futures", choices=PAPER_MARKETS)
+    p.add_argument(
+        "--market", default=None, choices=PAPER_MARKETS, help="Bawaan futures; mode testnet selalu futures_testnet"
+    )
     p.add_argument("--tf", type=int, required=True, help="Timeframe strategi dalam menit, angka bebas")
     p.add_argument(
         "--base-minutes",
@@ -123,6 +137,22 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=1.0,
         help="Jeda penulisan live.json (candle yang sedang berjalan, untuk chart live). 0 = tidak ditulis",
+    )
+
+    t = p.add_argument_group(
+        "testnet: sesi paper yang tiap masuk dan keluarnya juga dikirim sebagai order MARKET ke Binance Demo "
+        "Trading (uang mainan). Kunci dibaca dari BINANCE_TESTNET_API_KEY dan BINANCE_TESTNET_API_SECRET"
+    )
+    t.add_argument(
+        "--adopt-position",
+        action="store_true",
+        help="Saat --resume: pakai posisi di akun testnet sebagai catatan bila berbeda dari catatan sesi",
+    )
+    t.add_argument(
+        "--reconcile-seconds",
+        type=float,
+        default=60.0,
+        help="Jeda pencocokan posisi akun testnet dengan catatan sesi. 0 = hanya sesudah tiap order. Bawaan 60",
     )
 
     m = p.add_argument_group("demo: candle buatan, bukan data pasar dan bukan pengujian strategi")
@@ -365,7 +395,7 @@ def _describe(event: dict[str, Any]) -> str | None:
     return None
 
 
-def _summary_lines(engine: LiveEngine) -> list[str]:
+def _summary_lines(engine: LiveEngine, *, testnet: bool = False) -> list[str]:
     result = engine.result()
     trades = result.trades
     costs = float((trades["fees"] + trades["slippage_cost"] + trades["funding"]).sum()) if len(trades) else 0.0
@@ -385,7 +415,10 @@ def _summary_lines(engine: LiveEngine) -> list[str]:
         f"Ekuitas terakhir         : {status['equity']:.4f} (awal {engine.config.initial_equity:.2f})",
         f"Posisi terbuka           : {held}",
         f"Order ditolak            : {sum(engine.rejections.values())} {dict(engine.rejections) or ''}".rstrip(),
-        "Ini akun tiruan: tidak ada order yang dikirim ke bursa. Angka di atas belum tentu sama dengan hasil nyata.",
+        "Angka di atas milik akun paper. Order uang mainan dikirim ke Binance Demo Trading; tidak ada order sungguhan."
+        if testnet
+        else "Ini akun tiruan: tidak ada order yang dikirim ke bursa. Angka di atas belum tentu sama dengan hasil "
+        "nyata.",
     ]
 
 
@@ -525,6 +558,7 @@ def live_payload(
     running: bool = True,
     reason: str = "",
     flow: TradeFlow | None = None,
+    mirror: ExchangeMirror | None = None,
 ) -> dict[str, Any]:
     """Isi `live.json`: denyut untuk chart live dan panel status. Hanya untuk ditampilkan.
 
@@ -535,7 +569,8 @@ def live_payload(
     dan tidak pernah dipakai engine mengambil keputusan.
 
     Bila jalur Footprint aktif, `flow` berisi status stream transaksinya dan `forming_flow` berisi ringkasan
-    transaksi menit yang sedang berjalan (belum ditulis ke `flow.jsonl`).
+    transaksi menit yang sedang berjalan (belum ditulis ke `flow.jsonl`). Di sesi testnet, `exchange` berisi
+    keadaan cermin order (posisi menurut catatan dan menurut bursa, jumlah order, alasan berhenti).
     """
     base = stream.forming
     last = engine.last_base_time
@@ -561,6 +596,8 @@ def live_payload(
     extra: dict[str, Any] = {}
     if flow is not None:
         extra = {"flow": flow.payload(), "forming_flow": flow.forming() if running else None}
+    if mirror is not None:
+        extra["exchange"] = mirror.payload()
     return {
         "version": LIVE_VERSION,
         "running": running,
@@ -587,10 +624,13 @@ def _beat(
     running: bool = True,
     reason: str = "",
     flow: TradeFlow | None = None,
+    mirror: ExchangeMirror | None = None,
 ) -> None:
     """Tulis `live.json`. Gagal menulis tidak boleh menghentikan sesi: file ini hanya untuk layar."""
     with contextlib.suppress(OSError, ValueError):
-        store.write_live(live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason, flow=flow))
+        store.write_live(
+            live_payload(engine, stream, int(clock() * 1000), running=running, reason=reason, flow=flow, mirror=mirror)
+        )
 
 
 def _keep_base(store: SessionStore, bar: Bar, equity: float | None = None) -> None:
@@ -633,6 +673,8 @@ async def _paper_loop(
     clock: Callable[[], float] = time.time,
     heartbeat_seconds: float = 0.0,
     flow: TradeFlow | None = None,
+    mirror: ExchangeMirror | None = None,
+    reconcile_seconds: float = 0.0,
 ) -> str:
     """Putaran sesi paper. Mengembalikan alasan berhenti.
 
@@ -641,14 +683,27 @@ async def _paper_loop(
 
     `flow` adalah jalur Footprint (stream transaksi). Ia berjalan sebagai tugas terpisah; berhentinya jalur itu
     tidak menghentikan putaran ini.
+
+    `mirror` adalah cermin order testnet. Kejadian tiap candle diserahkan kepadanya SETELAH keadaan engine
+    disimpan, di thread terpisah supaya permintaan ke bursa tidak membekukan stream. Posisi akun testnet
+    dicocokkan dengan catatan tiap `reconcile_seconds`.
     """
     beating = heartbeat_seconds > 0
+
+    async def checker() -> None:
+        assert mirror is not None
+        while True:
+            await asyncio.sleep(reconcile_seconds)
+            try:
+                await asyncio.to_thread(mirror.reconcile)
+            except Exception as exc:  # pencocokan gagal tidak boleh menghentikan sesi
+                out(f"[testnet] pencocokan posisi gagal ({type(exc).__name__}: {exc}).")
 
     async def ticker() -> None:
         while True:
             if flow is not None:
                 flow.tick()
-            _beat(engine, store, stream, clock, flow=flow)
+            _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
             await asyncio.sleep(heartbeat_seconds)
 
     async def pump() -> None:
@@ -657,7 +712,7 @@ async def _paper_loop(
             _keep_base(store, bar, engine.status()["equity"])  # ekuitas setelah candle ini diproses
             store.save(engine, events)
             if beating:
-                _beat(engine, store, stream, clock, flow=flow)
+                _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
             for event in events:
                 line = _describe(event)
                 if line is None:
@@ -666,9 +721,15 @@ async def _paper_loop(
                     held = engine.status()["position"]
                     line += "; posisi " + ("tidak ada" if held is None else f"{held['side']} qty {held['qty']}")
                 out(line)
+            if mirror is not None and any(event.get("type") in (EVENT_ENTRY, EVENT_EXIT) for event in events):
+                # Keadaan engine sudah tersimpan di atas. Order dikirim di thread lain supaya stream tidak beku.
+                await asyncio.to_thread(mirror.handle, events)
+                if beating:
+                    _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
 
     task = asyncio.create_task(ticker()) if beating else None
     reader = asyncio.create_task(flow.run()) if flow is not None else None
+    watcher = asyncio.create_task(checker()) if mirror is not None and reconcile_seconds > 0 else None
     try:
         async with asyncio.timeout(max_seconds):
             await pump()
@@ -679,9 +740,13 @@ async def _paper_loop(
     except ReplayFinished:
         return "rekaman pesan habis"
     finally:
+        if mirror is not None:
+            # Thread order yang masih berjalan tidak bisa dibatalkan; ia diselesaikan `asyncio.run` sebelum
+            # kembali. Tanda ini memastikan thread itu tidak membuka posisi baru setelah sesi berhenti.
+            mirror.stop_opening("sesi berhenti")
         if flow is not None:
             await flow.drain()
-        for job in (task, reader):
+        for job in (task, reader, watcher):
             if job is not None:
                 job.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -689,6 +754,43 @@ async def _paper_loop(
         if flow is not None:
             flow.close()
     return "stream selesai"
+
+
+def _testnet_filters(symbol: str) -> SymbolFilters:
+    """Aturan ukuran order MARKET simbol ini di bursa testnet (`exchangeInfo`, tanpa kunci)."""
+    return fetch_symbol_filters(symbol, market=TESTNET_MARKET, order_kind="MARKET")
+
+
+def _apply_exchange_filters(args: argparse.Namespace, rules: SymbolFilters) -> None:
+    """Pakai aturan ukuran order dari bursa testnet; argumen yang diisi tangan harus sama dengannya.
+
+    Order yang ukurannya dihitung dengan aturan yang salah akan ditolak bursa, jadi perbedaan dihentikan di sini.
+    """
+    official = {"step": rules.step_size, "min_qty": rules.min_qty, "min_notional": rules.min_notional}
+    if args.filters_file is not None:
+        given = _filters(args)
+        mine = {"step": given.step_size, "min_qty": given.min_qty, "min_notional": given.min_notional}
+    else:
+        mine = {}
+        for name, value in official.items():
+            raw = getattr(args, name)
+            if raw is None:
+                setattr(args, name, format(value, "f"))
+            else:
+                try:
+                    mine[name] = Decimal(raw)
+                except InvalidOperation:
+                    raise ValueError(f"--{name.replace('_', '-')} harus angka, bukan {raw!r}") from None
+    wrong = [
+        f"--{name.replace('_', '-')} {format(value, 'f')} (bursa: {format(official[name], 'f')})"
+        for name, value in mine.items()
+        if value != official[name]
+    ]
+    if wrong:
+        raise ValueError(
+            "Aturan ukuran order tidak sama dengan bursa testnet: " + ", ".join(wrong) + ". Hapus argumen itu "
+            "supaya diisi otomatis dari bursa, atau samakan angkanya."
+        )
 
 
 def _warmup_bars(fetch: FetchBars, config: EngineConfig, warmup_bars: int, now_ms: int) -> list[Bar]:
@@ -705,7 +807,17 @@ def _warmup_bars(fetch: FetchBars, config: EngineConfig, warmup_bars: int, now_m
     return closed
 
 
-def _run_paper(
+def _run_paper(*positional: Any, **named: Any) -> int:
+    """Jalankan sesi paper, demo, atau testnet, lalu lepas kunci sesi cermin testnet apa pun hasilnya."""
+    mirrors: list[ExchangeMirror] = []
+    try:
+        return _paper_session(*positional, mirrors=mirrors, **named)
+    finally:
+        for mirror in mirrors:
+            mirror.close()
+
+
+def _paper_session(
     args: argparse.Namespace,
     out: Callable[[str], None],
     now: datetime | None,
@@ -713,12 +825,19 @@ def _run_paper(
     fetch_bars: FetchBars | None,
     clock: Callable[[], float],
     *,
+    mirrors: list[ExchangeMirror],
     data_source: str = "binance",
     connect_trades: Connect | None = None,
     fetch_trades: FetchTrades | None = None,
     flow_grace_ms: int = DEFAULT_GRACE_MS,
     trades_pending: Callable[[], int] | None = None,
+    exchange: Exchange | None = None,
+    exchange_filters: Callable[[str], SymbolFilters] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
+    testnet = args.mode == "testnet"
+    if args.adopt_position and not (testnet and args.resume):
+        raise ValueError("--adopt-position hanya untuk --mode testnet bersama --resume")
     if not args.session or not args.session.strip():
         raise ValueError(f"--mode {args.mode} butuh --session NAMA")
     if args.heartbeat_seconds < 0:
@@ -729,20 +848,58 @@ def _run_paper(
         raise ValueError("--warmup-bars minimal 1")
     spec = get_strategy(args.strategy)
     params = spec.params(_params(args))
+    venue: Exchange | None = None
+    if testnet:
+        if args.reconcile_seconds < 0:
+            raise ValueError("--reconcile-seconds tidak boleh negatif")
+        # Kunci diperiksa paling awal: tanpa kunci tidak ada permintaan jaringan dan tidak ada catatan yang dibuat.
+        venue = exchange if exchange is not None else SignedClient(load_credentials(), TESTNET_MARKET)
+        rules = (exchange_filters or _testnet_filters)(args.symbol)
+        _apply_exchange_filters(args, rules)
     config = _engine_config(args, spec, max_history=_max_history(args))
+    if testnet:
+        # Aturan bursa dipakai UTUH (termasuk qty terbesar per order dan kelipatan harga), bukan disusun ulang
+        # dari tiga argumen di atas; kalau tidak, batas qty terbesar hilang dari RiskEngine.
+        config = replace(config, filters=rules)
     interval = base_interval(args.base_minutes)
     store = SessionStore(args.runtime_dir / args.session)
     if store.exists() and not args.resume:
         raise SessionError(f"Sesi '{args.session}' sudah ada di {store.directory}. Pakai --resume atau nama lain.")
     if args.resume and not store.exists():
         raise SessionError(f"Sesi '{args.session}' belum ada di {store.directory}; jalankan tanpa --resume.")
+    if not testnet and (store.directory / ORDERS_FILE).exists():
+        raise SessionError(
+            f"Sesi '{args.session}' adalah sesi testnet (ada {ORDERS_FILE}). Lanjutkan dengan --mode testnet supaya "
+            "posisi di akun testnet tetap diurus."
+        )
     engine = LiveEngine(spec, params, config, kill_file=store.kill_path)
     fetch = fetch_bars or rest_fetcher(args.symbol, interval, BinanceRestClient(args.market))
+    mirror: ExchangeMirror | None = None
+    if venue is not None:
+        mirror = ExchangeMirror(
+            venue,
+            symbol=args.symbol,
+            step=config.filters.step_size,
+            directory=store.directory,
+            kill_path=store.kill_path,
+            base_ms=config.base_ms,
+            clock=clock,
+            sleep=sleep,
+            out=out,
+        )
+        mirrors.append(mirror)
     label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"
+    if testnet:
+        label = "TESTNET (akun paper + order uang mainan ke Binance Demo Trading)"
     out(f"{label} | {spec.name} | {args.symbol} {args.market} | {args.tf} menit | sesi '{args.session}'")
 
     if args.resume:
         loaded = store.restore(engine)
+        if mirror is not None:  # sebelum catatan "resume": sesi yang ditolak cermin tidak tercatat dilanjutkan
+            held = engine.status()["position"]
+            paper_side = 0 if held is None else (1 if held["side"] == "LONG" else -1)
+            paper_qty = None if held is None else held["qty"]
+            mirror.start(resume=True, adopt=args.adopt_position, paper_side=paper_side, paper_qty=paper_qty)
         store.log("resume", int(clock() * 1000), **loaded)
         out(
             f"Sesi dilanjutkan: {loaded['bars']} candle strategi dan {loaded['trades']} trade dimuat. Candle yang "
@@ -765,13 +922,16 @@ def _run_paper(
         added = engine.warmup(warm)
         if added < 2:
             raise BarError(f"Pemanasan hanya menghasilkan {added} candle strategi; butuh minimal 2.")
+        if mirror is not None:  # sebelum catatan tracker: akun yang belum siap tidak menghabiskan satu pengujian
+            mirror.start(resume=False)
+        note = "sesi testnet: order uang mainan ke Binance Demo Trading; " if testnet else "sesi paper: "
         record = tracker.append(
             kind=KIND_PAPER,
             family=args.family or spec.name,
             n_tests=1,
             strategy=spec.name,
             hypothesis=args.hypothesis,
-            note=args.note or "sesi paper: dicatat saat dimulai; hasilnya ada di folder sesi (tidak di-commit)",
+            note=args.note or note + "dicatat saat dimulai; hasilnya ada di folder sesi (tidak di-commit)",
             now=now,
             params=params,
             symbol=args.symbol,
@@ -795,6 +955,7 @@ def _run_paper(
             hypothesis=args.hypothesis,
             data_source=data_source,
             market=args.market,
+            mode=args.mode,
         )
         out(f"Catatan tracker : {record['id']} (1 pengujian). Pemanasan: {added} candle strategi.")
     out(f"Folder sesi     : {store.directory}")
@@ -879,6 +1040,8 @@ def _run_paper(
                 clock=clock,
                 heartbeat_seconds=args.heartbeat_seconds,
                 flow=flow,
+                mirror=mirror,
+                reconcile_seconds=args.reconcile_seconds if testnet else 0.0,
             )
         )
     except KeyboardInterrupt:
@@ -886,16 +1049,29 @@ def _run_paper(
     except (StreamError, EngineGapError) as exc:
         reason = f"{type(exc).__name__}: {exc}"
         code = EXIT_STREAM
+    if mirror is not None:
+        try:
+            mirror.reconcile()  # keadaan akun testnet saat berhenti
+        except Exception as exc:
+            out(f"[testnet] pencocokan posisi terakhir gagal ({type(exc).__name__}: {exc}).")
     store.log("stop", int(clock() * 1000), reason=reason, status=engine.status())
     if args.heartbeat_seconds > 0:
-        _beat(engine, store, stream, clock, running=False, reason=reason, flow=flow)
+        _beat(engine, store, stream, clock, running=False, reason=reason, flow=flow, mirror=mirror)
     out(f"Berhenti: {reason}")
-    for line in _summary_lines(engine):
+    for line in _summary_lines(engine, testnet=mirror is not None):
         out(line)
+    if mirror is not None:
+        for line in mirror.summary_lines():
+            out(line)
     if data_source == "synthetic":
         out("Sesi demo tidak bisa dilanjutkan. Jalankan lagi dengan nama sesi baru atau hapus foldernya.")
     else:
         out("Lanjutkan dengan argumen yang sama ditambah --resume. Posisi terbuka TIDAK ditutup saat berhenti.")
+    if mirror is not None and mirror.held != 0:
+        out(
+            f"PERHATIAN: posisi {mirror.held} {args.symbol} masih terbuka di akun testnet dan TIDAK punya order "
+            "stop di bursa. Lanjutkan sesi dengan --resume, atau tutup sendiri di Binance Demo Trading."
+        )
     return code
 
 
@@ -959,10 +1135,26 @@ def main(
     clock: Callable[[], float] = time.time,
     connect_trades: Connect | None = None,
     fetch_trades: FetchTrades | None = None,
+    exchange: Exchange | None = None,
+    exchange_filters: Callable[[str], SymbolFilters] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    """Kode keluar: 0 selesai, 2 masukan salah atau tidak bisa dijalankan, 3 stream berhenti karena error."""
+    """Kode keluar: 0 selesai, 2 masukan salah atau tidak bisa dijalankan, 3 stream berhenti karena error.
+
+    `exchange` dan `exchange_filters` hanya diisi tes (bursa tiruan). Di pemakaian biasa keduanya dibuat dari
+    kunci testnet di environment variable dan `exchangeInfo` bursa testnet.
+    """
     args = build_parser().parse_args(argv)
     try:
+        if args.mode == "testnet":
+            if args.market not in (None, TESTNET_MARKET):
+                raise ValueError(
+                    f"--mode testnet selalu memakai --market {TESTNET_MARKET} (candle dan order dari tempat yang "
+                    f"sama); '{args.market}' ditolak."
+                )
+            args.market = TESTNET_MARKET
+        elif args.market is None:
+            args.market = "futures"
         if args.mode == "replay":
             return _run_replay(args, out, now)
         if args.mode == "parity":
@@ -970,7 +1162,17 @@ def main(
         if args.mode == "demo":
             return _run_demo(args, out, now, clock)
         return _run_paper(
-            args, out, now, connect, fetch_bars, clock, connect_trades=connect_trades, fetch_trades=fetch_trades
+            args,
+            out,
+            now,
+            connect,
+            fetch_bars,
+            clock,
+            connect_trades=connect_trades,
+            fetch_trades=fetch_trades,
+            exchange=exchange,
+            exchange_filters=exchange_filters,
+            sleep=sleep,
         )
     except (
         ValueError,
@@ -982,6 +1184,9 @@ def main(
         SessionError,
         EngineStateError,
         DataSourceError,
+        CredentialsError,
+        LiveTradingBlocked,
+        MirrorError,
     ) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         out(f"Tidak bisa dijalankan: {message}")

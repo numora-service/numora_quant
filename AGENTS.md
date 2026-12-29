@@ -140,6 +140,12 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
 - `scripts/run_live.py --mode replay` adalah pengujian strategi (1 pengujian, hipotesis wajib). `--mode paper`
   dicatat 1 pengujian saat sesi dimulai. `--mode parity` adalah pemeriksaan mesin (hitungan 0, tidak mencetak
   untung rugi). Tidak ada mode LIVE; order sungguhan butuh izin eksplisit pemilik. Panduan: `docs/LIVE_ENGINE.md`.
+- `--mode testnet` adalah sesi paper yang kejadian masuk dan keluarnya dicerminkan sebagai order MARKET ke
+  Binance Demo Trading (`exchange_mirror.py`), dicatat 1 pengujian saat mulai. Permintaan bertanda tangan hanya
+  lewat `io/binance_signed.py`, yang menolak pasar selain `futures_testnet`; jangan menambah jalan pintas ke
+  alamat produksi. Kunci testnet dibaca dari `BINANCE_TESTNET_API_KEY` dan `BINANCE_TESTNET_API_SECRET` (nama
+  sengaja berbeda dari kunci akun asli). Order yang nasibnya tidak diketahui tidak dikirim ulang. Panduan:
+  `docs/TESTNET.md`.
 - Model ML wajib dibandingkan dengan pembanding sederhana (naif, HAR, GARCH) dan dihitung maju (walk-forward).
   Target ML: besar gerakan, range, kuantil risiko, sisi breakout, rezim. Bukan arah murni.
 - Sebuah metode baru boleh disebut layak bila: tanpa look-ahead, biaya realistis, trade cukup (di bawah 30
@@ -176,13 +182,15 @@ python scripts/run_live.py --mode parity --strategy donchian_breakout --tf 60 --
   --step 0.001 --min-qty 0.001 --min-notional 50           # live engine vs backtest; hitungan pengujian 0
 python scripts/run_live.py --mode replay ... --hypothesis "..."     # replay candle tersimpan; menambah 1 pengujian
 python scripts/run_live.py --mode paper --session coba1 ... --hypothesis "..."   # paper di data langsung (mesin pemilik)
+python scripts/run_live.py --mode testnet --session tn1 ... --hypothesis "..."   # paper + order uang mainan ke Binance
+                                                           # Demo Trading (mesin pemilik, butuh kunci testnet di env)
 python scripts/run_live.py --mode demo --strategy random_entry --tf 5 --session demo   # candle BUATAN untuk mencoba
                                                            # halaman Execution; hitungan pengujian 0; berhenti 10 menit
 ```
 
 Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`;
 `ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`); `run_live.py` menambah satu per
-replay dan per sesi paper baru, dan satu catatan berhitungan 0 per cek paritas. Mode demo tidak menyentuh
+replay dan per sesi paper atau testnet baru, dan satu catatan berhitungan 0 per cek paritas. Mode demo tidak menyentuh
 tracker itu.
 Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes, bukan `--tracker` lain.
 

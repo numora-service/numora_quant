@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-CHECKED_ON = "2026-12-29"
+CHECKED_ON = "2026-12-30"
 
 # Milidetik per candle. Interval bulanan ("1M") sengaja tidak ada karena panjangnya tidak tetap.
 INTERVAL_MS: dict[str, int] = {

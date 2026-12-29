@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 30 Des 2026 (sesi M7 bagian 3).
+Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 2).
 
 ## Status milestone
 
@@ -14,7 +14,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi M7 bagian 3).
 | M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4 dan live engine sejak M6. Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
-| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order ke testnet) BELUM dibuat |
+| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR M6 bagian 2, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Belum |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
@@ -857,6 +857,90 @@ Batasan:
   pertama (hanya keterangan).
 - Antrean transaksi buatan mode demo dibatasi 10.000; tidak pernah tercapai pada kecepatan yang diuji.
 
+## M6 bagian 2: order uang mainan ke Binance Demo Trading (30 Des 2026)
+
+Permintaan pemilik (30 Des, "lanjutkan ya" setelah memberi tahu sudah punya API key). ASUMSI: yang dilanjutkan
+adalah M6 bagian 2, karena itu milestone paling awal yang belum selesai dan satu-satunya yang memakai kunci.
+Panduan: `docs/TESTNET.md`; fakta Binance dan sumbernya: `docs/BINANCE.md` bagian "Order bertanda tangan ke
+testnet". Tidak ada order sungguhan, tidak ada kunci yang diminta, ditempel, atau dipakai di sandbox, holdout
+tidak dibuka, hitungan pengujian di repo tidak bertambah.
+
+Yang selesai:
+
+- `io/binance_signed.py` (baru): client REST bertanda tangan (HMAC SHA256) yang HANYA menuju
+  `https://demo-fapi.binance.com`. Pasar lain ditolak saat objek dibuat, alamat ditulis tetap di kode,
+  pengalihan HTTP 3xx tidak diikuti. Kunci dibaca dari `BINANCE_TESTNET_API_KEY` dan
+  `BINANCE_TESTNET_API_SECRET` (nama berbeda dari kunci akun asli). Isinya: sinkron jam, mode posisi, posisi,
+  order terbuka (biasa dan Algo), saldo, cari order, kirim order MARKET.
+- `exchange_mirror.py` (baru): `ExchangeMirror` mengirim kejadian `entry` dan `exit` akun paper sebagai order
+  MARKET (keluar = `reduceOnly`), mencatat semuanya di `orders.jsonl`, dan mencocokkan posisi bursa dengan
+  catatannya sesudah tiap order dan tiap `--reconcile-seconds`.
+- `cli.py`: `--mode testnet`, `--adopt-position`, `--reconcile-seconds`. Aturan ukuran order diambil utuh dari
+  `exchangeInfo` bursa testnet. Sesi baru dicatat 1 pengujian (jenis `paper`) setelah semua pemeriksaan awal
+  lolos.
+- Halaman Execution: lencana "Testnet" dan bagian "Order testnet (uang mainan)" di kartu Akun & posisi. Jumlah
+  kartu tetap 6.
+
+Tes dan gerbang (30 Des 2026):
+
+- Seluruh repo: 1.724 tes lulus, 1 dilewati, di Python 3.14 (cakupan 89,50%) dan di Python 3.12. Sebelum sesi
+  ini 1.463 lulus, jadi bertambah 261 tes. `ruff check`, `ruff format --check`, dan `mypy` (167 file) lulus.
+- Tes baru: `test_binance_signed.py` 136, `test_exchange_mirror.py` 83, `test_testnet_cli.py` 27, dan 13
+  tambahan di `test_session_view.py`. Semuanya memakai bursa tiruan dan sesi HTTP tiruan, tanpa jaringan dan
+  tanpa kunci asli.
+- Uji mutasi tangan: 45 perusakan satu baris pada kode pengaman (alamat tetap, pengalihan, penyamaran pesan,
+  aturan kirim ulang, niat sebelum kirim, `reduceOnly`, penutupan posisi yatim, file `KILL`, kejadian basi,
+  kunci sesi, pencocokan persis, aturan bursa utuh). 44 membuat tes gagal. 1 lolos dan memang setara: cek
+  `is_testnet` yang rangkap dengan cek nama pasar dan alamat. 6 yang awalnya lolos ditutup dengan tes baru.
+- Uji browser di sandbox (sesi buatan dengan bursa tiruan): sesi testnet menampilkan lencana "Testnet" dan
+  bagian "Order testnet (uang mainan)"; sesi demo tidak; jumlah kartu tetap 6.
+- Cakupan file baru: `binance_signed.py` 97%, `exchange_mirror.py` 95%. Yang tidak teruji: cabang khusus
+  Windows di kunci sesi, daya tahan `fsync` yang sebenarnya, jaringan dan TLS sungguhan, dan perilaku server
+  Binance yang sebenarnya.
+
+Keputusan dan asumsi M6 bagian 2 (semuanya pilihan saya, belum dikonfirmasi pemilik):
+
+- Akun paper tetap pembuat keputusan dan live engine tidak diubah. Order testnet adalah cermin kejadian engine,
+  jadi tiap order sudah lewat `RiskEngine.evaluate`. Akibatnya order terkirim sekitar satu candle dasar setelah
+  harga acuan paper.
+- Semua keraguan menghentikan cermin (berhenti membuka posisi dan membuat file `KILL` sesi): order ditolak,
+  nasib order tidak diketahui, order belum berstatus akhir, order keluar terisi sebagian, posisi bursa berbeda
+  dari catatan. Order penutup tetap dikirim.
+- Order yang nasibnya tidak diketahui tidak pernah dikirim ulang. Semua HTTP 5xx dan 408 pada pengiriman order
+  dianggap tidak diketahui kecuali yang dinyatakan pasti gagal oleh dokumentasi (HTTP 503 "Service
+  Unavailable." dan kode -1008).
+- Saat `--resume`, posisi bursa yang tidak lagi dipegang akun paper ditutup otomatis dengan order
+  `reduceOnly`. Ini satu-satunya order yang tidak berasal dari kejadian engine.
+- Saat `--resume`, posisi bursa yang searah dengan akun paper tetapi beda ukuran (program mati di candle yang
+  menutup lalu membuka posisi searah) TIDAK ditutup. Ia dibiarkan sampai akun paper keluar, dan selisihnya
+  ditulis di terminal dan di baris `size_note`. Hasil trade itu di testnet tidak sebanding dengan akun paper.
+- Order penutup dan penutupan posisi yatim tidak memeriksa file `KILL`, karena hanya mengurangi posisi.
+- Leverage, jenis margin, dan mode posisi akun testnet tidak diubah kode. Akun hedge ditolak.
+- Kunci sesi `orders.lock` mencegah dua proses pada satu sesi.
+
+Temuan tinjauan yang diperbaiki sebelum PR (tinjauan sebaya atas diff): posisi tertinggal di bursa bila program
+mati di antara penyimpanan keadaan engine dan pengiriman order keluar; pengalihan HTTP bisa membelokkan
+permintaan bertanda tangan; isi jawaban bursa ikut tersalin ke catatan; halaman gateway 502/504 dianggap pasti
+gagal dan order dikirim ulang; order terisi sebagian yang belum berstatus akhir dianggap selesai; ekor
+`orders.jsonl` yang terpotong menelan baris berikutnya; batas qty terbesar bursa hilang dari `RiskEngine`;
+pembulatan menyembunyikan selisih posisi; `--adopt-position` bisa mengadopsi posisi tanpa order keluar; layar
+menulis "TIDAK COCOK" untuk `0` dan `0.000`. Dari penulisan tes: pesan "Masih ada 0 order terbuka" untuk order
+yang belum berstatus akhir (kini menyebut nomor ordernya), dan posisi searah beda ukuran yang tidak terlihat
+saat `--resume` (kini dicatat dan diberitakan).
+
+Batasan:
+
+- BELUM pernah dijalankan ke server Binance. Sandbox ditolak (HTTP 451), jadi semuanya diuji dengan bursa
+  tiruan dan sesi HTTP tiruan. Uji pertama ke Demo Trading dilakukan pemilik.
+- Tidak ada order stop di bursa. Bila program mati, posisi testnet terbuka tanpa pelindung sampai `--resume`.
+- Order masuk yang basi (lebih dari dua candle dasar) tidak dikirim, jadi setelah `--resume` akun paper dan akun
+  testnet bisa berbeda sampai posisi paper itu ditutup.
+- Komisi dan funding akun testnet tidak dibaca; untung rugi tetap milik akun paper.
+- `slip_bps` memuat pergerakan harga selama jeda kirim, jadi bukan ukuran kualitas eksekusi. Binance
+  menyatakan harga dan eksekusi Demo Trading bisa berbeda dari pasar asli.
+- Kunci sesi tidak bisa memeriksa proses mati di Windows (file harus dihapus tangan).
+- Jalur `/market` WebSocket testnet masih belum terverifikasi; candle sesi testnet berasal dari stream itu.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -920,6 +1004,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   dari candle sesi paper atau demo, bukan dari store data riset.
 - M7 bagian 3 (30 Des 2026): tidak ada pengujian strategi; hitungan tetap 2.635. Holdout tidak dibuka.
   Footprint dihitung dari transaksi sesi paper atau demo. Imbalance tidak diuji sebagai sinyal.
+- M6 bagian 2 (30 Des 2026): tidak ada pengujian strategi dan tidak ada sesi testnet yang dijalankan;
+  hitungan di repo tetap 2.635. Holdout tidak dibuka. Sesi testnet baru di mesin pemilik akan menambah 1
+  pengujian jenis `paper` per sesi.
 
 ## Keputusan
 
@@ -981,6 +1068,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   memakai fungsi strategi yang sama dengan backtest dan dijaga tes paritas.
 - 29 Des 2026 (M7, pemilik): chart live memakai TradingView Lightweight Charts; Plotly tetap untuk chart
   riset. Rincian lain di "Keputusan dan asumsi M7".
+- 30 Des 2026 (M6 bagian 2): lihat "Keputusan dan asumsi M6 bagian 2". Ringkasnya: order testnet adalah
+  cermin akun paper, client bertanda tangan hanya bisa menuju alamat testnet, order tidak pernah dikirim ulang
+  bila nasibnya tidak diketahui, semua keraguan menghentikan cermin.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -1025,6 +1115,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M7: belum ada indikator garis (EMA, Donchian, VWAP, dan sejenisnya) dan belum ada delta kumulatif di chart
   live. Aggression hanya di tab Research. Footprint chart live (bagian 3) hanya terisi selama sesi hidup;
   `flow.jsonl` tidak dirotasi dan ukurannya di pasar asli belum diukur.
+- M6 bagian 2: belum ada order stop di bursa (Algo Order API) dan belum ada user data stream; order dikirim
+  sekitar satu candle dasar setelah sinyal. `orders.jsonl` tidak dirotasi. Belum pernah diuji ke server
+  Binance.
 
 ## Langkah berikutnya
 
@@ -1092,3 +1185,14 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    dikerjakan dan untuk apa (acak ulang urutan trade hasil backtest, atau VaR).
 13. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.
+14. M6 bagian 2 (30 Des 2026): pemilik review dan merge PR M6 bagian 2. Di mesin sendiri (uji pertama ke
+   server Binance): buat kunci di Binance Demo Trading (menu API Management), pastikan akun futures demo mode
+   One-way dan BTCUSDT tanpa posisi atau order, lalu
+   `export BINANCE_TESTNET_API_KEY=...`, `export BINANCE_TESTNET_API_SECRET=...`, dan
+   `python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_breakout --tf 15 --max-minutes 120 --hypothesis "Uji pipa order testnet; tidak ada harapan untung"`.
+   Laporkan baris `[testnet]` pertama, pesan error bila ada (terutama HTTP 451, kode -2015, kode -4164, atau
+   stream yang tidak tersambung), dan isi `orders.jsonl` setelah satu masuk dan satu keluar. Jangan menempel
+   kunci ke chat. Pertanyaan: (o) setiap penolakan order menghentikan cermin, sudah sesuai atau terlalu ketat;
+   (p) penutupan otomatis posisi yang tidak dipegang akun paper saat `--resume` boleh atau harus minta
+   konfirmasi; (q) langkah berikut untuk jalur order: stop di bursa lewat Algo Order API, order saat sinyal
+   (tanpa jeda satu candle), dan user data stream, atau pindah ke M8.

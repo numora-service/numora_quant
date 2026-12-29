@@ -623,7 +623,8 @@ def test_base_interval_names_and_parser_defaults():
         base_interval(45)
     args = build_parser().parse_args(["--mode", "paper", "--strategy", "x", "--tf", "45"])
     assert args.base_minutes == 1 and args.max_history == 5000 and args.warmup_bars == 300
-    assert args.equity == 10_000.0 and args.market == "futures" and args.resume is False
+    assert args.equity == 10_000.0 and args.resume is False
+    assert args.market is None  # diisi `main`: futures, atau futures_testnet di mode testnet
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--mode", "live", "--strategy", "x", "--tf", "45"])  # tidak ada mode LIVE
 

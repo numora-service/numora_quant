@@ -31,6 +31,7 @@ import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -500,6 +501,7 @@ def _start_info(journal: list[Row]) -> Row:
         "hypothesis": start.get("hypothesis", ""),
         "data_source": start.get("data_source", "binance"),
         "market": start.get("market", ""),
+        "mode": start.get("mode", ""),
         "resumes": sum(1 for row in journal if row.get("type") == "resume"),
         "stop_reason": "" if stop is None else str(stop.get("reason", "")),
     }
@@ -1021,6 +1023,7 @@ def load_view(
             "last_bar_ms": engine.get("last_base_time"),
         },
         "risk": _risk_status(engine.get("risk") or {}, kill_path),
+        "exchange": live.get("exchange") if live and isinstance(live.get("exchange"), dict) else None,
         "kill_file": kill_path.exists(),
         "summary": {
             "live_bars": int(counters.get("live_bars", 0)),
@@ -1059,6 +1062,88 @@ def _seconds(value: float | None) -> str:
     if value < 5400:
         return f"{value / 60:.0f} menit"
     return f"{value / 3600:.1f} jam".replace(".", ",")
+
+
+def _amount(value: Any) -> str:
+    """Jumlah posisi dari teks desimal bursa (mis. '-0.109') ke gaya Indonesia. Bukan angka menjadi '-'."""
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return "-"
+    return format(number, "f").replace(".", ",") if number.is_finite() else "-"
+
+
+def _exact(value: Any) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def exchange_fields(exchange: Any, *, testnet: bool = False, running: bool = True) -> dict[str, str]:
+    """Teks siap tampil untuk bagian "Order testnet" di kartu Akun, dari blok `exchange` di `live.json`.
+
+    Args:
+        exchange: Blok `exchange` dari `live.json`; kosong bila sesi tidak menulisnya.
+        testnet: True bila catatan mulai sesi menyebut mode testnet. Sesi juga dianggap testnet bila blok
+            `exchange` ada.
+        running: True bila sesi sedang berjalan (denyut segar). Bila tidak, teks keadaan menyebut bahwa itu
+            keadaan terakhir, bukan keadaan sekarang.
+
+    Sesi paper biasa: `testnet` kosong dan bagian tersebut tidak ditampilkan.
+    """
+    empty = {"exchange_state": "-", "exchange_position": "-", "exchange_orders": "-", "exchange_slip": "-"}
+    if not isinstance(exchange, dict):
+        if not testnet:
+            return {"testnet": "", **empty}
+        return {
+            "testnet": "1",
+            **empty,
+            "exchange_state": (
+                "Keadaan order tidak tersedia: sesi ini dijalankan tanpa denyut (--heartbeat-seconds 0). Lihat "
+                "orders.jsonl di folder sesi"
+            ),
+        }
+    reason = str(exchange.get("reason") or "tidak tercatat")
+    state = "Aktif: masuk dan keluar akun tiruan dikirim ke testnet"
+    if exchange.get("state") != "ok":
+        state = f"BERHENTI membuka posisi. {reason}"
+    elif not running:
+        state = "Sesi tidak berjalan: tidak ada order yang dikirim. Keadaan terakhir: tanpa masalah"
+    if exchange.get("state") != "ok" and not running:
+        state = f"Sesi tidak berjalan. Keadaan terakhir: {state}"
+    held, venue = _amount(exchange.get("held")), _amount(exchange.get("exchange"))
+    if venue == "-":
+        position = f"Catatan sesi {held}; akun testnet belum dicek"
+    else:
+        match = "cocok" if _exact(exchange.get("held")) == _exact(exchange.get("exchange")) else "TIDAK COCOK"
+        position = (
+            f"Catatan sesi {held}; akun testnet {venue} ({match}), dicek {wita(_number(exchange.get('checked_ms')))}"
+        )
+    if exchange.get("check_error"):
+        position += ". Pengecekan terakhir gagal: bursa tidak bisa dihubungi"
+
+    def count(key: str) -> int:
+        return int(_number(exchange.get(key)) or 0)
+
+    orders = (
+        f"{count('sent')} dikirim, {count('filled')} terisi, {count('rejected')} ditolak, {count('unknown')} tidak "
+        f"diketahui, {count('skipped')} tidak dikirim"
+    )
+    slip, delay = _number(exchange.get("slip_bps_mean")), _number(exchange.get("delay_ms_mean"))
+    cost = "-"
+    if slip is not None:
+        cost = f"{num(slip, 1, signed=True)} bps per order"
+        if delay is not None:
+            cost += f"; jeda kirim {_seconds(max(delay, 0.0) / 1000.0)}"
+    return {
+        "testnet": "1",
+        "exchange_state": state,
+        "exchange_position": position,
+        "exchange_orders": orders,
+        "exchange_slip": cost,
+    }
 
 
 def display_fields(view: Mapping[str, Any]) -> dict[str, dict[str, str]]:
@@ -1133,6 +1218,9 @@ def display_fields(view: Mapping[str, Any]) -> dict[str, dict[str, str]]:
         "net_pnl": num(summary["net_pnl"], 4, signed=True),
         "rejections": str(summary["rejections"]),
         "entry_signals": str(summary["entry_signals"]),
+        **exchange_fields(
+            view.get("exchange"), testnet=info.get("mode") == "testnet", running=health == HEALTH_RUNNING
+        ),
     }
 
     config = risk.get("config", {})
@@ -1308,6 +1396,7 @@ __all__ = [
     "chart_profiles",
     "chart_rows",
     "display_fields",
+    "exchange_fields",
     "DEFAULT_MAX_BARS",
     "HEALTH_RUNNING",
     "HEALTH_STALE",
