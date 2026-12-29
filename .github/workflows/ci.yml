@@ -15,9 +15,14 @@ concurrency:
 
 jobs:
   ci:
-    name: Lint, Tipe, dan Tes
+    name: Lint, Tipe, dan Tes (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.14 = versi pengembangan. 3.12 = versi terendah yang didukung (mesin pemilik bisa lebih lama dari 3.14).
+        python-version: ["3.12", "3.14"]
 
     steps:
       # Checkout penuh (tanpa sparse checkout) karena tes membaca file parquet di repo.
@@ -26,10 +31,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Siapkan Python 3.14
+      - name: Siapkan Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: requirements*.txt
 

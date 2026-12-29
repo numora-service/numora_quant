@@ -255,7 +255,7 @@ class SymbolFilters:
 def _positive(value: object) -> bool:
     try:
         return value is not None and Decimal(str(value)) > 0
-    except InvalidOperation, ValueError:
+    except (InvalidOperation, ValueError):
         return False
 
 
