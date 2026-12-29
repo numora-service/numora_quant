@@ -1,6 +1,9 @@
 # Tambah Indikator Baru ke Pilar 1 (Plug-and-Play)
 
 > **Tujuan:** Drop file → indikator hidup. Tidak perlu sentuh `api.py`, `registry.py`, atau UI.
+>
+> Panduan ini untuk indikator mode batch (riset dan chart). Indikator yang akan dipakai live engine juga wajib
+> punya mode inkremental dan lulus uji paritas: lihat `docs/INCREMENTAL_FEATURES.md`.
 
 ---
 

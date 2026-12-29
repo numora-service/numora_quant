@@ -49,8 +49,13 @@ def vwap(
         # Group by tanggal (gunakan datetime di tz apa pun \u2014 .dt.date OK)
         bucket = out["datetime"].dt.tz_convert("UTC").dt.date if out["datetime"].dt.tz is not None else out["datetime"].dt.date
     elif anchor == "session":
-        # Bucket per 8 jam (sesi Asia/Eropa/US kasar)
-        bucket = (out["datetime"].astype("int64") // (8 * 3600 * 10**9))
+        # Bucket per 8 jam UTC (sesi Asia/Eropa/US kasar). Satuan kolom disamakan ke milidetik dulu:
+        # astype("int64") memberi angka dalam satuan kolom (store memakai ms), jadi pembagi nanodetik
+        # membuat semua baris jatuh ke satu bucket dan VWAP tidak pernah reset.
+        stamps = out["datetime"]
+        if stamps.dt.tz is not None:
+            stamps = stamps.dt.tz_convert("UTC").dt.tz_localize(None)
+        bucket = stamps.dt.as_unit("ms").astype("int64") // (8 * 3600 * 1000)
     else:
         # No reset: bucket dummy konstan
         bucket = pd.Series(0, index=out.index)

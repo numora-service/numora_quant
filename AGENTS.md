@@ -53,6 +53,11 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
   baris ke daftar itu; hapus barisnya bila file sudah dirapikan. Kode lama tidak diformat ulang secara massal.
   File baru di folder mana pun diperiksa penuh. File tes boleh tanpa type hints.
 - Analisis berat disimpan ke Parquet agar aplikasi tinggal membaca, bukan menghitung ulang tiap kali.
+- Indikator yang dipakai live engine wajib punya mode batch dan mode inkremental yang didaftarkan lewat
+  `register_incremental` dan lulus uji paritas (`docs/INCREMENTAL_FEATURES.md`). Simpangan baku bergulir
+  memakai `rolling_mean_std`, bukan `rolling().std()` pandas (galatnya menumpuk seiring panjang data).
+- Mengubah kolom waktu menjadi angka: lewat `epoch_ms` atau samakan satuannya dulu dengan `.dt.as_unit`.
+  `astype("int64")` memberi angka dalam satuan kolom itu (ns, us, atau ms), bukan selalu nanodetik.
 
 ## 4. Aturan tetap dari pemilik
 

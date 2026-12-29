@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 29 Des 2026 (sesi M1).
+Pembaruan terakhir: 29 Des 2026 (sesi M2).
 
 ## Status milestone
 
@@ -10,7 +10,7 @@ Pembaruan terakhir: 29 Des 2026 (sesi M1).
 |---|---|---|
 | M0 | `AGENTS.md`, struktur, CI, `PROGRESS.md` | Selesai, sudah di `main` |
 | M1 | Binance client (REST, WebSocket, testnet) dan pipeline data | Selesai, sudah di `main` (PR #13). Pemindahan pengunduh UI ke `sync_klines` di branch `feat/m1-ui-downloader-sync`, menunggu review. REST futures dan testnet belum diuji ke server asli (lihat bawah) |
-| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Belum. Sudah ada: fitur batch (TPO, VP, Footprint, Aggression) |
+| M2 | Fitur dan indikator mode batch dan inkremental, uji paritas | Selesai di branch `feat/m2-incremental-features`, menunggu review. 9 indikator; TPO, VP, Footprint tetap batch saja |
 | M3 | Risk engine dasar | Belum |
 | M4 | Backtest, walk-forward, test tracker | Belum |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Sebagian: GMM dan Prediksi Volatilitas sudah ada (PR #10) |
@@ -134,6 +134,62 @@ Belum terverifikasi:
 - Tombol belum dicoba di mesin pemilik (macOS). Jalur aggTrades hanya diuji sampai fungsi lamanya terpanggil
   (dengan simbol yang tidak ada), bukan unduhan aggTrades sungguhan.
 
+## M2: indikator batch dan inkremental (29 Des 2026)
+
+Penjelasan, tabel indikator, dan cara menambah indikator ada di `docs/INCREMENTAL_FEATURES.md`. Kode baru di
+`_1_data_n_research/features/incremental/`.
+
+Selesai:
+
+- `bar.py` (`Bar`, konversi dari DataFrame store dan dari pesan kline), `base.py` (`IncrementalIndicator`,
+  `Window`, registry `register_incremental` yang memasangkan class inkremental dengan fungsi batch-nya).
+- `indicators.py`: 9 indikator. Empat sudah punya mode batch sebelumnya (`ema`, `bollinger`, `vwap`,
+  `aggression_zscore`), lima baru (`atr`, `rsi`, `realized_vol`, `donchian`, `session_stats`).
+- `batch.py`: mode batch lima indikator baru, `rolling_mean_std` (simpangan baku bergulir yang eksak), serta
+  Bollinger dan Aggression z-score versi eksak.
+- `pipeline.py`: `FeaturePipeline` (beberapa indikator per candle tutup; menolak candle mundur atau dobel;
+  berhenti bila ada candle terlewat tanpa mengubah keadaan; `peek` untuk candle berjalan; simpan dan pulih
+  keadaan lewat JSON).
+- `parity.py` dan `parity_cli.py` + `scripts/check_feature_parity.py`: uji paritas, uji tanpa masa depan, uji
+  simpan dan pulih.
+- 122 tes baru (`tests/test_incremental_features.py`), data buatan dengan potongan harga datar dan volume nol.
+  Tes sengaja diuji dengan merusak rumus (6 mutasi); satu mutasi lolos, lalu kasus ujinya ditambah.
+
+Uji pada data sungguhan (di luar CI; hanya nilai indikator, tanpa return atau hasil strategi):
+
+| Yang diuji | Hasil |
+|---|---|
+| Paritas 9 indikator (29 kolom), BTCUSDT futures 1m, 1 Jan 2020–30 Apr 2026, batas 1e-9 | 3.329.280 candle, 0 lubang, 0 baris berbeda. Selisih relatif terbesar 8,9e-11 (`delta_zscore`); 19 dari 29 kolom sama persis |
+| Kecepatan mode inkremental, 9 indikator sekaligus | sekitar 16.000 candle per detik (62 mikrodetik per candle) di sandbox |
+| Ukuran keadaan tersimpan (JSON), 9 indikator | sekitar 5 KB |
+| GAGAL pada percobaan pertama: fungsi `bollinger` lama sebagai pembanding, rentang sama | 114 candle berbeda di `bb_upper` dan `bb_lower` (sampai 0,011 dolar), 115 di `bb_width`. Penyebab di temuan bawah |
+
+Temuan:
+
+- Bug lama diperbaiki: `_examples/vwap.py` dengan `anchor="session"` membagi waktu dengan angka nanodetik,
+  padahal kolom `datetime` store bersatuan milidetik. Akibatnya VWAP "session" tidak pernah reset dan sama
+  dengan `anchor="none"` (pada 3 hari data Maret 2026 selisihnya sampai 3,7% dari VWAP yang benar). Sekarang
+  satuannya disamakan dulu. `anchor="day"` (bawaan) tidak terpengaruh.
+- `rolling().std()` pandas menumpuk galat pembulatan seiring panjang data. Pada baris 2.538.552 dari 3,3 juta
+  candle, 20 close yang sama persis (69.566,1) memberi simpangan baku 0,0057, bukan 0; dengan riwayat 1.000
+  candle hasilnya 0. Dicek dengan hitungan pecahan eksak. Jadi hasil batch lama bergantung pada panjang data
+  yang dimuat. Dampaknya kecil (paling besar 0,011 dolar di pita Bollinger), tetapi cukup untuk membuat uji
+  paritas gagal, dan pada Aggression z-score jendela tanpa transaksi bisa dibagi angka sisa pembulatan
+  alih-alih dikosongkan (terlihat di data buatan; di data sungguhan tidak ada jendela seperti itu). Fungsi lama tidak diubah; mode batch untuk paritas memakai `rolling_mean_std`.
+- Rumus pita VWAP lama bukan varians tertimbang baku (selisih kuadrat memakai VWAP saat itu, bukan VWAP
+  akhir). Ditiru apa adanya di mode inkremental. Perlu keputusan pemilik bila ingin diganti.
+- `features/aggression.py` lama mengimpor plotly di lapisan kalkulasi dan memakai rata-rata serta simpangan
+  baku seluruh data yang tampil (melihat masa depan). Hanya dipakai untuk tampilan chart; tidak diubah.
+
+Belum ada atau belum terverifikasi:
+
+- TPO, Volume Profile, dan Footprint belum punya mode inkremental. Bila strategi live membutuhkannya, itu
+  pekerjaan tersendiri (perlu aggTrades live).
+- Indikator baru belum dimunculkan di daftar centang UI dan belum dipakai strategi apa pun.
+- `scripts/check_feature_parity.py` belum dijalankan di mesin pemilik (macOS, versi pandas bisa berbeda).
+- Paritas baru diuji pada timeframe 1m. Timeframe lain memakai kode yang sama tetapi belum diuji pada data
+  sungguhan.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -177,6 +233,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   murni. Bukti baru untuk semua temuan hanya bisa datang dari data sesudah 25 Des 2026.
 - Hitungan pengujian arah: 289 + 73 + 2.243 aturan harian, 3 model klasifikasi, 5 keluarga setup 1 jam.
 - Sampai test tracker ada (M4), setiap pengujian baru dicatat manual di bagian ini.
+- M2 (29 Des 2026): uji paritas indikator memakai candle 1 Jan 2020–30 Apr 2026 saja dan hanya membandingkan
+  nilai indikator. Tidak ada strategi yang diuji, hitungan pengujian tidak bertambah, holdout tidak dibuka.
 
 ## Keputusan
 
@@ -211,6 +269,14 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   dikembalikan ke huruf kecil. Di M0 impor diubah ke `Navigation` agar lulus di Linux, tetapi di macOS pemilik
   foldernya bernama `navigation`, sehingga `reflex run` gagal (`ModuleNotFoundError`). Pelajaran: di macOS
   nama folder tidak membedakan besar-kecil huruf untuk git, tetapi impor Python membedakan.
+- 29 Des 2026 (M2, asumsi yang perlu dikonfirmasi pemilik): "lanjut" diartikan mulai M2 tanpa menunggu
+  persetujuan rencana, karena M2 hampir seluruhnya file baru; M2 ditumpuk di atas branch pemindahan pengunduh
+  UI; indikator baru tidak didaftarkan ke `FEATURE_REGISTRY` supaya daftar centang UI tidak berubah; `vwap`
+  anchor "day" dan `session_stats` memakai hari UTC (= session 08.00 WITA).
+- 29 Des 2026 (M2): indikator yang dipakai live wajib terdaftar lewat `register_incremental` dan lulus uji
+  paritas pada batas 1e-9. Simpangan baku bergulir memakai `rolling_mean_std`, bukan `rolling().std()`.
+  Backtest (M4) mengambil fitur dari fungsi batch yang terdaftar di registry inkremental, supaya angkanya
+  sama dengan live.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -250,7 +316,12 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 3. Pemilik, di mesin sendiri (verifikasi yang tidak bisa dilakukan sandbox):
    `python scripts/sync_binance.py --market futures --tf 1m` lalu
    `python scripts/sync_binance.py --market futures --tf 1m --check`. Laporkan bila muncul HTTP 451 atau gap.
-4. Sesi berikutnya, M2: fitur dan indikator mode batch dan inkremental dengan uji paritas. Pakai fitur batch
-   yang sudah ada (TPO, VP, Footprint, Aggression) sebagai acuan, jangan menulis ulang.
-5. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
+4. Pemilik: review dan merge PR M2, lalu jalankan di mesin sendiri
+   `python scripts/check_feature_parity.py --start 2026-03-01 --end 2026-03-31` dan laporkan baris terakhirnya.
+5. Sesi berikutnya, M3: risk engine dasar di `_2_strategy` (ukuran posisi dari ATR, batas rugi harian, batas
+   posisi, kill switch), murni tanpa order. `atr` dan `session_stats` dari M2 menjadi masukannya.
+6. Pertanyaan untuk pemilik: (a) rumus pita VWAP diganti ke varians tertimbang baku atau dibiarkan;
+   (b) fungsi `bollinger` dan Aggression z-score lama diganti ke hitungan eksak atau dibiarkan untuk chart;
+   (c) indikator baru perlu dimunculkan di daftar centang UI atau cukup untuk strategi.
+7. Tawaran yang belum diputuskan: "Perbarui saat session berjalan" untuk Prediksi Volatilitas, dan area
    volatilitas di Deep Chart.
