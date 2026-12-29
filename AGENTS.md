@@ -26,13 +26,15 @@ numora_quant/
                                   analytics/ml/ = pembanding, HMM, conformal, penilaian), tests/
     _2_strategy/                  strategi, risk engine, method library
     _3_backtest_n_optimizing/     backtest, walk-forward, test tracker
-    _4_execution_n_paper_trade/   live engine, adapter exchange, replay
+    _4_execution_n_paper_trade/   live engine, akun paper, stream WebSocket, replay, folder sesi (adapter order: belum)
     _5_evaluation/                rekonsiliasi dan laporan
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
   _components/                    komponen UI bersama (navigation, card, chart, template)
 docs/                             PROGRESS.md, blueprint/, panduan menambah fitur dan labeler
 research/                         test_tracker.jsonl (catatan semua pengujian; hanya ditambah, tidak diedit)
-scripts/                          perintah sekali jalan (sync data, paritas, risk check, backtest, penilaian ML)
+runtime/                          live/<sesi>/ folder sesi live engine; hasil jalan, tidak di-commit
+scripts/                          perintah sekali jalan (sync data, paritas, risk check, backtest, penilaian ML,
+                                  live engine)
 ```
 
 Aturan impor:
@@ -126,6 +128,13 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
 - Strategi baru didaftarkan di `_2_strategy/strategies/` mengikuti kontrak sinyal di `base.py`: sinyal di
   baris t hanya boleh memakai data sampai tutup candle t; eksekusi paling cepat di harga buka candle t+1.
   Panduan lengkap: `docs/BACKTEST.md`.
+- Live engine (`_4_execution_n_paper_trade/engine.py`) memanggil fungsi strategi yang sama pada riwayat candle
+  yang sudah tutup, lalu mengeksekusi baris terakhirnya di candle berikutnya. Jangan menulis versi "live" dari
+  sebuah strategi. Perubahan aturan eksekusi di mesin backtest wajib diikuti di live engine; tes paritas di
+  `test_live_engine.py` menjaga keduanya tetap sama sampai angka terakhir.
+- `scripts/run_live.py --mode replay` adalah pengujian strategi (1 pengujian, hipotesis wajib). `--mode paper`
+  dicatat 1 pengujian saat sesi dimulai. `--mode parity` adalah pemeriksaan mesin (hitungan 0, tidak mencetak
+  untung rugi). Tidak ada mode LIVE; order sungguhan butuh izin eksplisit pemilik. Panduan: `docs/LIVE_ENGINE.md`.
 - Model ML wajib dibandingkan dengan pembanding sederhana (naif, HAR, GARCH) dan dihitung maju (walk-forward).
   Target ML: besar gerakan, range, kuantil risiko, sisi breakout, rezim. Bukan arah murni.
 - Sebuah metode baru boleh disebut layak bila: tanpa look-ahead, biaya realistis, trade cukup (di bawah 30
@@ -158,10 +167,15 @@ python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024
 python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --walk-forward --grid entry_period=24,48,96 \
   --train-days 365 --test-days 90 --start 2020-01-01 --end 2026-04-30 --family "setup 1 jam" --hypothesis "..."
 python scripts/ml_evaluate.py --start 2020-01-01 --end 2026-04-30   # nilai model volatilitas; menambah 5 pengujian
+python scripts/run_live.py --mode parity --strategy donchian_breakout --tf 60 --start 2024-01-01 --end 2024-06-30 \
+  --step 0.001 --min-qty 0.001 --min-notional 50           # live engine vs backtest; hitungan pengujian 0
+python scripts/run_live.py --mode replay ... --hypothesis "..."     # replay candle tersimpan; menambah 1 pengujian
+python scripts/run_live.py --mode paper --session coba1 ... --hypothesis "..."   # paper di data langsung (mesin pemilik)
 ```
 
 Setiap kali `run_backtest.py` dijalankan pada data asli, satu baris ditambahkan ke `research/test_tracker.jsonl`;
-`ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`).
+`ml_evaluate.py` menambah lima (satu per kandidat model, lihat `docs/ML.md`); `run_live.py` menambah satu per
+replay dan per sesi paper baru, dan satu catatan berhitungan 0 per cek paritas.
 Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes, bukan `--tracker` lain.
 
 ## 9. Catatan Reflex 0.9.11

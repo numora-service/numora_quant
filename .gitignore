@@ -20,6 +20,9 @@ config.json
 numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/
 uploaded_files/
 
+# --- Folder sesi live engine (state, jurnal, rekaman WebSocket); hasil jalan, bukan kode ---
+runtime/
+
 # --- Editor ---
 .vscode/
 .idea/

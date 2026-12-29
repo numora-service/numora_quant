@@ -1,0 +1,547 @@
+"""Perintah live engine. Dijalankan lewat `scripts/run_live.py`.
+
+Tiga mode, semuanya TANPA order sungguhan:
+
+- `replay`: strategi dijalankan live engine pada candle tersimpan. Dicatat ke test tracker sebagai 1 pengujian.
+- `paper`:  strategi dijalankan pada data pasar langsung (WebSocket publik, tanpa API key) dengan akun tiruan.
+            Dicatat ke test tracker saat sesi dimulai. Dijalankan di mesin pemilik, bukan di sandbox.
+- `parity`: pemeriksaan mesin: backtest dan live engine diberi candle yang sama lalu hasilnya dibandingkan.
+            Hanya mencetak sama atau tidak. Dicatat ke tracker dengan hitungan pengujian 0.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import time
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .._1_data_n_research.features.incremental.bar import Bar
+from .._1_data_n_research.io.binance_client import BinanceRestClient, DataSourceError
+from .._1_data_n_research.io.binance_endpoints import INTERVAL_MS
+from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
+from .._2_strategy.strategies.base import StrategySpec
+from .._3_backtest_n_optimizing.bars import DEFAULT_DATA_DIR, BarError, load_bars, resample_minutes
+from .._3_backtest_n_optimizing.cli import _filters, _pairs, _risk_config, parse_value
+from .._3_backtest_n_optimizing.engine import BacktestConfig, BacktestResult, run_backtest
+from .._3_backtest_n_optimizing.holdout import HoldoutError, format_ms
+from .._3_backtest_n_optimizing.report import format_report
+from .._3_backtest_n_optimizing.runner import LookaheadError, guard_lookahead, record_result
+from .._3_backtest_n_optimizing.tracker import (
+    DEFAULT_TRACKER_PATH,
+    KIND_PAPER,
+    KIND_PARITY,
+    KIND_REPLAY,
+    TestTracker,
+    TrackerError,
+)
+from .engine import (
+    EVENT_ENTRY,
+    EVENT_EXIT,
+    EVENT_KILL,
+    EVENT_REJECTED,
+    EngineConfig,
+    EngineGapError,
+    EngineStateError,
+    LiveEngine,
+)
+from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
+from .replay import RecordingConnection, ReplayFinished, replay_bars
+from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
+
+MODES = ("replay", "paper", "parity")
+PAPER_MARKETS = ("futures", "futures_testnet", "spot", "spot_testnet")
+EXIT_OK, EXIT_INPUT, EXIT_STREAM = 0, 2, 3
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="run_live",
+        description="Live engine Numora: replay candle tersimpan, sesi paper di data langsung, atau cek paritas. "
+        "Tidak ada order sungguhan di mode mana pun.",
+    )
+    p.add_argument("--mode", required=True, choices=MODES)
+    p.add_argument("--strategy", required=True, help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}")
+    p.add_argument("--hypothesis", default="", help="Wajib untuk replay dan sesi paper baru. Ditulis sebelum diuji")
+    p.add_argument("--family", default=None, help="Keluarga hipotesis. Kosong = nama strategi")
+    p.add_argument("--symbol", default="BTCUSDT")
+    p.add_argument("--market", default="futures", choices=PAPER_MARKETS)
+    p.add_argument("--tf", type=int, required=True, help="Timeframe strategi dalam menit, angka bebas")
+    p.add_argument(
+        "--base-minutes",
+        type=int,
+        default=1,
+        help="Panjang candle yang masuk ke engine (menit). Stop diperiksa di candle ini. Bawaan 1",
+    )
+    p.add_argument("--param", action="append", default=[], metavar="NAMA=NILAI", help="Parameter strategi")
+    p.add_argument("--equity", type=float, default=10_000.0, help="Saldo awal akun paper (USDT)")
+    p.add_argument("--max-hold-bars", type=int, default=None, help="Tutup posisi setelah sekian candle strategi")
+    p.add_argument(
+        "--max-history",
+        type=int,
+        default=5000,
+        help="Jumlah candle strategi terakhir untuk menghitung sinyal. 0 = semua (lambat di rentang panjang)",
+    )
+
+    d = p.add_argument_group("replay dan parity: rentang candle tersimpan")
+    d.add_argument("--start", help="Tanggal awal UTC (YYYY-MM-DD)")
+    d.add_argument("--end", help="Tanggal akhir UTC, termasuk (YYYY-MM-DD)")
+    d.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="Folder akar parquet store")
+    d.add_argument("--out", type=Path, default=None, help="Folder untuk trades.parquet dan equity.parquet (replay)")
+
+    s = p.add_argument_group("paper: sesi di data pasar langsung")
+    s.add_argument("--session", help="Nama sesi; menjadi nama folder di runtime/live/")
+    s.add_argument("--resume", action="store_true", help="Lanjutkan sesi yang sudah ada")
+    s.add_argument("--max-minutes", type=float, default=None, help="Berhenti sendiri setelah sekian menit")
+    s.add_argument("--warmup-bars", type=int, default=300, help="Candle strategi yang diunduh sebelum mulai")
+    s.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR, help="Folder akar sesi")
+    s.add_argument("--record-ws", type=Path, default=None, help="Rekam pesan WebSocket mentah ke file ini")
+
+    r = p.add_argument_group("aturan risiko (persen); kosong = bawaan RiskConfig")
+    r.add_argument("--risk-pct", type=float)
+    r.add_argument("--daily-loss-pct", type=float)
+    r.add_argument("--max-dd-pct", type=float)
+    r.add_argument("--max-leverage", type=float)
+    r.add_argument("--fee-pct", type=float, help="Biaya per sisi")
+    r.add_argument("--slippage-pct", type=float, help="Slippage per sisi")
+
+    f = p.add_argument_group("aturan ukuran order bursa: isi --filters-file, atau --step, --min-qty, --min-notional")
+    f.add_argument("--filters-file", type=Path, help="File JSON hasil `risk_check.py --filters-file`")
+    f.add_argument("--step", type=str)
+    f.add_argument("--min-qty", type=str)
+    f.add_argument("--min-notional", type=str)
+    f.add_argument("--tick", type=str, default="0.1")
+
+    o = p.add_argument_group("catatan")
+    o.add_argument("--tracker", type=Path, default=DEFAULT_TRACKER_PATH, help="File test tracker")
+    o.add_argument("--note", default="")
+    return p
+
+
+def base_interval(base_minutes: int) -> str:
+    """Nama interval Binance untuk candle `base_minutes` menit. Hanya interval resmi yang bisa di-stream."""
+    for name, length in INTERVAL_MS.items():
+        if length == base_minutes * 60_000:
+            return name
+    choices = ", ".join(str(v // 60_000) for v in INTERVAL_MS.values())
+    raise ValueError(f"--base-minutes {base_minutes} bukan interval Binance. Pilihan (menit): {choices}")
+
+
+def _engine_config(args: argparse.Namespace, spec: StrategySpec, *, max_history: int | None) -> EngineConfig:
+    return EngineConfig(
+        filters=_filters(args),
+        symbol=args.symbol,
+        timeframe_minutes=args.tf,
+        base_minutes=args.base_minutes,
+        initial_equity=args.equity,
+        risk=_risk_config(args),
+        max_hold_bars=args.max_hold_bars,
+        max_history=max_history,
+        strategy_id=spec.name,
+    )
+
+
+def _backtest_config(config: EngineConfig) -> BacktestConfig:
+    return BacktestConfig(
+        filters=config.filters,
+        symbol=config.symbol,
+        initial_equity=config.initial_equity,
+        risk=config.risk,
+        bar_ms=config.bar_ms,
+        max_hold_bars=config.max_hold_bars,
+        strategy_id=config.strategy_id,
+    )
+
+
+def _max_history(args: argparse.Namespace) -> int | None:
+    if args.max_history < 0:
+        raise ValueError("--max-history tidak boleh negatif")
+    return None if args.max_history == 0 else args.max_history
+
+
+def _params(args: argparse.Namespace) -> dict[str, Any]:
+    return {name: parse_value(value) for name, value in _pairs(args.param, "--param").items()}
+
+
+def _need_range(args: argparse.Namespace) -> None:
+    if not args.start or not args.end:
+        raise ValueError(f"--mode {args.mode} butuh --start dan --end")
+
+
+# ---------------------------------------------------------------------- replay
+def _run_replay(args: argparse.Namespace, out: Callable[[str], None], now: datetime | None) -> int:
+    _need_range(args)
+    if not args.hypothesis.strip():
+        raise ValueError("--hypothesis wajib diisi untuk replay (ditulis sebelum melihat hasil)")
+    spec = get_strategy(args.strategy)
+    params = spec.params(_params(args))
+    config = _engine_config(args, spec, max_history=_max_history(args))
+    family = args.family or spec.name
+    tracker = TestTracker(args.tracker)
+    tracker.records()  # file tracker yang rusak harus ketahuan sebelum pengujian
+    bars, info = load_bars(
+        args.symbol, args.base_minutes, args.start, args.end, market=args.market, data_dir=args.data_dir
+    )
+    if info["source_gaps"]:
+        raise BarError(
+            f"Ada {info['source_gaps']} lubang di candle tersimpan pada rentang itu. Live engine berhenti di "
+            "lubang; lengkapi datanya dulu (scripts/sync_binance.py) atau pilih rentang lain."
+        )
+    strategy_bars, _ = resample_minutes(bars, args.tf, base_minutes=args.base_minutes)
+    lookahead = guard_lookahead(spec, strategy_bars, params)
+    engine = LiveEngine(spec, params, config)
+    result = replay_bars(engine, bars)
+    note = args.note
+    report = record_result(
+        kind=KIND_REPLAY,
+        result=result,
+        lookahead=lookahead,
+        spec=spec,
+        params=params,
+        config=_backtest_config(config),
+        tracker=tracker,
+        family=family,
+        hypothesis=args.hypothesis,
+        minutes=args.tf,
+        market=args.market,
+        now=now,
+        note=note,
+        extra={"engine": "live_replay", "base_minutes": args.base_minutes, "max_history": config.max_history},
+    )
+    title = f"REPLAY live engine | {spec.name} | {args.symbol} {args.market} | {args.tf} menit"
+    out(format_report(report, title=title))
+    out(
+        f"Candle masuk: {len(bars):,} candle {args.base_minutes} menit; stop dan take profit diperiksa di candle itu. "
+        f"Riwayat untuk sinyal: {'semua' if config.max_history is None else config.max_history} candle strategi."
+    )
+    if args.out is not None:
+        args.out.mkdir(parents=True, exist_ok=True)
+        report.result.trades.to_parquet(args.out / "trades.parquet", index=False)
+        report.result.equity.to_parquet(args.out / "equity.parquet", index=False)
+        (args.out / "record.json").write_text(json.dumps(report.record, ensure_ascii=False, indent=2), encoding="utf-8")
+        out(f"Tersimpan di {args.out}: trades.parquet, equity.parquet, record.json")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------- parity
+def compare_results(live: BacktestResult, backtest: BacktestResult) -> list[str]:
+    """Daftar perbedaan antara hasil live engine dan hasil backtest. Kosong = identik sampai angka terakhir."""
+    diffs: list[str] = []
+    if len(live.trades) != len(backtest.trades):
+        diffs.append(f"jumlah trade: live {len(live.trades)}, backtest {len(backtest.trades)}")
+    else:
+        for column in backtest.trades.columns:
+            a, b = live.trades[column].to_numpy(), backtest.trades[column].to_numpy()
+            if a.dtype.kind in "fiu" and b.dtype.kind in "fiu":
+                same = np.array_equal(a.astype(float), b.astype(float), equal_nan=True)
+            else:
+                same = bool((a == b).all())
+            if not same:
+                diffs.append(f"kolom trade '{column}' berbeda")
+    if len(live.equity) != len(backtest.equity):
+        diffs.append(f"panjang kurva ekuitas: live {len(live.equity)}, backtest {len(backtest.equity)}")
+    else:
+        for column in ("time_ms", "equity"):
+            if not np.array_equal(live.equity[column].to_numpy(), backtest.equity[column].to_numpy()):
+                diffs.append(f"kurva ekuitas '{column}' berbeda")
+    for name in ("rejections", "entry_signals", "ignored_in_position", "kill_switch_ms", "final_equity", "n_bars"):
+        if getattr(live, name) != getattr(backtest, name):
+            diffs.append(f"{name} berbeda")
+    return diffs
+
+
+def _run_parity(args: argparse.Namespace, out: Callable[[str], None], now: datetime | None) -> int:
+    _need_range(args)
+    spec = get_strategy(args.strategy)
+    params = spec.params(_params(args))
+    config = _engine_config(args, spec, max_history=None)
+    config = EngineConfig(
+        filters=config.filters,
+        symbol=config.symbol,
+        timeframe_minutes=args.tf,
+        base_minutes=args.tf,
+        initial_equity=config.initial_equity,
+        risk=config.risk,
+        max_hold_bars=config.max_hold_bars,
+        max_history=None,
+        strategy_id=spec.name,
+    )
+    tracker = TestTracker(args.tracker)
+    tracker.records()
+    bars, info = load_bars(args.symbol, args.tf, args.start, args.end, market=args.market, data_dir=args.data_dir)
+    steps = np.diff(bars["open_time"].to_numpy(dtype="int64"))
+    if info["source_gaps"] or (steps != config.bar_ms).any():
+        raise BarError("Ada lubang di candle tersimpan pada rentang itu; paritas butuh candle yang bersambung.")
+    backtest = run_backtest(bars, spec.signals(bars, params), _backtest_config(config))
+    live = replay_bars(LiveEngine(spec, params, config), bars)
+    diffs = compare_results(live, backtest)
+    record = tracker.append(
+        kind=KIND_PARITY,
+        family=args.family or spec.name,
+        n_tests=0,
+        strategy=spec.name,
+        note=args.note or "pemeriksaan mesin: live engine vs backtest; bukan pengujian strategi",
+        now=now,
+        params=params,
+        symbol=args.symbol,
+        market=args.market,
+        timeframe_minutes=args.tf,
+        data_start=format_ms(backtest.start_ms),
+        data_end=format_ms(backtest.end_ms),
+        identical=not diffs,
+        n_trades=backtest.n_trades,
+        differences=diffs,
+    )
+    out(f"PARITAS live engine vs backtest | {spec.name} | {args.symbol} {args.market} | {args.tf} menit")
+    out(f"Catatan tracker : {record['id']} (hitungan pengujian tidak bertambah)")
+    out(f"Rentang (UTC)   : {format_ms(backtest.start_ms)} sampai {format_ms(backtest.end_ms)}, {len(bars):,} candle")
+    out(f"Jumlah trade    : backtest {backtest.n_trades}, live engine {live.n_trades}")
+    if diffs:
+        out("Hasil           : BERBEDA")
+        for diff in diffs:
+            out(f"  - {diff}")
+    else:
+        out("Hasil           : IDENTIK (setiap trade, kurva ekuitas, dan penolakan order sama persis)")
+    out("Mode ini sengaja tidak mencetak untung rugi. Untuk hasil strategi pakai --mode replay atau run_backtest.py.")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------- paper
+def _describe(event: dict[str, Any]) -> str | None:
+    """Satu baris layar untuk kejadian penting; None untuk kejadian yang tidak perlu dicetak."""
+    kind = event.get("type")
+    stamp = format_ms(int(event["time_ms"]))
+    if kind == EVENT_ENTRY:
+        return (
+            f"{stamp} MASUK {event['side']} qty {event['qty']} di {event['fill_price']:.2f} "
+            f"(stop {event['stop']:.2f}, biaya {event['fee']:.4f})"
+        )
+    if kind == EVENT_EXIT:
+        return (
+            f"{stamp} KELUAR {event['side']} karena {event['exit_reason']} di {event['exit_price']:.2f}; "
+            f"bersih {event['net_pnl']:+.4f} (biaya {event['fees'] + event['slippage_cost']:.4f})"
+        )
+    if kind == EVENT_REJECTED:
+        return f"{stamp} ORDER DITOLAK risk engine: {', '.join(event['reasons'])}"
+    if kind == EVENT_KILL:
+        return f"{stamp} KILL SWITCH AKTIF: {event['reason']} {event['detail']}"
+    return None
+
+
+def _summary_lines(engine: LiveEngine) -> list[str]:
+    result = engine.result()
+    trades = result.trades
+    costs = float((trades["fees"] + trades["slippage_cost"] + trades["funding"]).sum()) if len(trades) else 0.0
+    net = float(trades["net_pnl"].sum()) if len(trades) else 0.0
+    status = engine.status()
+    position = status["position"]
+    held = (
+        "tidak ada"
+        if position is None
+        else f"{position['side']} qty {position['qty']} dari {position['entry_price']:.2f}"
+    )
+    return [
+        f"Candle strategi diproses : {engine.live_bars:,} (pemanasan {engine.warmup_bars:,})",
+        f"Trade tertutup           : {len(trades)}",
+        f"Biaya (fee + slippage)   : {costs:.4f}",
+        f"Hasil bersih trade       : {net:+.4f}",
+        f"Ekuitas terakhir         : {status['equity']:.4f} (awal {engine.config.initial_equity:.2f})",
+        f"Posisi terbuka           : {held}",
+        f"Order ditolak            : {sum(engine.rejections.values())} {dict(engine.rejections) or ''}".rstrip(),
+        "Ini akun tiruan: tidak ada order yang dikirim ke bursa. Angka di atas belum tentu sama dengan hasil nyata.",
+    ]
+
+
+async def _paper_loop(
+    engine: LiveEngine,
+    store: SessionStore,
+    stream: KlineStream,
+    out: Callable[[str], None],
+    max_seconds: float | None,
+) -> str:
+    """Putaran sesi paper. Mengembalikan alasan berhenti."""
+
+    async def pump() -> None:
+        async for bar in stream.bars():
+            events = engine.on_bar(bar)
+            store.save(engine, events)
+            for event in events:
+                line = _describe(event)
+                if line is not None:
+                    out(line)
+
+    try:
+        async with asyncio.timeout(max_seconds):
+            await pump()
+    except TimeoutError:
+        return "batas waktu --max-minutes tercapai"
+    except ReplayFinished:
+        return "rekaman pesan habis"
+    return "stream selesai"
+
+
+def _warmup_bars(fetch: FetchBars, config: EngineConfig, warmup_bars: int, now_ms: int) -> list[Bar]:
+    """Unduh candle dasar untuk pemanasan: cukup untuk `warmup_bars` candle strategi, hanya yang sudah tutup."""
+    bucket = now_ms // config.bar_ms * config.bar_ms
+    start = bucket - warmup_bars * config.bar_ms
+    fetched = sorted(fetch(start, now_ms), key=lambda bar: bar.open_time)
+    closed = [bar for bar in fetched if bar.open_time + config.base_ms <= now_ms - 2_000]
+    for before, after in zip(closed, closed[1:], strict=False):
+        if after.open_time != before.open_time + config.base_ms:
+            raise BarError(
+                f"Candle pemanasan dari REST berlubang di sekitar {format_ms(before.open_time)}; sesi tidak dimulai."
+            )
+    return closed
+
+
+def _run_paper(
+    args: argparse.Namespace,
+    out: Callable[[str], None],
+    now: datetime | None,
+    connect: Connect | None,
+    fetch_bars: FetchBars | None,
+    clock: Callable[[], float],
+) -> int:
+    if not args.session or not args.session.strip():
+        raise ValueError("--mode paper butuh --session NAMA")
+    if any(ch in args.session for ch in "/\\") or args.session.startswith("."):
+        raise ValueError("--session hanya nama folder, tanpa garis miring dan tidak diawali titik")
+    if args.warmup_bars < 1:
+        raise ValueError("--warmup-bars minimal 1")
+    spec = get_strategy(args.strategy)
+    params = spec.params(_params(args))
+    config = _engine_config(args, spec, max_history=_max_history(args))
+    interval = base_interval(args.base_minutes)
+    store = SessionStore(args.runtime_dir / args.session)
+    if store.exists() and not args.resume:
+        raise SessionError(f"Sesi '{args.session}' sudah ada di {store.directory}. Pakai --resume atau nama lain.")
+    if args.resume and not store.exists():
+        raise SessionError(f"Sesi '{args.session}' belum ada di {store.directory}; jalankan tanpa --resume.")
+    engine = LiveEngine(spec, params, config, kill_file=store.kill_path)
+    fetch = fetch_bars or rest_fetcher(args.symbol, interval, BinanceRestClient(args.market))
+    title = f"PAPER | {spec.name} | {args.symbol} {args.market} | {args.tf} menit | sesi '{args.session}'"
+    out(title)
+
+    if args.resume:
+        loaded = store.restore(engine)
+        store.log("resume", int(clock() * 1000), **loaded)
+        out(
+            f"Sesi dilanjutkan: {loaded['bars']} candle strategi dan {loaded['trades']} trade dimuat. Candle yang "
+            "terlewat selama mati diproses dulu seolah engine tetap hidup."
+        )
+    else:
+        if not args.hypothesis.strip():
+            raise ValueError("--hypothesis wajib diisi untuk sesi paper baru (ditulis sebelum melihat hasil)")
+        tracker = TestTracker(args.tracker)
+        tracker.records()
+        now_ms = int(clock() * 1000)
+        warm = _warmup_bars(fetch, config, args.warmup_bars, now_ms)
+        added = engine.warmup(warm)
+        if added < 2:
+            raise BarError(f"Pemanasan hanya menghasilkan {added} candle strategi; butuh minimal 2.")
+        record = tracker.append(
+            kind=KIND_PAPER,
+            family=args.family or spec.name,
+            n_tests=1,
+            strategy=spec.name,
+            hypothesis=args.hypothesis,
+            note=args.note or "sesi paper: dicatat saat dimulai; hasilnya ada di folder sesi (tidak di-commit)",
+            now=now,
+            params=params,
+            symbol=args.symbol,
+            market=args.market,
+            timeframe_minutes=args.tf,
+            base_minutes=args.base_minutes,
+            session=args.session,
+            initial_equity=config.initial_equity,
+            fee_rate=config.risk.fee_rate,
+            slippage_rate=config.risk.slippage_rate,
+            risk=config.risk.to_dict(),
+        )
+        store.write_warmup(engine.history())
+        store.save(engine)
+        store.log("start", now_ms, tracker_id=record["id"], warmup_bars=added, hypothesis=args.hypothesis)
+        out(f"Catatan tracker : {record['id']} (1 pengujian). Pemanasan: {added} candle strategi.")
+    out(f"Folder sesi     : {store.directory}")
+    out(f"Tombol darurat  : buat file kosong {store.kill_path} untuk menolak order pembuka. Ctrl+C untuk berhenti.")
+
+    def on_status(kind: str, fields: dict[str, Any]) -> None:
+        store.log(f"stream_{kind}", int(clock() * 1000), **fields)
+        if kind != "connected":
+            out(f"[stream] {kind}: {fields}")
+
+    opener: Connect = connect or websockets_connect
+    if args.record_ws is not None:
+        inner, record_path = opener, args.record_ws
+
+        async def recording(url: str) -> Connection:
+            return RecordingConnection(await inner(url), record_path)
+
+        opener = recording
+    stream = KlineStream(
+        args.symbol,
+        interval,
+        market=args.market,
+        last_open_time=engine.last_base_time,
+        connect=opener,
+        fetch_bars=fetch,
+        on_status=on_status,
+        now=clock,
+    )
+    code = EXIT_OK
+    max_seconds = None if args.max_minutes is None else args.max_minutes * 60.0
+    try:
+        reason = asyncio.run(_paper_loop(engine, store, stream, out, max_seconds))
+    except KeyboardInterrupt:
+        reason = "dihentikan pemilik (Ctrl+C)"
+    except (StreamError, EngineGapError) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        code = EXIT_STREAM
+    store.log("stop", int(clock() * 1000), reason=reason, status=engine.status())
+    out(f"Berhenti: {reason}")
+    for line in _summary_lines(engine):
+        out(line)
+    out("Lanjutkan dengan argumen yang sama ditambah --resume. Posisi terbuka TIDAK ditutup saat berhenti.")
+    return code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    out: Callable[[str], None] = print,
+    now: datetime | None = None,
+    connect: Connect | None = None,
+    fetch_bars: FetchBars | None = None,
+    clock: Callable[[], float] = time.time,
+) -> int:
+    """Kode keluar: 0 selesai, 2 masukan salah atau tidak bisa dijalankan, 3 stream berhenti karena error."""
+    args = build_parser().parse_args(argv)
+    try:
+        if args.mode == "replay":
+            return _run_replay(args, out, now)
+        if args.mode == "parity":
+            return _run_parity(args, out, now)
+        return _run_paper(args, out, now, connect, fetch_bars, clock)
+    except (
+        ValueError,
+        KeyError,
+        BarError,
+        HoldoutError,
+        TrackerError,
+        LookaheadError,
+        SessionError,
+        EngineStateError,
+        DataSourceError,
+    ) as exc:
+        message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        out(f"Tidak bisa dijalankan: {message}")
+        return EXIT_INPUT
+
+
+__all__ = ["base_interval", "build_parser", "compare_results", "main"]
