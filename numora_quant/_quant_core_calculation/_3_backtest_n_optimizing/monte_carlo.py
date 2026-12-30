@@ -16,6 +16,10 @@ Cara membaca
       jalur (kurang beruntung); persentil 10 berarti urutan asli termasuk mujur.
     - Hasil akhir dan drawdown dalam persen terhadap modal awal jalur. Kurva modal majemuk: tiap trade
       mengubah modal sebesar return trade itu dikali modal saat itu.
+    - Sebaran hasil akhir (`distribution`): hasil akhir semua jalur dikelompokkan ke batang selebar sama. Batas
+      antara area hijau dan merah tepat di 0%: hijau = jalur berakhir untung, merah = berakhir rugi atau impas.
+      Panjang batang = bagian jalur yang berakhir di rentang itu. Luas area hijau berbanding merah = peluang
+      berakhir untung berbanding rugi BILA trade yang sama datang dalam urutan lain, bukan peluang untung ke depan.
 
 Metode
     - `iid`: tiap trade diambil acak dengan pengembalian. Membuang ketergantungan antar trade.
@@ -32,8 +36,8 @@ Batasan
     - Drawdown dihitung di tiap akhir trade, bukan per candle. Drawdown backtest (per candle, termasuk rugi
       terbuka) biasanya sedikit lebih dalam; bandingkan dengan `actual_path`, bukan dengan angka backtest.
 
-Semua hitungan deterministik untuk seed yang sama. Fungsi teks (`summary_rows`, `probability_rows`) dipisah dari
-hitungan dan memakai format angka Indonesia dari `strategy_view`.
+Semua hitungan deterministik untuk seed yang sama. Fungsi teks (`summary_rows`, `probability_rows`,
+`distribution_rows`) dipisah dari hitungan dan memakai format angka Indonesia dari `strategy_view`.
 """
 
 from __future__ import annotations
@@ -350,6 +354,13 @@ def summary(
     return out
 
 
+def _picks(columns: int, max_points: int) -> np.ndarray:
+    """Nomor trade yang digambar: semuanya bila sedikit, kalau tidak `max_points` titik merata (awal dan akhir ikut)."""
+    if columns <= max_points:
+        return np.arange(columns)
+    return np.unique(np.round(np.linspace(0, columns - 1, max_points)).astype(np.int64))
+
+
 def fan(
     result: MonteCarloResult, quantiles: Sequence[float] = QUANTILES, max_points: int = 200
 ) -> dict[str, list[float]]:
@@ -363,17 +374,147 @@ def fan(
     qs = [float(q) for q in quantiles]
     if not qs or any(not 0.0 <= q <= 100.0 for q in qs):
         raise ValueError("quantiles harus berisi angka 0 sampai 100.")
-    columns = result.horizon + 1
-    if columns <= max_points:
-        picks = np.arange(columns)
-    else:
-        picks = np.unique(np.round(np.linspace(0, columns - 1, max_points)).astype(np.int64))
+    picks = _picks(result.horizon + 1, max_points)
     bands = np.percentile(result.equity[:, picks], qs, axis=0)
     out: dict[str, list[float]] = {"trade": [float(p) for p in picks]}
     for q, row in zip(qs, bands, strict=True):
         label = f"p{int(q)}" if q.is_integer() else f"p{q:g}"
         out[label] = [float(v) for v in (row - 1.0) * 100.0]
     return out
+
+
+DIST_BINS = 24  # perkiraan jumlah batang; lebar batang lalu dibulatkan ke angka yang enak dibaca
+DIST_CLIP_PCT = 0.5  # bagian jalur di tiap ujung yang boleh lebih ekstrem dari rentang gambar
+SAMPLE_PATHS = 150  # jalur contoh yang digambar; semua jalur tetap dipakai untuk angka
+SKEW_SHARE = 0.1  # rata-rata dianggap "tertarik" bila selisihnya dari nilai tengah > 10% lebar separuh tengah
+
+
+def _nice_step(raw: float) -> float:
+    """Lebar batang: 1, 2, 2,5 atau 5 kali pangkat sepuluh, yang pertama tidak lebih kecil dari `raw`."""
+    if not (math.isfinite(raw) and raw > 0):
+        return 1.0
+    power = 10.0 ** math.floor(math.log10(raw))
+    for multiple in (1.0, 2.0, 2.5, 5.0):
+        if raw <= multiple * power * (1.0 + 1e-9):
+            return multiple * power
+    return 10.0 * power
+
+
+def _area(values: np.ndarray) -> dict[str, float] | None:
+    """Ringkasan satu area (hijau atau merah): nilai tengah, rata-rata, dan batas separuh tengahnya."""
+    if values.size == 0:
+        return None
+    p25, p50, p75 = (float(v) for v in np.percentile(values, [25, 50, 75]))
+    return {"median": p50, "mean": float(np.mean(values)), "p25": p25, "p75": p75}
+
+
+def distribution(result: MonteCarloResult, bins: int = DIST_BINS) -> dict[str, Any]:
+    """Sebaran hasil akhir semua jalur (persen terhadap modal awal), siap digambar sebagai batang mendatar.
+
+    Kegunaan: melihat ke mana jalur berakhir, bukan hanya lima persentilnya. Area hijau = jalur berakhir untung
+    (hasil akhir > 0), area merah = berakhir rugi atau impas (<= 0), sama dengan `prob_loss_pct` di `summary`.
+
+    Cara hitung
+    - Rentang gambar = persentil 0,5 sampai 99,5 hasil akhir, supaya segelintir jalur ekstrem tidak membuat
+      semua batang lain gepeng. Jalur di luar rentang TIDAK dibuang: ia dihitung di batang paling ujung pada
+      areanya, dan bagiannya dilaporkan (`clipped_low_pct`, `clipped_high_pct`).
+    - Lebar batang dibulatkan (`_nice_step`) dan batas batang adalah kelipatannya, jadi 0% selalu menjadi batas
+      batang. Tiap batang murni hijau atau murni merah.
+    - Batang memuat nilai yang lebih besar dari batas bawahnya sampai dengan batas atasnya; hasil akhir tepat 0%
+      masuk batang merah.
+
+    Keluaran (tipe sederhana): `edges` (batas batang, n+1 angka), `count`, `share_pct`, `positive` (per batang),
+    `step`, `n_paths`, `gain_paths`, `loss_paths`, `gain_pct`, `loss_pct`, `gain` dan `loss` (ringkasan area
+    atau None bila areanya kosong), `mean`, `median`, `p25`, `p75`, `peak` (batang terpanjang), dan dua angka
+    `clipped_*_pct`.
+    """
+    if isinstance(bins, bool) or not isinstance(bins, int) or bins < 1:
+        raise ValueError("bins harus bilangan bulat >= 1.")
+    values = np.asarray(result.final_return_pct, dtype=float)
+    total = int(values.size)
+    gain_mask = values > 0.0
+    gains, losses = values[gain_mask], values[~gain_mask]
+    low, high = (float(v) for v in np.percentile(values, [DIST_CLIP_PCT, 100.0 - DIST_CLIP_PCT]))
+    # Rentang selalu menjangkau 0% bila kedua area berisi, supaya batas hijau dan merah ikut tergambar.
+    if losses.size:
+        low = min(low, float(losses.max()))
+    if gains.size:
+        high = max(high, float(gains.min()))
+    span = high - low
+    step = _nice_step(span / bins if span > 0 else max(abs(low) * 0.1, 0.01))
+    first, last = math.floor(low / step), math.ceil(high / step)
+    if losses.size:
+        first = min(first, -1)
+    if gains.size:
+        last = max(last, 1)
+    if last <= first:
+        last = first + 1
+    edges = step * np.arange(first, last + 1, dtype=float)
+    n_bins = int(edges.size - 1)
+    index = np.searchsorted(edges, values, side="left") - 1  # batang (batas bawah, batas atas]
+    zero = -first  # jumlah batang merah bila 0% ada di dalam rentang
+    if losses.size and gains.size:
+        index = np.where(gain_mask, np.clip(index, zero, n_bins - 1), np.clip(index, 0, zero - 1))
+    else:
+        index = np.clip(index, 0, n_bins - 1)
+    count = np.bincount(index, minlength=n_bins)
+    share = count / total * 100.0
+    positive = [bool(edge >= 0.0) for edge in edges[:-1]] if gains.size else [False] * n_bins
+    top = int(np.argmax(count))
+    p25, p50, p75 = (float(v) for v in np.percentile(values, [25, 50, 75]))
+    return {
+        "edges": [float(v) for v in edges],
+        "count": [int(v) for v in count],
+        "share_pct": [float(v) for v in share],
+        "positive": positive,
+        "step": float(step),
+        "n_paths": total,
+        "gain_paths": int(gains.size),
+        "loss_paths": int(losses.size),
+        "gain_pct": float(gains.size / total * 100.0),
+        "loss_pct": float(losses.size / total * 100.0),
+        "gain": _area(gains),
+        "loss": _area(losses),
+        "mean": float(np.mean(values)),
+        "median": p50,
+        "p25": p25,
+        "p75": p75,
+        "peak": {
+            "low": float(edges[top]),
+            "high": float(edges[top + 1]),
+            "share_pct": float(share[top]),
+            "positive": positive[top],
+        },
+        "clipped_low_pct": float(np.mean(values < edges[0]) * 100.0),
+        "clipped_high_pct": float(np.mean(values > edges[-1]) * 100.0),
+    }
+
+
+def sample_paths(result: MonteCarloResult, n: int = SAMPLE_PATHS, max_points: int = 200) -> dict[str, Any]:
+    """Beberapa jalur contoh untuk digambar di belakang pita persentil (hasil % terhadap modal awal).
+
+    Jalur diurutkan menurut hasil akhirnya lalu diambil merata dari yang terendah sampai tertinggi. Dengan begitu
+    perbandingan jalur contoh yang berakhir untung dan rugi mengikuti perbandingan semua jalur, tidak bergantung
+    pada kebetulan. Nomor trade yang dipakai sama dengan `fan` untuk `max_points` yang sama.
+
+    Keluaran: `trade` (nomor trade), `paths` (daftar jalur, dibulatkan 2 desimal), `positive` (per jalur: berakhir
+    untung atau tidak).
+    """
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError("n harus bilangan bulat >= 1.")
+    if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 2:
+        raise ValueError("max_points harus bilangan bulat >= 2.")
+    picks = _picks(result.horizon + 1, max_points)
+    order = np.argsort(result.final_return_pct, kind="stable")
+    take = min(n, result.n_paths)
+    spots = np.unique(np.round(np.linspace(0, result.n_paths - 1, take)).astype(np.int64))
+    rows = order[spots]
+    curves = np.round((result.equity[np.ix_(rows, picks)] - 1.0) * 100.0, 2)
+    return {
+        "trade": [float(p) for p in picks],
+        "paths": [[float(v) for v in row] for row in curves],
+        "positive": [bool(v > 0.0) for v in result.final_return_pct[rows]],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +573,111 @@ def settings_text(s: Mapping[str, Any]) -> str:
         f"{whole(int(s['n_paths']))} jalur, {whole(int(s['horizon']))} trade per jalur, dari "
         f"{whole(int(s['n_trades']))} trade asli, metode {method}, seed {whole(int(s['seed']))}."
     )
+
+
+AREA_GAIN, AREA_LOSS, AREA_ALL = "hijau", "merah", ""
+
+
+def _area_text(share: float, paths: int, total: int, area: Mapping[str, float] | None, ending: str, name: str) -> str:
+    if area is None or paths == 0:
+        return f"Tidak ada jalur yang {ending}."
+    return (
+        f"{percent(share, 1)} jalur ({whole(paths)} dari {whole(total)}) {ending}. Nilai tengahnya "
+        f"{percent(area['median'], 2, signed=True)}, rata-ratanya {percent(area['mean'], 2, signed=True)}. Separuh "
+        f"jalur {name} berakhir di antara {percent(area['p25'], 2, signed=True)} dan "
+        f"{percent(area['p75'], 2, signed=True)}."
+    )
+
+
+def edge_text(value: float, step: float) -> str:
+    """Batas batang sebagai teks: desimal secukupnya untuk lebar batang itu, dan 0 ditulis tanpa tanda."""
+    digits = 0
+    while digits < 6 and abs(step * 10**digits - round(step * 10**digits)) > 1e-9:
+        digits += 1
+    if abs(value) < step * 1e-9:
+        return percent(0.0, 0)
+    return percent(value, digits, signed=True)
+
+
+def distribution_rows(d: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Analisis sebaran hasil akhir per area, dengan aturan tetap (bukan pendapat, bukan rekomendasi).
+
+    Kegunaan: membaca batang hijau dan merah dalam beberapa kalimat. Semua angka diambil dari `distribution`.
+    Kolom `area` = "hijau", "merah", atau "" (baris umum), dipakai layar untuk memberi tanda warna.
+
+    Baris: area hijau, area merah, perbandingan keduanya (termasuk sumbangan tiap area ke rata-rata: bagian jalur
+    dikali rata-rata area; jumlah keduanya = rata-rata hasil akhir semua jalur), puncak sebaran (batang
+    terpanjang), bentuk sebaran (rata-rata dibanding nilai tengah, ambang `SKEW_SHARE` dari lebar separuh tengah),
+    dan catatan jalur di luar rentang gambar bila ada.
+    """
+    total = int(d["n_paths"])
+    gain, loss = d["gain"], d["loss"]
+    rows = [
+        {
+            "area": AREA_GAIN,
+            "topik": "Area hijau",
+            "isi": _area_text(d["gain_pct"], int(d["gain_paths"]), total, gain, "berakhir untung", "hijau"),
+        },
+        {
+            "area": AREA_LOSS,
+            "topik": "Area merah",
+            "isi": _area_text(d["loss_pct"], int(d["loss_paths"]), total, loss, "berakhir rugi atau impas", "merah"),
+        },
+    ]
+    if gain is not None and loss is not None:
+        ratio = d["gain_paths"] / d["loss_paths"]
+        if ratio >= 1.0:
+            pair = f"Untuk tiap 1 jalur merah ada {num(ratio, 1)} jalur hijau."
+        else:
+            pair = f"Untuk tiap 1 jalur hijau ada {num(1.0 / ratio, 1)} jalur merah."
+        from_gain = d["gain_pct"] / 100.0 * gain["mean"]
+        from_loss = d["loss_pct"] / 100.0 * loss["mean"]
+        rows.append(
+            {
+                "area": AREA_ALL,
+                "topik": "Perbandingan",
+                "isi": f"{pair} Rata-rata hasil akhir semua jalur {percent(d['mean'], 2, signed=True)}: area hijau "
+                f"menyumbang {num(from_gain, 2, signed=True)} poin persen dan area merah "
+                f"{num(from_loss, 2, signed=True)} poin persen (bagian jalur dikali rata-rata areanya).",
+            }
+        )
+    peak = d["peak"]
+    rows.append(
+        {
+            "area": AREA_GAIN if peak["positive"] else AREA_LOSS,
+            "topik": "Puncak sebaran",
+            "isi": f"Batang terpanjang ada di hasil akhir {edge_text(peak['low'], d['step'])} sampai "
+            f"{edge_text(peak['high'], d['step'])}, memuat {percent(peak['share_pct'], 1)} jalur. Di sinilah "
+            f"jalur paling sering berakhir, di area {'hijau' if peak['positive'] else 'merah'}.",
+        }
+    )
+    middle = d["p75"] - d["p25"]
+    gap = d["mean"] - d["median"]
+    both = f"Rata-rata {percent(d['mean'], 2, signed=True)}, nilai tengah {percent(d['median'], 2, signed=True)}."
+    if middle > 0 and gap > SKEW_SHARE * middle:
+        shape = (
+            f"{both} Rata-rata di atas nilai tengah: ekor atas lebih panjang, segelintir jalur yang sangat untung "
+            "menarik rata-rata naik. Nilai tengah lebih mewakili jalur yang biasa."
+        )
+    elif middle > 0 and gap < -SKEW_SHARE * middle:
+        shape = (
+            f"{both} Rata-rata di bawah nilai tengah: ekor bawah lebih panjang, segelintir jalur yang sangat rugi "
+            "menarik rata-rata turun."
+        )
+    else:
+        shape = f"{both} Keduanya berdekatan: sebaran kira-kira setangkup di kedua sisi nilai tengah."
+    rows.append({"area": AREA_ALL, "topik": "Bentuk sebaran", "isi": shape})
+    if d["clipped_low_pct"] > 0 or d["clipped_high_pct"] > 0:
+        rows.append(
+            {
+                "area": AREA_ALL,
+                "topik": "Di luar gambar",
+                "isi": f"{percent(d['clipped_high_pct'], 2)} jalur berakhir di atas rentang gambar dan "
+                f"{percent(d['clipped_low_pct'], 2)} di bawahnya. Jalur itu tetap dihitung, di batang paling ujung "
+                "areanya.",
+            }
+        )
+    return rows
 
 
 MIN_TRADES_NOTE = 30  # di bawah ini kesimpulan menyebut jumlah trade terlalu sedikit

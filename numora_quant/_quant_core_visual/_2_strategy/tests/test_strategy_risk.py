@@ -47,12 +47,17 @@ def test_simulate_and_clear(state):
     asyncio.run(Strategy_State.simulate.fn(state))
     assert not state.Risk_Busy and not state.Risk_Error
     assert "100 jalur" in state.Risk_Settings and "iid" in state.Risk_Settings
-    assert len(state.Risk_Figure.data) == 6
+    traces = {trace.name: trace for trace in state.Risk_Figure.data if trace.name}
+    assert {"P5–P95", "P25–P75", "P50", "Urutan asli", "Sebaran hasil akhir"} <= set(traces)
     assert state.Risk_Headline and [row["topik"] for row in state.Risk_Conclusion][0] == "Hasil akhir"
-    assert list(state.Risk_Figure.data[-1].y) == pytest.approx([0, -10, -28, 10])
+    assert list(traces["Urutan asli"].y) == pytest.approx([0, -10, -28, 10])
+    # Batang sebaran: semua jalur terhitung, dan analisisnya memakai angka yang sama dengan tabel peluang.
+    assert sum(traces["Sebaran hasil akhir"].x) == pytest.approx(100)
+    areas = {row["topik"]: row["isi"] for row in state.Risk_Analysis}
+    assert state.Risk_Probabilities[0]["peluang"] in areas["Area merah"]
     state.set_risk("seed", "-3")
     assert not state.Risk_Figure.data and not state.Risk_Rows and not state.Risk_Source
-    assert not state.Risk_Headline and not state.Risk_Conclusion
+    assert not state.Risk_Headline and not state.Risk_Conclusion and not state.Risk_Analysis
     asyncio.run(Strategy_State.simulate.fn(state))
     assert "Seed" in state.Risk_Error and not state.Risk_Busy
     state._clear("Tracker rusak")
@@ -93,3 +98,38 @@ def test_hover_box_is_dark_on_every_chart():
         red, green, blue, alpha = (float(x) for x in fig.layout.hoverlabel.bgcolor[5:-1].split(","))
         assert max(red, green, blue) < 60 and alpha > 0.9  # gelap dan hampir tidak tembus
         assert fig.layout.hoverlabel.font.color == charts.HOVER_TEXT == "#f6f8fc"
+
+
+def test_spread_bars_share_the_axis_and_split_at_zero():
+    fan = {"trade": [0.0, 1.0, 2.0], "actual": [0.0, 80.0, 5.0]}
+    fan.update({f"p{q}": [0.0, q / 10 - 5, q / 5 - 10] for q in (5, 25, 50, 75, 95)})
+    spread = {
+        "edges": [-20.0, -10.0, 0.0, 10.0, 20.0],
+        "count": [1, 3, 5, 0],
+        "share_pct": [11.1, 33.3, 55.6, 0.0],
+        "positive": [False, False, True, True],
+        "step": 10.0,
+    }
+    sample = {"trade": [0.0, 1.0, 2.0], "paths": [[0.0, -3.0, -15.0], [0.0, 2.0, 5.0]], "positive": [False, True]}
+    fig = charts.fan_figure(fan, spread, sample)
+    bar = next(trace for trace in fig.data if trace.type == "bar")
+    assert bar.orientation == "h" and bar.yaxis == "y2" and fig.layout.yaxis2.matches == "y"
+    assert list(bar.y) == [-15.0, -5.0, 5.0, 15.0] and list(bar.x) == spread["share_pct"]
+    assert [charts.LOSS_RGB in c for c in bar.marker.color] == [True, True, False, False]
+    assert [charts.GAIN_RGB in c for c in bar.marker.color] == [False, False, True, True]
+    assert list(bar.text) == ["11,1%", "33,3%", "55,6%", ""]  # batang kosong tanpa tulisan
+    assert bar.hoverinfo == "skip"
+    # Sumbu tegak memuat semua batang dan dilebarkan sampai urutan asli (80%) ikut terlihat.
+    low, high = fig.layout.yaxis.range
+    assert low < -20 and high > 80
+    paths = [trace for trace in fig.data if trace.type == "scatter" and trace.hoverinfo == "skip" and len(trace.x) > 1]
+    assert [list(trace.y) for trace in paths] == [[0.0, -3.0, -15.0, None], [0.0, 2.0, 5.0, None]]
+    assert {"Berakhir untung", "Berakhir rugi atau impas"} <= {trace.name for trace in fig.data}
+    assert fig.layout.hoverlabel.bgcolor == charts.HOVER_BG
+
+
+def test_fan_without_spread_still_draws():
+    fan = {"trade": [0.0, 1.0], "actual": [0.0, 1.0]}
+    fan.update({f"p{q}": [0.0, 1.0] for q in (5, 25, 50, 75, 95)})
+    assert len(charts.fan_figure(fan).data) == 6
+    assert not charts.fan_figure({}).data

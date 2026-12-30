@@ -908,11 +908,11 @@ def _panel_strategy() -> rx.Component:
     )
 
 
-def _plot(figure: Any) -> rx.Component:
+def _plot(figure: Any, height: str = "370px") -> rx.Component:
     """Roda mouse tetap menggulir halaman, bukan memperbesar gambar."""
     return rx.box(
-        rx.plotly(data=figure, width="100%", height="370px", config=PLOT_CONFIG),
-        min_height="370px",
+        rx.plotly(data=figure, width="100%", height=height, config=PLOT_CONFIG),
+        min_height=height,
         width="100%",
         min_width="0",
         overflow="hidden",
@@ -1046,6 +1046,47 @@ def _risk_conclusion() -> rx.Component:
     )
 
 
+AREA_COLORS = {"hijau": "#26a69a", "merah": "#ef5350"}  # sama dengan batang sebaran di gambar
+
+
+def _risk_analysis() -> rx.Component:
+    """Analisis batang hijau dan merah, satu baris per topik, dengan tanda warna areanya."""
+
+    def line(row: Any) -> rx.Component:
+        dot = rx.match(
+            row["area"],
+            *[
+                (area, rx.box(width="9px", height="9px", border_radius="2px", background=color, flex="0 0 auto"))
+                for area, color in AREA_COLORS.items()
+            ],
+            rx.box(width="9px", height="9px", flex="0 0 auto"),
+        )
+        return rx.flex(
+            rx.flex(
+                dot, rx.text(row["topik"], size="1", color_scheme="gray"), align="center", gap="6px", flex="0 0 130px"
+            ),
+            rx.text(row["isi"], size="2", flex="1 1 260px", min_width="0", style={"overflow_wrap": "anywhere"}),
+            wrap="wrap",
+            spacing="2",
+            width="100%",
+            padding="6px 0",
+            border_top=BORDER,
+        )
+
+    return rx.vstack(
+        rx.text("Analisis sebaran hasil akhir", size="2", weight="bold"),
+        _note(
+            "Kegunaan: membaca batang hijau dan merah di kanan gambar. Hijau = jalur berakhir untung, merah = "
+            "berakhir rugi atau impas. Disusun otomatis dari semua jalur dengan aturan tetap. Batasan: ini "
+            "peluang bila trade yang SAMA datang dalam urutan lain, bukan peluang untung ke depan."
+        ),
+        rx.box(rx.foreach(S.Risk_Analysis, line), width="100%"),
+        align="stretch",
+        width="100%",
+        spacing="2",
+    )
+
+
 def _risk_summary() -> rx.Component:
     """Dua tabel dengan petunjuk untuk membaca persentil dan peluang."""
 
@@ -1102,7 +1143,14 @@ def _panel_risk() -> rx.Component:
                             "Garis putih menunjukkan urutan asli. Garis biru adalah nilai tengah di tiap nomor trade. "
                             "Pita pekat memuat 50% tengah jalur dan pita tipis 90%. P50 bukan satu jalur nyata."
                         ),
-                        _plot(S.Risk_Figure),
+                        _note(
+                            "Garis tipis adalah jalur contoh: hijau berakhir untung, merah berakhir rugi atau impas. "
+                            "Batang di kanan menunjukkan sebaran hasil akhir semua jalur pada sumbu tegak yang sama: "
+                            "makin panjang batang, makin banyak jalur yang berakhir di rentang itu. Garis putus-putus "
+                            "merah = 0% (modal awal), batas antara area hijau dan merah."
+                        ),
+                        _plot(S.Risk_Figure, "440px"),
+                        _risk_analysis(),
                         align="stretch",
                         width="100%",
                         spacing="2",

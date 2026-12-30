@@ -206,6 +206,8 @@ def monte_carlo_view(
             bands = mc.fan(result)
             original = np.concatenate(([1.0], np.cumprod(1.0 + returns)))
             bands["actual"] = ((original[np.asarray(bands["trade"], dtype=int)] - 1) * 100).tolist()
+            spread = mc.distribution(result)
+            sample = mc.sample_paths(result)
         rows, probabilities = _tables(summary)
         warnings = []
         if n < 30:
@@ -223,6 +225,9 @@ def monte_carlo_view(
             "rows": rows,
             "probabilities": probabilities,
             "fan": bands,
+            "distribution": spread,
+            "paths": sample,
+            "analysis": mc.distribution_rows(spread),
             "settings": mc.settings_text(summary),
             "warnings": warnings,
             "source": f"{name} · {record['id']} · {stv.whole(n)} trade · biaya {stv.num(run.meta['total_cost'])} USDT"

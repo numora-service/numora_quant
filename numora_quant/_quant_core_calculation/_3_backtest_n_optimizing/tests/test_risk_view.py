@@ -203,6 +203,15 @@ def test_deterministic_and_manual(catalog, tmp_path, method):
     assert "Batas kill switch 15,0%" in topics["Drawdown terdalam"] and "28,00%" in topics["Urutan asli"]
     assert "Hanya 3 trade" in topics["Catatan"]
     assert ("Metode per trade" in topics["Catatan"]) == (method == "iid")
+    # Sebaran hasil akhir: area merah sama dengan peluang rugi di tabel, dan tiap jalur terhitung tepat sekali.
+    spread = out["distribution"]
+    assert sum(spread["count"]) == 100 and len(spread["edges"]) == len(spread["count"]) + 1
+    assert stv.percent(spread["loss_pct"], 1) == out["probabilities"][0]["peluang"]
+    analysis = {row["topik"]: row for row in out["analysis"]}
+    assert analysis["Area hijau"]["area"] == "hijau" and analysis["Area merah"]["area"] == "merah"
+    assert out["probabilities"][0]["peluang"] in analysis["Area merah"]["isi"]
+    assert 1 <= len(out["paths"]["paths"]) <= mc.SAMPLE_PATHS
+    assert out["paths"]["trade"] == out["fan"]["trade"]
 
 
 def test_no_risk(tmp_path):

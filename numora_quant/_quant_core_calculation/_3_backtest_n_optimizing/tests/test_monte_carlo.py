@@ -510,3 +510,202 @@ def test_conclusion_rare_limit_wording_and_real_summary():
     out = mc.conclusion(real, feasible=False)
     assert out == mc.conclusion(real, feasible=False)  # tanpa acakan: ringkasan sama, kalimat sama
     assert len(out["rows"]) == 5 and mc.percent(real["prob_loss_pct"], 1) in out["rows"][0]["isi"]
+
+
+# ---------------------------------------------------------------------------
+# Sebaran hasil akhir (batang hijau dan merah) dan jalur contoh
+# ---------------------------------------------------------------------------
+
+
+def _finals(values) -> mc.MonteCarloResult:
+    """Hasil buatan dengan hasil akhir yang ditentukan (persen); kurva hanya titik awal dan akhir."""
+    final = np.asarray(values, dtype=float)
+    equity = np.column_stack([np.ones(final.size), 1.0 + final / 100.0])
+    zeros = np.zeros(final.size)
+    return mc.MonteCarloResult(
+        equity=equity,
+        final_return_pct=final,
+        max_drawdown_pct=zeros,
+        longest_losing_streak=zeros.astype(np.int64),
+        method="iid",
+        block=1,
+        seed=0,
+        n_trades=1,
+        horizon=1,
+    )
+
+
+def test_distribution_hand_numbers():
+    # Rentang gambar -14,65 sampai 24,65 dibagi 4 -> lebar 9,825 -> dibulatkan ke 10. Batas: -20, -10, 0, 10, 20, 30.
+    d = mc.distribution(_finals([-15, -5, -5, 0, 5, 5, 15, 25]), bins=4)
+    assert d["step"] == 10.0
+    assert d["edges"] == [-20.0, -10.0, 0.0, 10.0, 20.0, 30.0]
+    assert d["count"] == [1, 3, 2, 1, 1]  # hasil akhir tepat 0 masuk batang merah (-10, 0]
+    assert d["share_pct"] == pytest.approx([12.5, 37.5, 25.0, 12.5, 12.5])
+    assert d["positive"] == [False, False, True, True, True]
+    assert (d["n_paths"], d["gain_paths"], d["loss_paths"]) == (8, 4, 4)
+    assert d["gain_pct"] == d["loss_pct"] == 50.0
+    assert d["gain"] == {"median": 10.0, "mean": 12.5, "p25": 5.0, "p75": 17.5}
+    assert d["loss"] == {"median": -5.0, "mean": -6.25, "p25": -7.5, "p75": -3.75}
+    assert d["mean"] == pytest.approx(3.125) and d["median"] == pytest.approx(2.5)
+    assert d["peak"] == {"low": -10.0, "high": 0.0, "share_pct": 37.5, "positive": False}
+    assert d["clipped_low_pct"] == d["clipped_high_pct"] == 0.0
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("bins", [1, 7, 24, 60])
+def test_distribution_zero_is_always_an_edge_and_nothing_is_dropped(seed, bins):
+    rng = np.random.default_rng(seed)
+    centre = rng.uniform(-30, 30)
+    values = centre + rng.standard_t(3, size=500) * rng.uniform(0.01, 40)
+    values = np.maximum(values, -99.0)
+    d = mc.distribution(_finals(values), bins=bins)
+    edges = np.asarray(d["edges"])
+    assert np.allclose(np.diff(edges), d["step"])
+    assert sum(d["count"]) == 500 and sum(d["share_pct"]) == pytest.approx(100.0)
+    green = sum(share for share, flag in zip(d["share_pct"], d["positive"], strict=True) if flag)
+    assert green == pytest.approx(d["gain_pct"])  # luas hijau = bagian jalur yang berakhir untung
+    assert d["gain_pct"] + d["loss_pct"] == pytest.approx(100.0)
+    assert d["gain_pct"] == pytest.approx(np.mean(values > 0) * 100)
+    if d["gain_paths"] and d["loss_paths"]:
+        assert 0.0 in d["edges"]
+        assert d["positive"] == [bool(edge >= 0) for edge in d["edges"][:-1]]
+    # Paling banyak 0,5% jalur di tiap ujung berada di luar rentang gambar (ditambah satu jalur karena pembulatan).
+    limit = mc.DIST_CLIP_PCT + 100 / 500 + 1e-9
+    assert d["clipped_low_pct"] <= limit and d["clipped_high_pct"] <= limit
+
+
+def test_distribution_matches_summary_of_a_real_simulation():
+    result = mc.simulate([0.03, -0.02, 0.01, -0.015, 0.02, -0.01], n_paths=2000, seed=5, method="block", block=2)
+    d = mc.distribution(result)
+    s = mc.summary(result, dd_limit_pct=None, loss_streak_limit=None)
+    assert d["loss_pct"] == pytest.approx(s["prob_loss_pct"])
+    assert d["mean"] == pytest.approx(s["mean_final_return_pct"])
+    assert d["median"] == pytest.approx(s["percentiles"]["final_return_pct"]["50"])
+    assert d == mc.distribution(result)
+    assert all(type(v) in (int, float, bool, list, dict, type(None)) for v in d.values())
+
+
+def test_distribution_extreme_paths_stay_in_the_end_bar_of_their_area():
+    values = np.concatenate([np.linspace(1, 10, 996), [1000.0, 2000.0], [-90.0, -0.001]])
+    d = mc.distribution(_finals(values))
+    assert sum(d["count"]) == 1000
+    assert d["edges"][-1] < 1000 and d["clipped_high_pct"] == pytest.approx(0.2)
+    assert d["edges"][0] > -90 and d["clipped_low_pct"] == pytest.approx(0.1)
+    assert d["positive"][0] is False and d["count"][0] == 2  # kedua jalur rugi, termasuk yang -90%
+    assert d["loss_paths"] == 2 and d["gain_paths"] == 998
+    assert sum(c for c, flag in zip(d["count"], d["positive"], strict=True) if flag) == 998
+
+
+@pytest.mark.parametrize(
+    ("values", "gain", "loss"),
+    [([5.0, 7.0, 9.0], 3, 0), ([-5.0, -7.0], 0, 2), ([0.0, 0.0], 0, 2), ([4.0, 4.0, 4.0], 3, 0), ([-3.0], 0, 1)],
+)
+def test_distribution_one_sided_and_constant(values, gain, loss):
+    d = mc.distribution(_finals(values))
+    assert (d["gain_paths"], d["loss_paths"]) == (gain, loss)
+    assert sum(d["count"]) == len(values) and len(d["edges"]) >= 2
+    assert all(d["positive"]) if gain else not any(d["positive"])
+    assert (d["gain"] is None) == (gain == 0) and (d["loss"] is None) == (loss == 0)
+    rows = {row["topik"]: row for row in mc.distribution_rows(d)}
+    assert "Perbandingan" not in rows
+    empty = rows["Area merah" if gain else "Area hijau"]["isi"]
+    assert empty.startswith("Tidak ada jalur yang berakhir")
+
+
+def test_distribution_rejects_bad_bins():
+    for bad in (0, -1, 2.5, True):
+        with pytest.raises(ValueError, match="bins"):
+            mc.distribution(_finals([1.0, -1.0]), bins=bad)
+
+
+def test_edge_text_uses_just_enough_decimals():
+    assert mc.edge_text(5.0, 5.0) == "+5%"
+    assert mc.edge_text(-10.0, 5.0) == "-10%"
+    assert mc.edge_text(0.0, 5.0) == mc.edge_text(-0.0, 0.25) == "0%"
+    assert mc.edge_text(2.5, 2.5) == "+2,5%"
+    assert mc.edge_text(-0.75, 0.25) == "-0,75%"
+    assert mc.edge_text(1500.0, 500.0) == "+1.500%"
+
+
+def test_distribution_rows_read_numbers_from_distribution():
+    d = mc.distribution(_finals([-15, -5, -5, 0, 5, 5, 15, 25]), bins=4)
+    rows = mc.distribution_rows(d)
+    assert [row["topik"] for row in rows] == [
+        "Area hijau",
+        "Area merah",
+        "Perbandingan",
+        "Puncak sebaran",
+        "Bentuk sebaran",
+    ]
+    assert [row["area"] for row in rows] == ["hijau", "merah", "", "merah", ""]
+    by = {row["topik"]: row["isi"] for row in rows}
+    assert by["Area hijau"].startswith("50,0% jalur (4 dari 8) berakhir untung. Nilai tengahnya +10,00%")
+    assert "rata-ratanya +12,50%" in by["Area hijau"] and "di antara +5,00% dan +17,50%" in by["Area hijau"]
+    assert by["Area merah"].startswith("50,0% jalur (4 dari 8) berakhir rugi atau impas. Nilai tengahnya -5,00%")
+    # Sumbangan: 50% x 12,5 = +6,25 dan 50% x -6,25 = -3,125 (ditulis -3,12 atau -3,13); jumlahnya = rata-rata 3,125.
+    assert "Untuk tiap 1 jalur merah ada 1,0 jalur hijau." in by["Perbandingan"]
+    assert "+6,25 poin persen" in by["Perbandingan"] and "semua jalur +3,12%" in by["Perbandingan"]
+    assert "-10% sampai 0%, memuat 37,5% jalur" in by["Puncak sebaran"] and "area merah" in by["Puncak sebaran"]
+    assert "Rata-rata +3,12%, nilai tengah +2,50%." in by["Bentuk sebaran"]
+
+
+def test_distribution_rows_contributions_add_up_to_the_mean():
+    result = mc.simulate([0.05, -0.03, 0.02, -0.04, 0.01], n_paths=3000, seed=2)
+    d = mc.distribution(result)
+    total = d["gain_pct"] / 100 * d["gain"]["mean"] + d["loss_pct"] / 100 * d["loss"]["mean"]
+    assert total == pytest.approx(d["mean"])
+
+
+@pytest.mark.parametrize(
+    ("values", "phrase"),
+    [
+        ([-2, -1, 0, 1, 2, 3, 60], "ekor atas lebih panjang"),
+        ([-60, -3, -2, -1, 0, 1, 2], "ekor bawah lebih panjang"),
+        ([-3, -2, -1, 0, 1, 2, 3.2], "kira-kira setangkup"),
+        ([4, 4, 4], "kira-kira setangkup"),
+    ],
+)
+def test_distribution_rows_shape_rule(values, phrase):
+    by = {row["topik"]: row["isi"] for row in mc.distribution_rows(mc.distribution(_finals(values)))}
+    assert phrase in by["Bentuk sebaran"]
+
+
+def test_distribution_rows_ratio_wording_and_clip_note():
+    more_red = mc.distribution(_finals([-1.0] * 6 + [1.0] * 2))
+    by = {row["topik"]: row["isi"] for row in mc.distribution_rows(more_red)}
+    assert "Untuk tiap 1 jalur hijau ada 3,0 jalur merah." in by["Perbandingan"]
+    assert "Di luar gambar" not in by
+    clipped = mc.distribution(_finals(np.concatenate([np.linspace(-5, 5, 998), [900.0, -80.0]])))
+    by = {row["topik"]: row["isi"] for row in mc.distribution_rows(clipped)}
+    assert by["Di luar gambar"].startswith("0,10% jalur berakhir di atas rentang gambar dan 0,10% di bawahnya.")
+
+
+def test_sample_paths_are_spread_over_the_whole_distribution():
+    result = mc.simulate([0.03, -0.02, 0.01, -0.015, 0.02, -0.01] * 10, n_paths=1000, seed=3)
+    sample = mc.sample_paths(result, n=101, max_points=20)
+    assert sample["trade"] == mc.fan(result, max_points=20)["trade"]
+    assert len(sample["paths"]) == len(sample["positive"]) == 101
+    assert all(len(path) == len(sample["trade"]) for path in sample["paths"])
+    ends = [path[-1] for path in sample["paths"]]
+    assert ends == sorted(ends)
+    assert ends[0] == pytest.approx(result.final_return_pct.min(), abs=0.005)
+    assert ends[-1] == pytest.approx(result.final_return_pct.max(), abs=0.005)
+    assert all(path[0] == 0.0 for path in sample["paths"])
+    assert sample["positive"] == [end > 0 for end in ends]
+    # Perbandingan jalur contoh yang untung mengikuti semua jalur (selisih paling banyak satu jalur contoh).
+    share = np.mean(result.final_return_pct > 0)
+    assert abs(sum(sample["positive"]) / 101 - share) <= 1 / 101 + 1e-9
+    # Jalur contoh adalah jalur simulasi yang sebenarnya, bukan garis persentil.
+    order = np.argsort(result.final_return_pct, kind="stable")
+    picks = np.asarray(sample["trade"], dtype=int)
+    assert sample["paths"][50] == pytest.approx((result.equity[order[500], picks] - 1) * 100, abs=0.005)
+
+
+def test_sample_paths_limits_and_bad_settings():
+    result = mc.simulate([0.01, -0.01], n_paths=5, seed=0)
+    assert len(mc.sample_paths(result, n=50)["paths"]) == 5
+    assert len(mc.sample_paths(result, n=1)["paths"]) == 1
+    for kwargs in ({"n": 0}, {"n": True}, {"n": 2.0}, {"max_points": 1}, {"max_points": False}):
+        with pytest.raises(ValueError):
+            mc.sample_paths(result, **kwargs)
