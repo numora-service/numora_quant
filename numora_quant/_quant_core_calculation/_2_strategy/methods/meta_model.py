@@ -25,7 +25,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from .._common import batch_atr
-from ..risk import RiskConfig
+from ..risk import RiskConfig, stop_fraction
 
 META_DEFAULTS = {"threshold": 0.5, "min_labels": 100, "retrain_bars": 720, "max_label_bars": 168}
 
@@ -86,8 +86,9 @@ def trade_labels(bars: pd.DataFrame, primary_signals: pd.DataFrame, max_label_ba
     """Nilai setiap sinyal TSMOM atau Donchian sendiri-sendiri, termasuk yang nantinya disaring.
 
     Masuk di buka t+1. Sinyal keluar berlaku pada buka berikutnya; batas waktu di buka t+1+max_label_bars.
-    Stop diperiksa sejak candle masuk. Gap melewati stop setelah masuk memakai harga buka. Bila saat
-    masuk stop sudah di sisi salah, transaksi tidak bisa dibuka. Abaikan seperti hasil yang belum selesai.
+    Stop diperiksa sejak candle masuk. Gap melewati stop setelah masuk memakai harga buka. Saat masuk,
+    stop di sisi salah atau lebih dekat dari min_stop_fraction bawaan RiskConfig ditolak mesin risiko.
+    Abaikan sinyal tersebut seperti hasil yang belum selesai.
 
     t1 = posisi candle hasil diketahui (-1 jika tidak ada), net = hasil per unit dalam mata uang kuotasi,
     label = 1 hanya jika net positif. Berbeda dari triple_barrier.meta_labels: kedua strategi ini tidak
@@ -110,6 +111,9 @@ def trade_labels(bars: pd.DataFrame, primary_signals: pd.DataFrame, max_label_ba
         entry = int(t) + 1
         side, stop = sides[t], stops[t]
         if entry == len(bars) or side * (opens[entry] - stop) <= 0:
+            continue
+        # Toleransi batas sama dengan RiskEngine._evaluate_entry.
+        if stop_fraction(opens[entry], stop) < cost.min_stop_fraction - 1e-12:
             continue
         exits, adverse = (exits_long, lows) if side == 1 else (exits_short, highs)
         deadline = entry + horizon

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.preprocessing import StandardScaler
 
 from numora_quant._quant_core_calculation._2_strategy.methods.meta_model import (
     META_DEFAULTS,
@@ -57,6 +58,49 @@ def test_timeout_entry_stop_and_unresolved() -> None:
     assert rows.iloc[2:][["net", "label"]].isna().all().all()
     signals.loc[0, "stop"] = 101
     assert trade_labels(bars, signals, 1).iloc[0].t1 == -1
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_min_stop_fraction_at_entry_open(side: int) -> None:
+    """Jarak 0,099% ditolak, tepat 0,1% diterima. Acuan harga buka 100, bukan tutup sinyal."""
+    bars = make_bars([(102, 102, 102, 102), FLAT, FLAT, FLAT])
+    signals = make_signals(
+        bars, {0: {"side": side, "stop": 100 - side * 0.099}, 1: {"side": side, "stop": 100 - side * 0.1}}
+    )
+    labels = trade_labels(bars, signals, 1)
+    assert labels.t1.tolist() == [-1, 3]
+    assert labels.loc[0, ["net", "label"]].isna().all()
+    assert labels.loc[1, "label"] == 0
+
+
+def test_features_exact_prefix_at_signal() -> None:
+    """Harga ekstrem setelah sinyal tidak boleh memengaruhi fitur, bahkan bila keputusan model sama."""
+    bars = random_bars(80, seed=37)
+    k = 63
+    bars.loc[k, ["high", "close"]] = 1_000_000
+    signals = make_signals(bars, {k - 1: {"side": 1, "stop": 20_000}})
+    full = _features(bars, signals)
+    prefix = _features(bars.iloc[:k], signals.iloc[:k])
+    pd.testing.assert_frame_equal(full.iloc[:k], prefix, check_exact=True)
+
+
+def test_scaler_fits_only_completed_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tangkap matriks sebelum standardisasi. Baris t1 sama dengan awal blok belum boleh ikut."""
+    bars = make_bars([FLAT, FLAT, (103, 103, 103, 103), FLAT, FLAT, FLAT, FLAT, FLAT, FLAT])
+    signals = make_signals(bars, {i: {"side": 1, "stop": 90} for i in [0, 2, 4, 5, 6]})
+    captured: list[np.ndarray] = []
+    fit = StandardScaler.fit
+
+    def capture(scaler: StandardScaler, x: np.ndarray, y: np.ndarray | None = None) -> StandardScaler:
+        captured.append(x.copy())
+        return fit(scaler, x, y)
+
+    monkeypatch.setattr(StandardScaler, "fit", capture)
+    meta_filter(bars, signals, {"min_labels": 2, "retrain_bars": 6, "max_label_bars": 1})
+    assert len(captured) == 1
+    # Pada t=6 hanya sinyal di 0 (t1=2) dan 2 (t1=4) yang selesai sebelum t.
+    expected = _features(bars, signals).iloc[[0, 2]].to_numpy(dtype=float)
+    np.testing.assert_array_equal(captured[0], expected)
 
 
 def test_features_use_previous_same_weekday() -> None:
