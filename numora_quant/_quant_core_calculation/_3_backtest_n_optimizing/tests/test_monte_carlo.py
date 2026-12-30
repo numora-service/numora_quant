@@ -409,3 +409,104 @@ def test_temporary_memory_bounded_by_chunk(shape):
         tracemalloc.stop()
     extra = peak - res.equity.nbytes
     assert extra < 12 * 8 * mc.CHUNK_CELLS + 64 * n_paths  # sekitar 100 MB batas atas longgar
+
+
+# ---------------------------------------------------------------------- kesimpulan
+def _summary_for(final, *, prob_loss, n_trades=100, method="block", dd_limit=20.0, streak_limit=5, rank=50.0):
+    """Ringkasan buatan: hanya angka yang dibaca `conclusion`. `final` = (P5, P50, P95) hasil akhir."""
+    spread = {"5": 3.0, "25": 5.0, "50": 8.0, "75": 12.0, "95": 21.5}
+    return {
+        "n_paths": 1000,
+        "n_trades": n_trades,
+        "horizon": n_trades,
+        "method": method,
+        "block": 4,
+        "seed": 0,
+        "dd_limit_pct": dd_limit,
+        "loss_streak_limit": streak_limit,
+        "percentiles": {
+            "final_return_pct": {"5": final[0], "25": final[0], "50": final[1], "75": final[2], "95": final[2]},
+            "max_drawdown_pct": spread,
+            "longest_losing_streak": {"5": 2.0, "25": 3.0, "50": 4.0, "75": 5.0, "95": 7.0},
+        },
+        "prob_loss_pct": prob_loss,
+        "prob_dd_limit_pct": None if dd_limit is None else 6.5,
+        "prob_streak_limit_pct": None if streak_limit is None else 61.0,
+        "actual": {"max_drawdown_pct": 9.25},
+        "actual_rank": {"max_drawdown_pct": rank},
+    }
+
+
+@pytest.mark.parametrize(
+    ("final", "prob_loss", "start"),
+    [
+        ((-40.0, -25.0, -1.5), 99.0, "Hampir semua jalur berakhir rugi"),
+        ((-40.0, -25.0, 0.0), 95.0, "Hampir semua jalur berakhir rugi"),  # P95 tepat nol masih bukan untung
+        ((-30.0, -2.0, 12.0), 50.0, "Lebih banyak jalur yang rugi"),
+        ((-30.0, 4.0, 40.0), 49.9, "Kebanyakan jalur berakhir positif, tetapi 49,9% jalur"),
+        ((0.0, 4.0, 40.0), 5.0, "Kebanyakan jalur berakhir positif"),
+        ((0.5, 14.0, 40.0), 3.0, "Di simulasi ini jalur yang buruk sekalipun (P5) masih berakhir positif (+0,50%)"),
+    ],
+)
+def test_conclusion_headline_rules(final, prob_loss, start):
+    out = mc.conclusion(_summary_for(final, prob_loss=prob_loss), feasible=False)
+    assert out["headline"].startswith(start)
+    assert out["headline"].endswith("jadi tidak ada angka di sini yang menjadi bukti untung.")
+    feasible = mc.conclusion(_summary_for(final, prob_loss=prob_loss), feasible=True)["headline"]
+    assert feasible.endswith("tidak menjamin hasil ke depan.") and "belum dinyatakan layak" not in feasible
+
+
+def test_conclusion_rows_read_numbers_from_summary():
+    out = mc.conclusion(_summary_for((-30.5, 4.25, 40.0), prob_loss=37.24), feasible=False)
+    rows = {row["topik"]: row["isi"] for row in out["rows"]}
+    assert list(rows) == ["Hasil akhir", "Drawdown terdalam", "Rugi beruntun", "Urutan asli", "Catatan"]
+    assert "Nilai tengah +4,25%" in rows["Hasil akhir"] and "di antara -30,50% dan +40,00%" in rows["Hasil akhir"]
+    assert "37,2% jalur berakhir rugi atau impas" in rows["Hasil akhir"]
+    assert "Nilai tengah 8,00%; satu dari dua puluh jalur turun 21,50% atau lebih" in rows["Drawdown terdalam"]
+    assert "Batas kill switch 20,0% tercapai di 6,5% jalur." in rows["Drawdown terdalam"]
+    assert "Nilai tengah 4 trade" in rows["Rugi beruntun"] and "mencapai 7 trade atau lebih" in rows["Rugi beruntun"]
+    assert "Batas rugi beruntun 5 trade tercapai di 61,0% jalur: lebih sering tercapai" in rows["Rugi beruntun"]
+    assert "di tengah sebaran (persentil 50)" in rows["Urutan asli"] and "9,25%" in rows["Urutan asli"]
+    assert "Metode blok menjaga rentetan sepanjang 4 trade" in rows["Catatan"]
+    assert all(isinstance(text, str) and text for text in rows.values())
+
+
+@pytest.mark.parametrize(
+    ("rank", "text"),
+    [
+        (25.0, "lebih dangkal daripada 75% jalur"),
+        (10.0, "lebih dangkal daripada 90% jalur"),
+        (75.0, "lebih dalam daripada 75% jalur"),
+        (99.0, "lebih dalam daripada 99% jalur"),
+        (25.1, "di tengah sebaran"),
+        (74.9, "di tengah sebaran"),
+    ],
+)
+def test_conclusion_actual_order_thresholds(rank, text):
+    out = mc.conclusion(_summary_for((-5.0, 4.0, 20.0), prob_loss=30.0, rank=rank), feasible=True)
+    assert text in {row["topik"]: row["isi"] for row in out["rows"]}["Urutan asli"]
+
+
+def test_conclusion_missing_limits_few_trades_and_no_actual():
+    s = _summary_for((-5.0, 4.0, 20.0), prob_loss=30.0, n_trades=29, method="iid", dd_limit=None, streak_limit=None)
+    s["actual"] = s["actual_rank"] = None
+    rows = {row["topik"]: row["isi"] for row in mc.conclusion(s, feasible=False)["rows"]}
+    assert "Urutan asli" not in rows
+    assert "Batas kill switch tidak tercatat di catatan ini" in rows["Drawdown terdalam"]
+    assert "Batas rugi beruntun tidak tercatat di catatan ini" in rows["Rugi beruntun"]
+    assert rows["Catatan"].startswith("Hanya 29 trade: angka di atas belum bisa dipegang.")
+    assert "Metode per trade memutus kaitan antartrade" in rows["Catatan"]
+    enough = mc.conclusion(_summary_for((-5.0, 4.0, 20.0), prob_loss=30.0, n_trades=30), feasible=False)
+    assert "Hanya" not in enough["rows"][-1]["isi"]
+
+
+def test_conclusion_rare_limit_wording_and_real_summary():
+    s = _summary_for((-5.0, 4.0, 20.0), prob_loss=30.0)
+    s["prob_dd_limit_pct"] = 4.9
+    assert "tercapai di 4,9% jalur: jarang." in mc.conclusion(s, feasible=True)["rows"][1]["isi"]
+    r = np.array([0.02, -0.01, 0.03, -0.02, 0.01, -0.015, 0.005] * 8)
+    res = mc.simulate(r, n_paths=300, method="block", block=3, seed=7)
+    real = mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=4, actual=mc.actual_path(r))
+    out = mc.conclusion(real, feasible=False)
+    assert out == mc.conclusion(real, feasible=False)  # tanpa acakan: ringkasan sama, kalimat sama
+    assert len(out["rows"]) == 5 and mc.percent(real["prob_loss_pct"], 1) in out["rows"][0]["isi"]

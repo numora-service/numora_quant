@@ -8,6 +8,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import archiv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import risk_view as rv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests.test_risk_view import NAME, make_run
+from numora_quant._quant_core_visual._2_strategy import _risk_charts as charts
 from numora_quant._quant_core_visual._2_strategy._risk_charts import PLOT_CONFIG
 from numora_quant._quant_core_visual._2_strategy._states import Strategy_State
 
@@ -47,9 +48,11 @@ def test_simulate_and_clear(state):
     assert not state.Risk_Busy and not state.Risk_Error
     assert "100 jalur" in state.Risk_Settings and "iid" in state.Risk_Settings
     assert len(state.Risk_Figure.data) == 6
+    assert state.Risk_Headline and [row["topik"] for row in state.Risk_Conclusion][0] == "Hasil akhir"
     assert list(state.Risk_Figure.data[-1].y) == pytest.approx([0, -10, -28, 10])
     state.set_risk("seed", "-3")
     assert not state.Risk_Figure.data and not state.Risk_Rows and not state.Risk_Source
+    assert not state.Risk_Headline and not state.Risk_Conclusion
     asyncio.run(Strategy_State.simulate.fn(state))
     assert "Seed" in state.Risk_Error and not state.Risk_Busy
     state._clear("Tracker rusak")
@@ -74,3 +77,19 @@ def test_recover_from_error(state, monkeypatch):
     monkeypatch.setattr(rv, "monte_carlo_view", fail)
     asyncio.run(Strategy_State.simulate.fn(state))
     assert not state.Risk_Busy and state.Risk_Error and "privat" not in state.Risk_Error
+
+
+def test_hover_box_is_dark_on_every_chart():
+    """Latar kartu bening: tanpa warna sendiri, kotak keterangan "x unified" tampil putih dengan teks terang."""
+    fan = {"trade": [0, 1], "actual": [0.0, 1.0], **{f"p{q}": [0.0, 1.0] for q in (5, 25, 50, 75, 95)}}
+    figures = [
+        charts.equity_figure({"time": ["2026-01-01 08:00:00"], "equity": [100.0], "drawdown": [0.0]}),
+        charts.portfolio_figure({"time": ["2026-01-01 08:00:00"], "index": [100.0]}),
+        charts.fan_figure(fan),
+        charts.fan_figure({}),
+    ]
+    for fig in figures:
+        assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)" and fig.layout.hovermode == "x unified"
+        red, green, blue, alpha = (float(x) for x in fig.layout.hoverlabel.bgcolor[5:-1].split(","))
+        assert max(red, green, blue) < 60 and alpha > 0.9  # gelap dan hampir tidak tembus
+        assert fig.layout.hoverlabel.font.color == charts.HOVER_TEXT == "#f6f8fc"

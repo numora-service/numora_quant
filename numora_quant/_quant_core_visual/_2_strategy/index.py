@@ -939,43 +939,68 @@ def _risk_input(label: str, key: str, value: Any) -> rx.Component:
     )
 
 
+def _risk_field(label: str, control: rx.Component, flex: str) -> rx.Component:
+    """Label kecil di atas satu kendali, supaya semua kendali sejajar dalam satu baris."""
+    return rx.vstack(
+        rx.text(label, size="1", color_scheme="gray"),
+        control,
+        spacing="1",
+        align="stretch",
+        min_width="0",
+        flex=flex,
+    )
+
+
 def _risk_controls() -> rx.Component:
-    """Hanya tampilkan pilihan yang memiliki arsip catatan terakhir."""
+    """Selebar halaman, di atas grafik. Hanya tampilkan pilihan yang memiliki arsip catatan terakhir."""
     return _card(
         "Pengaturan simulasi",
         "sliders-horizontal",
         rx.cond(
             S.Risk_Names.length() > 0,
             rx.vstack(
-                _note("Strategi dengan arsip hasil historis terakhir"),
-                rx.select(
-                    S.Risk_Names, value=S.Risk_Name, disabled=S.Risk_Busy, on_change=lambda v: S.set_risk("name", v)
-                ),
-                rx.segmented_control.root(
-                    rx.segmented_control.item("Per trade (iid)", value="iid"),
-                    rx.segmented_control.item("Blok", value="block"),
-                    value=S.Risk_Method,
-                    size="2",
-                    disabled=S.Risk_Busy,
-                    on_change=lambda v: S.set_risk("method", v),
-                ),
                 rx.flex(
+                    _risk_field(
+                        "Strategi (yang punya arsip hasil historis terakhir)",
+                        rx.select(
+                            S.Risk_Names,
+                            value=S.Risk_Name,
+                            disabled=S.Risk_Busy,
+                            width="100%",
+                            on_change=lambda v: S.set_risk("name", v),
+                        ),
+                        "2 1 240px",
+                    ),
+                    _risk_field(
+                        "Metode",
+                        rx.segmented_control.root(
+                            rx.segmented_control.item("Per trade (iid)", value="iid"),
+                            rx.segmented_control.item("Blok", value="block"),
+                            value=S.Risk_Method,
+                            size="2",
+                            disabled=S.Risk_Busy,
+                            on_change=lambda v: S.set_risk("method", v),
+                        ),
+                        "0 1 auto",
+                    ),
                     _risk_input("Jumlah jalur", "paths", S.Risk_Paths),
                     rx.cond(S.Risk_Method == "block", _risk_input("Panjang blok (trade)", "block", S.Risk_Block)),
                     _risk_input("Seed", "seed", S.Risk_Seed),
+                    rx.button(
+                        rx.cond(S.Risk_Busy, "Menghitung...", "Jalankan simulasi"),
+                        on_click=S.simulate,
+                        disabled=S.Risk_Busy,
+                        size="2",
+                        flex="0 0 auto",
+                    ),
                     wrap="wrap",
-                    spacing="2",
+                    spacing="3",
+                    align="end",
                     width="100%",
                 ),
                 _note(
                     "100 sampai 100.000 jalur, maksimal 20 juta trade simulasi. Seed yang sama mengulang acakan "
                     "yang sama. Blok minimal satu trade."
-                ),
-                rx.button(
-                    rx.cond(S.Risk_Busy, "Menghitung...", "Jalankan simulasi"),
-                    on_click=S.simulate,
-                    disabled=S.Risk_Busy,
-                    size="2",
                 ),
                 rx.cond(S.Risk_Error != "", rx.callout(S.Risk_Error, icon="info", color_scheme="orange", size="1")),
                 align="stretch",
@@ -987,7 +1012,37 @@ def _risk_controls() -> rx.Component:
                 "cara membuat arsip, lalu tekan Muat ulang."
             ),
         ),
-        rx.button("Muat ulang", variant="soft", on_click=S.reload, disabled=S.Risk_Busy, size="1"),
+        rx.flex(
+            rx.button("Muat ulang", variant="soft", on_click=S.reload, disabled=S.Risk_Busy, size="1"),
+            justify="start",
+        ),
+    )
+
+
+def _risk_conclusion() -> rx.Component:
+    """Kalimat inti lalu satu baris per topik. Disusun dari angka tabel Ringkasan dengan aturan tetap."""
+
+    def line(row: Any) -> rx.Component:
+        return rx.flex(
+            rx.text(row["topik"], size="1", color_scheme="gray", flex="0 0 130px"),
+            rx.text(row["isi"], size="2", flex="1 1 260px", min_width="0", style={"overflow_wrap": "anywhere"}),
+            wrap="wrap",
+            spacing="2",
+            width="100%",
+            padding="6px 0",
+            border_top=BORDER,
+        )
+
+    return _card(
+        "Kesimpulan",
+        "lightbulb",
+        _note(
+            "Kegunaan: membaca hasil simulasi dalam beberapa kalimat. Disusun otomatis dari angka tabel Ringkasan "
+            "dengan aturan tetap, jadi berubah mengikuti strategi dan pengaturan. P5 = batas 5% jalur terendah, "
+            "P95 = batas 5% jalur tertinggi. Bukan rekomendasi dan bukan bukti strategi untung."
+        ),
+        rx.text(S.Risk_Headline, size="3", weight="medium", style={"overflow_wrap": "anywhere"}),
+        rx.box(rx.foreach(S.Risk_Conclusion, line), width="100%"),
     )
 
 
@@ -1033,8 +1088,8 @@ def _panel_risk() -> rx.Component:
             "backtest, tidak menulis ke tracker dan tidak menambah jumlah pengujian."
         ),
         rx.cond(S.Error != "", rx.callout(S.Error, icon="info", color_scheme="orange", size="1")),
+        _risk_controls(),
         rx.box(
-            _risk_controls(),
             _card(
                 "Sebaran kurva modal",
                 "chart-line",
@@ -1059,12 +1114,10 @@ def _panel_risk() -> rx.Component:
                     ),
                 ),
             ),
-            display="grid",
-            grid_template_columns=rx.breakpoints(initial="minmax(0, 1fr)", lg="minmax(300px, 1fr) minmax(0, 2fr)"),
-            gap="12px",
             width="100%",
-            align_items="start",
+            min_width="0",
         ),
+        rx.cond(S.Risk_Settings != "", _risk_conclusion()),
         rx.cond(S.Risk_Settings != "", _risk_summary()),
         _card(
             "Kegunaan, cara baca, batasan",
