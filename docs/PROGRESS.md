@@ -16,7 +16,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 3: order stop di bursa).
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
-| M8 | Strategy List, Detail, perbandingan | Selesai di PR M8 (PR #30), ditumpuk di atas PR #29, menunggu review pemilik. Halaman penampil: hanya membaca daftar strategi dan test tracker. Dua strategi acuan, keduanya BELUM LAYAK |
+| M8 | Strategy List, Detail, perbandingan | Selesai di PR #30; dibawa ke `main` lewat PR susulan (lihat catatan merge 30 Des di bagian M8). Halaman penampil: hanya membaca daftar strategi dan test tracker. Dua strategi acuan, keduanya BELUM LAYAK |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
 ## Yang sudah ada (jangan ditulis ulang)
@@ -1103,6 +1103,12 @@ Batasan:
 - Tidak ada kurva modal atau daftar trade: arsip `--out` tidak disimpan per nomor catatan.
 - State halaman tidak punya tes otomatis (repo belum punya tes untuk lapisan visual); diuji lewat browser.
 - Tab Risk masih kosong. Monte Carlo belum ada.
+
+Catatan merge (30 Des 2026): PR #28 masuk `main`. PR #29 dan PR #30 di-merge pemilik saat base-nya masih
+cabang induk tumpukan (`feat/m6-testnet-orders` dan `feat/m6-exchange-stop`), jadi isinya belum sampai `main`.
+Tidak ada kode yang hilang: cabang `feat/m6-exchange-stop` memuat order stop dan M8. PR susulan
+`chore/land-stop-m8-on-main` membawa keduanya ke `main` tanpa perubahan kode. Pelajaran untuk PR bertumpuk:
+setelah PR bawah di-merge, pastikan base PR berikutnya sudah `main` sebelum menekan merge.
 
 ## Temuan riset BTCUSDT perpetual
 
