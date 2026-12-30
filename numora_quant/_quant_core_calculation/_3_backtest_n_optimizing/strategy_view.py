@@ -19,6 +19,12 @@ Aturan pemilihan bukti:
 - Putusan dan checklist diambil dari catatan (dihitung saat pengujian dijalankan), tidak dihitung ulang di
   sini. p terkoreksi juga memakai jumlah pengujian saat itu, bukan jumlah sekarang.
 
+Peringkat di Daftar memakai skor komposit 0 sampai 100 (`composite_score`), yang hanya menggabungkan angka
+yang sudah tersimpan di catatan. Skor mengurutkan, tidak memutuskan: layak atau tidak tetap ditentukan
+checklist. Strategi yang rugi setelah biaya mendapat skor 0.
+Strategi dengan kurang dari `MIN_RANK_TRADES` trade diberi peringatan dan tidak diberi nomor peringkat, karena
+dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan.
+
 Waktu ditampilkan dalam WITA (UTC+8). `data_start` dan `data_end` di catatan adalah teks UTC; `data_end`
 bersifat eksklusif (candle pada waktu itu tidak ikut).
 """
@@ -65,6 +71,20 @@ OTHER_KIND = "Jenis lain"
 MAX_COUNT = 10**12  # n_tests di atas ini dianggap catatan rusak
 MAX_DEPTH = 3  # kedalaman daftar nilai parameter yang masih ditulis
 MIN_OPACITY = 0.45  # teks persentase paling rendah; yang paling tinggi 1.0
+MIN_RANK_TRADES = 30  # di bawah ini strategi diberi peringatan dan tidak diberi nomor peringkat
+FEW_TRADES = f"Kurang dari {MIN_RANK_TRADES} trade: angka belum bisa dipegang"
+# Skor komposit: (kunci, bobot, nama di layar). Jumlah bobot 100. Tiap bagian bernilai 0 sampai 1.
+SCORE_PARTS = (
+    ("sharpe", 30, "Sharpe tahunan"),
+    ("calmar", 25, "hasil tahunan dibanding drawdown"),
+    ("stability", 20, "periode positif"),
+    ("profit_factor", 15, "profit factor"),
+    ("significance", 10, "signifikansi"),
+)
+LOSS_SCORE = "Hasil bersih tidak positif setelah biaya: skor 0"
+SHARPE_FULL = 2.0  # Sharpe tahunan setinggi ini atau lebih mendapat nilai penuh
+CALMAR_FULL = 3.0  # hasil tahunan dibagi drawdown terdalam setinggi ini atau lebih mendapat nilai penuh
+PROFIT_FACTOR_FULL = 2.0  # profit factor setinggi ini atau lebih mendapat nilai penuh; 1.0 ke bawah = nol
 _WITA = timedelta(hours=8)
 _TEXT_TIME = "%Y-%m-%d %H:%M"
 
@@ -451,6 +471,126 @@ def opacities(values: list[float | None]) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------- skor komposit
+def _unit(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def score_parts(record: Mapping[str, Any] | None) -> dict[str, float] | None:
+    """Bagian-bagian skor komposit (masing-masing 0 sampai 1), atau `None` bila ada bahan yang tidak tercatat.
+
+    Tidak ada skor sebagian: satu bahan kosong membuat seluruh skor kosong, supaya strategi yang catatannya
+    tidak lengkap tidak tampak lebih baik atau lebih buruk dari yang sebenarnya.
+
+    - `sharpe`: Sharpe tahunan dibagi `SHARPE_FULL`.
+    - `calmar`: hasil bersih disetahunkan dibagi drawdown terdalam, lalu dibagi `CALMAR_FULL`.
+    - `stability`: bagian periode kalender yang hasilnya positif.
+    - `profit_factor`: (profit factor - 1) dibagi (`PROFIT_FACTOR_FULL` - 1).
+    - `significance`: 1 dikurangi p terkoreksi keluarga.
+
+    Semua dipotong ke 0 sampai 1, jadi strategi yang rugi mendapat nol di bagian itu, bukan nilai negatif.
+
+    Catatan yang bukan hasil uji, yang menyentuh holdout, atau yang tanpa tanda holdout tidak pernah diberi
+    skor, juga bila fungsi ini dipanggil langsung. p terkoreksi di luar 0 sampai 1 berarti catatannya rusak.
+    """
+    if record is None or not _is_result(record):
+        return None
+    sharpe = number(_metric(record, "sharpe_annual"))
+    net = number(_metric(record, "net_return_pct"))
+    drawdown = number(_metric(record, "max_drawdown_pct"))
+    days = number(_metric(record, "n_days"))
+    factor = number(_metric(record, "profit_factor"))
+    p_adjusted = number(_metric(record, "p_adjusted"))
+    stability = record.get("stability")
+    periods = number(stability.get("n_periods")) if isinstance(stability, Mapping) else None
+    positive = number(stability.get("n_positive")) if isinstance(stability, Mapping) else None
+    if sharpe is None or net is None or drawdown is None or days is None:
+        return None
+    if factor is None or p_adjusted is None or periods is None or positive is None:
+        return None
+    if days <= 0 or periods <= 0 or drawdown < 0 or net <= -100.0 or not 0 <= positive <= periods:
+        return None
+    if not 0.0 <= p_adjusted <= 1.0:
+        return None
+    try:
+        yearly = ((1.0 + net / 100.0) ** (365.0 / days) - 1.0) * 100.0
+    except OverflowError:
+        return None
+    if drawdown > 0:
+        calmar = yearly / drawdown
+    else:
+        calmar = CALMAR_FULL if yearly > 0 else 0.0
+    return {
+        "sharpe": _unit(sharpe / SHARPE_FULL),
+        "calmar": _unit(calmar / CALMAR_FULL),
+        "stability": _unit(positive / periods),
+        "profit_factor": _unit((factor - 1.0) / (PROFIT_FACTOR_FULL - 1.0)),
+        "significance": _unit(1.0 - p_adjusted),
+    }
+
+
+def composite_score(record: Mapping[str, Any] | None) -> float | None:
+    """Skor komposit 0 sampai 100: jumlah bagian dikali bobotnya (`SCORE_PARTS`). `None` bila tidak lengkap.
+
+    Strategi yang hasil bersihnya nol atau minus setelah biaya mendapat skor 0, berapa pun nilai bagiannya.
+    Tanpa aturan ini strategi yang rugi masih bisa mengumpulkan angka dari beberapa periode yang kebetulan
+    positif, lalu berada di atas strategi yang ruginya lebih kecil.
+    """
+    parts = score_parts(record)
+    if parts is None:
+        return None
+    net = number(_metric(record, "net_return_pct"))
+    if net is None or net <= 0:
+        return 0.0
+    return float(sum(weight * parts[key] for key, weight, _ in SCORE_PARTS))
+
+
+def score_text(record: Mapping[str, Any] | None) -> str:
+    """Rincian skor untuk layar: nilai tiap bagian dan batas atasnya."""
+    parts = score_parts(record)
+    if parts is None:
+        return EMPTY
+    if composite_score(record) == 0.0 and (number(_metric(record, "net_return_pct")) or 0.0) <= 0:
+        return LOSS_SCORE
+    return "; ".join(f"{label} {num(weight * parts[key], 1)} dari {weight}" for key, weight, label in SCORE_PARTS)
+
+
+def _trade_count(record: Mapping[str, Any] | None) -> int | None:
+    """Jumlah trade yang sah untuk layar: bilangan bulat yang juga tampil di kolom Trade. Selain itu `None`."""
+    value = record.get("n_trades") if record is not None else None
+    return value if whole(value) != EMPTY else None
+
+
+def few_trades(record: Mapping[str, Any] | None) -> bool:
+    """True bila jumlah trade tercatat dan kurang dari `MIN_RANK_TRADES`."""
+    trades = _trade_count(record)
+    return trades is not None and trades < MIN_RANK_TRADES
+
+
+def _ranked(entries: list[Any]) -> list[tuple[Any, float | None, int | None]]:
+    """Urutan Daftar: berperingkat dulu (skor tertinggi di atas, seri urut nama), sisanya urut nama.
+
+    Nomor peringkat hanya untuk strategi yang punya skor dan punya minimal `MIN_RANK_TRADES` trade.
+    """
+    scored: list[tuple[Any, float]] = []
+    rest: list[tuple[Any, float | None]] = []
+    for entry in entries:
+        record = entry["record"]
+        score = composite_score(record)
+        trades = _trade_count(record)
+        if score is not None and trades is not None and trades >= MIN_RANK_TRADES:
+            scored.append((entry, score))
+        else:
+            rest.append((entry, score))
+    scored.sort(key=lambda pair: (-pair[1], str(pair[0]["name"])))
+    rest.sort(key=lambda pair: str(pair[0]["name"]))
+    out: list[tuple[Any, float | None, int | None]] = [
+        (entry, score, place) for place, (entry, score) in enumerate(scored, start=1)
+    ]
+    out.extend((entry, score, None) for entry, score in rest)
+    return out
+
+
 # ---------------------------------------------------------------------- daftar
 def summary_fields(catalog: Mapping[str, Any]) -> Text:
     """Angka ringkas di atas daftar."""
@@ -467,11 +607,15 @@ def summary_fields(catalog: Mapping[str, Any]) -> Text:
 
 
 def list_rows(catalog: Mapping[str, Any]) -> list[Text]:
-    """Baris tabel Daftar: satu baris per strategi terdaftar, urut nama (bukan peringkat)."""
-    entries = catalog.get("entries", [])
-    shades = opacities([number(_metric(entry["record"], "net_return_pct")) for entry in entries])
+    """Baris tabel Daftar: satu baris per strategi terdaftar, urut peringkat skor komposit.
+
+    Strategi tanpa nomor peringkat (belum ada hasil, catatan tidak lengkap, atau kurang dari
+    `MIN_RANK_TRADES` trade) berada di bawah, urut nama.
+    """
+    ranked = _ranked(list(catalog.get("entries", [])))
+    shades = opacities([number(_metric(entry["record"], "net_return_pct")) for entry, _, _ in ranked])
     rows: list[Text] = []
-    for entry, shade in zip(entries, shades, strict=True):
+    for (entry, score, place), shade in zip(ranked, shades, strict=True):
         record = entry["record"]
         if record is None:
             evidence = verdict = NO_RESULT
@@ -486,7 +630,10 @@ def list_rows(catalog: Mapping[str, Any]) -> list[Text]:
             period = period_text(record)
         rows.append(
             {
+                "rank": whole(place),
                 "name": str(entry["name"]),
+                "score": num(score, 1),
+                "warning": FEW_TRADES if few_trades(record) else "",
                 "verdict": verdict,
                 "n_tests": whole(entry["n_tests"]),
                 "evidence": evidence,
@@ -508,11 +655,12 @@ def _result_fields(record: Mapping[str, Any] | None) -> Text:
         keys = (
             "id kind recorded family hypothesis params params_label symbol timeframe period equity costs risk "
             "trades total_cost net net_pnl gross_pnl drawdown win_rate profit_factor mean_r sharpe kill_switch "
-            "p_value family_tests p_adjusted all_tests p_adjusted_all stability walk"
+            "p_value family_tests p_adjusted all_tests p_adjusted_all stability walk score score_parts"
         ).split()
         out = dict.fromkeys(keys, EMPTY)
         out["verdict"] = NO_RESULT
         out["params_label"] = "Parameter"
+        out["warning"] = ""
         return out
     walk = record.get("kind") == KIND_WALK_FORWARD
     stability = record.get("stability")
@@ -558,6 +706,9 @@ def _result_fields(record: Mapping[str, Any] | None) -> Text:
         "p_adjusted_all": num(_metric(record, "p_adjusted_all"), 4),
         "stability": stable,
         "walk": walked,
+        "score": num(composite_score(record), 1),
+        "score_parts": score_text(record),
+        "warning": FEW_TRADES if few_trades(record) else "",
         "verdict": _text(record.get("verdict")),
     }
 
