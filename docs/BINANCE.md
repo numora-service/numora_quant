@@ -186,8 +186,8 @@ Panduan pemakaian: `docs/TESTNET.md`.
 | Posisi | `GET /fapi/v3/positionRisk`; hanya mengembalikan simbol yang punya posisi atau order terbuka | `position_amount` |
 | Saldo | `GET /fapi/v3/balance`, kolom `availableBalance` | `available_balance` |
 | Mode posisi | `GET /fapi/v1/positionSide/dual`; `true` = hedge | Sesi ditolak bila hedge |
-| Order terbuka | `GET /fapi/v1/openOrders` dan `GET /fapi/v1/openAlgoOrders` | `open_order_count` |
-| Order bersyarat | STOP_MARKET dan sejenisnya pindah ke Algo Order API sejak 9 Des 2025 (kode -4120 di endpoint lama) | Belum dipakai; alasan belum ada stop di bursa |
+| Order terbuka | `GET /fapi/v1/openOrders` (order biasa) dan `GET /fapi/v1/openAlgoOrders` (order bersyarat) | `open_order_count`, `open_stop_ids` |
+| Order bersyarat | STOP_MARKET dan sejenisnya pindah ke Algo Order API sejak 9 Des 2025 (kode -4120 di endpoint lama) | Lihat "Order stop lewat Algo Order API" |
 | Batas order | 300 per 10 detik dan 1200 per menit, dibagi bersama; header `X-MBX-ORDER-COUNT-*` | Hanya dicatat (`order_count_10s`, `order_count_1m`) |
 | HTTP 503, tiga macam | "Unknown error, please check your request or try again later." = nasib TIDAK DIKETAHUI; "Service Unavailable." = pasti gagal; kode -1008 = pasti gagal | Yang pertama tidak dikirim ulang; dua lainnya dicoba lagi |
 | Kode -1007 | Timeout dari mesin order; status tidak diketahui | Tidak dikirim ulang, ditanyakan |
@@ -204,6 +204,31 @@ Trading, nilai filter BTCUSDT di Demo Trading, dan kode error bila kunci akun as
 Binance menyatakan harga dan eksekusi Demo Trading bisa berbeda dari pasar asli, dan saldo virtualnya bisa
 direset.
 
+### Order stop lewat Algo Order API (M6 bagian 3)
+
+Dicek 30 Des 2026. Dipakai `place_stop`, `find_stop`, `cancel_stop`, `open_stop_ids` di `io/binance_signed.py`.
+
+| Hal | Fakta | Dipakai untuk |
+|---|---|---|
+| Pasang | `POST /fapi/v1/algoOrder`; wajib `algoType=CONDITIONAL`, `symbol`, `side`, `type` | `place_stop` dengan `type=STOP_MARKET` |
+| Harga pemicu | Parameter `triggerPrice`; `workingType` bawaan `CONTRACT_PRICE` (pilihan lain `MARK_PRICE`) | Pemicu = harga stop akun paper; `CONTRACT_PRICE` ditulis eksplisit |
+| `closePosition=true` | Menutup seluruh posisi saat terpicu; tidak boleh bersama `quantity` atau `reduceOnly` | Stop tidak perlu tahu ukuran posisi dan tidak bisa membuka posisi |
+| Nomor klien | `clientAlgoId`, pola `^[\.A-Z\:/a-z0-9_-]{1,36}$` | `nq-<sid>-<waktu>-s` |
+| Status (`algoStatus`) | NEW, TRIGGERING, TRIGGERED, FINISHED, CANCELED, REJECTED, EXPIRED | NEW = menunggu; tiga berikutnya = terpicu; tiga terakhir = tidak aktif |
+| Tanya | `GET /fapi/v1/algoOrder` dengan `algoId` atau `clientAlgoId`, tanpa `symbol` | `find_stop` |
+| Batal | `DELETE /fapi/v1/algoOrder`; jawaban sukses memuat `code: "200"` (teks) | `cancel_stop`; jawaban lain dianggap tidak pasti |
+| Setelah terpicu | `actualOrderId` dan `actualPrice` terisi | Baris `stop_filled` |
+| Daftar terbuka | `GET /fapi/v1/openAlgoOrders` mengembalikan daftar langsung | `open_stop_ids` |
+| Kode error | -2021 = order akan langsung terpicu; -4142 = ditolak karena akan langsung terpicu; -4117 = sedang terpicu; -4120 = jenis order ini harus lewat Algo Order | -2021 dan -4142: posisi ditutup sekarang |
+| Batas | Paling banyak 200 order bersyarat terbuka lintas simbol; `POST` berbobot 0 IP dan 1 hitungan order | Sesi ini memegang paling banyak satu |
+| Ubah | Tidak didukung; batal lalu pasang baru | Stop yang harganya salah saat `--resume` diganti |
+
+Tidak dijelaskan dokumentasi, jadi tidak diandalkan kode: kode error untuk nomor yang tidak dikenal, sudah
+batal, atau sudah terpicu pada `GET` dan `DELETE` (kode umum -2013 dianggap "tidak dikenal"; selain itu
+hasilnya selalu dipastikan lewat `GET`); apakah order `closePosition` batal sendiri saat posisi ditutup dengan
+cara lain; perilakunya saat terpicu tanpa posisi; nomor klien order hasil pemicuan; dan apakah Algo Order API
+tersedia di `demo-fapi.binance.com`.
+
 Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
 [REST API Trade](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade),
 [REST API Account](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account),
@@ -211,6 +236,8 @@ Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/der
 [Change Log](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/change-log),
 [Error Code](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code),
 [Common Definition](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/common-definition),
+[User Data Streams](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/user-data-streams),
+[schema.yaml REST API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/1.0.0/schema.yaml),
 [Quick Start](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/quick-start),
 [FAQ Demo Trading](https://www.binance.com/en/support/faq/detail/9be58f73e5e14338809e3b705b9687dd),
 [FAQ kunci API Demo Trading](https://www.binance.com/en/support/faq/detail/ab78f9a1b8824cf0a106b4229c76496d).

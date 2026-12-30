@@ -264,6 +264,13 @@ def _account_card() -> rx.Component:
                 ),
                 _row("Order", a["exchange_orders"], "Tidak dikirim = kejadian basi atau cermin sedang berhenti."),
                 _row(
+                    "Stop di bursa",
+                    a["exchange_stop"],
+                    "Order stop yang hidup di bursa, dipasang di harga stop akun tiruan setelah order masuk terisi. "
+                    "Tetap menjaga posisi saat program mati. Terpicu oleh harga testnet saat itu juga, jadi bisa "
+                    "keluar lebih dulu daripada akun tiruan.",
+                ),
+                _row(
                     "Selisih harga isi",
                     a["exchange_slip"],
                     "Rata-rata selisih harga isi testnet dari harga acuan akun tiruan; positif = lebih buruk. "
@@ -271,7 +278,7 @@ def _account_card() -> rx.Component:
                 ),
                 _note(
                     "Order dikirim setelah candle dasar tutup, jadi terlambat sekitar satu candle dasar dari harga "
-                    "akun tiruan. Tidak ada order stop di bursa: bila program mati, posisi testnet tetap terbuka."
+                    "akun tiruan. Take profit tidak dipasang di bursa: ia hanya jalan selama program hidup."
                 ),
             ),
         ),

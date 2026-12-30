@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -76,6 +77,7 @@ TESTNET_MARKET = "futures_testnet"
 LIVE_VERSION = 1
 DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
 DEMO_MAX_MINUTES = 10.0
+_GUARD_SECONDS = 60.0  # jeda pencocokan saat --reconcile-seconds 0 tetapi masih ada order stop yang dijaga
 _DRAIN_TURNS = 1_000  # putaran event loop paling banyak saat menunggu transaksi buatan habis dibaca
 BASE_BACKFILL_LIMIT = 10_080  # candle dasar yang diisi mundur untuk sesi lama (7 hari candle 1 menit)
 PAPER_MARKETS = ("futures", "futures_testnet", "spot", "spot_testnet")
@@ -149,10 +151,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Saat --resume: pakai posisi di akun testnet sebagai catatan bila berbeda dari catatan sesi",
     )
     t.add_argument(
+        "--no-exchange-stop",
+        action="store_true",
+        help=(
+            "Jangan pasang order stop pelindung di bursa. Bawaan: setelah order masuk terisi, satu order "
+            "STOP_MARKET dipasang di harga stop akun paper supaya posisi tetap terlindungi saat program mati"
+        ),
+    )
+    t.add_argument(
         "--reconcile-seconds",
         type=float,
         default=60.0,
-        help="Jeda pencocokan posisi akun testnet dengan catatan sesi. 0 = hanya sesudah tiap order. Bawaan 60",
+        help=(
+            "Jeda pencocokan posisi dan order stop akun testnet dengan catatan sesi. 0 = hanya sesudah tiap order "
+            "(hanya boleh bersama --no-exchange-stop). Bawaan 60"
+        ),
     )
 
     m = p.add_argument_group("demo: candle buatan, bukan data pasar dan bukan pengujian strategi")
@@ -686,14 +699,17 @@ async def _paper_loop(
 
     `mirror` adalah cermin order testnet. Kejadian tiap candle diserahkan kepadanya SETELAH keadaan engine
     disimpan, di thread terpisah supaya permintaan ke bursa tidak membekukan stream. Posisi akun testnet
-    dicocokkan dengan catatan tiap `reconcile_seconds`.
+    dicocokkan dengan catatan tiap `reconcile_seconds`. Bila nilainya 0 tetapi cermin masih memegang order stop
+    (warisan sesi sebelumnya) atau order keluar yang ditahan, pencocokan tetap jalan tiap `_GUARD_SECONDS`.
     """
     beating = heartbeat_seconds > 0
 
     async def checker() -> None:
         assert mirror is not None
         while True:
-            await asyncio.sleep(reconcile_seconds)
+            await asyncio.sleep(reconcile_seconds if reconcile_seconds > 0 else _GUARD_SECONDS)
+            if reconcile_seconds <= 0 and not mirror.guarding:
+                continue  # pencocokan berkala dimatikan dan tidak ada order stop yang harus dijaga
             try:
                 await asyncio.to_thread(mirror.reconcile)
             except Exception as exc:  # pencocokan gagal tidak boleh menghentikan sesi
@@ -729,7 +745,7 @@ async def _paper_loop(
 
     task = asyncio.create_task(ticker()) if beating else None
     reader = asyncio.create_task(flow.run()) if flow is not None else None
-    watcher = asyncio.create_task(checker()) if mirror is not None and reconcile_seconds > 0 else None
+    watcher = asyncio.create_task(checker()) if mirror is not None else None
     try:
         async with asyncio.timeout(max_seconds):
             await pump()
@@ -838,6 +854,8 @@ def _paper_session(
     testnet = args.mode == "testnet"
     if args.adopt_position and not (testnet and args.resume):
         raise ValueError("--adopt-position hanya untuk --mode testnet bersama --resume")
+    if args.no_exchange_stop and not testnet:
+        raise ValueError("--no-exchange-stop hanya untuk --mode testnet")
     if not args.session or not args.session.strip():
         raise ValueError(f"--mode {args.mode} butuh --session NAMA")
     if args.heartbeat_seconds < 0:
@@ -850,8 +868,13 @@ def _paper_session(
     params = spec.params(_params(args))
     venue: Exchange | None = None
     if testnet:
-        if args.reconcile_seconds < 0:
-            raise ValueError("--reconcile-seconds tidak boleh negatif")
+        if not math.isfinite(args.reconcile_seconds) or args.reconcile_seconds < 0:
+            raise ValueError("--reconcile-seconds harus angka biasa dan tidak boleh negatif")
+        if args.reconcile_seconds == 0 and not args.no_exchange_stop:
+            raise ValueError(
+                "--reconcile-seconds 0 tidak bisa dipakai bersama order stop di bursa: order stop yang terpicu "
+                "hanya dikenali lewat pencocokan berkala. Pakai angka di atas 0, atau tambahkan --no-exchange-stop"
+            )
         # Kunci diperiksa paling awal: tanpa kunci tidak ada permintaan jaringan dan tidak ada catatan yang dibuat.
         venue = exchange if exchange is not None else SignedClient(load_credentials(), TESTNET_MARKET)
         rules = (exchange_filters or _testnet_filters)(args.symbol)
@@ -886,6 +909,8 @@ def _paper_session(
             clock=clock,
             sleep=sleep,
             out=out,
+            tick=config.filters.tick_size,
+            use_stop=not args.no_exchange_stop,
         )
         mirrors.append(mirror)
     label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"
@@ -899,7 +924,13 @@ def _paper_session(
             held = engine.status()["position"]
             paper_side = 0 if held is None else (1 if held["side"] == "LONG" else -1)
             paper_qty = None if held is None else held["qty"]
-            mirror.start(resume=True, adopt=args.adopt_position, paper_side=paper_side, paper_qty=paper_qty)
+            mirror.start(
+                resume=True,
+                adopt=args.adopt_position,
+                paper_side=paper_side,
+                paper_qty=paper_qty,
+                paper_stop=None if held is None else held["stop"],
+            )
         store.log("resume", int(clock() * 1000), **loaded)
         out(
             f"Sesi dilanjutkan: {loaded['bars']} candle strategi dan {loaded['trades']} trade dimuat. Candle yang "
@@ -1068,9 +1099,25 @@ def _paper_session(
     else:
         out("Lanjutkan dengan argumen yang sama ditambah --resume. Posisi terbuka TIDAK ditutup saat berhenti.")
     if mirror is not None and mirror.held != 0:
+        guard = mirror.stop
+        if guard is not None and guard["status"] == "NEW" and not mirror.stop_check_error:
+            out(
+                f"PERHATIAN: posisi {mirror.held} {args.symbol} masih terbuka di akun testnet. Order stop di "
+                f"{guard['trigger']} (aktif pada pengecekan terakhir) tetap hidup di bursa selama program mati; "
+                "take profit dan sinyal keluar "
+                "strategi TIDAK jalan. Lanjutkan sesi dengan --resume, atau tutup sendiri di Binance Demo Trading."
+            )
+        else:
+            out(
+                f"PERHATIAN: posisi {mirror.held} {args.symbol} masih terbuka di akun testnet dan TIDAK punya "
+                "order stop yang dipastikan aktif di bursa. Lanjutkan sesi dengan --resume, atau tutup sendiri di "
+                "Binance Demo Trading."
+            )
+    elif mirror is not None and mirror.stop is not None:
         out(
-            f"PERHATIAN: posisi {mirror.held} {args.symbol} masih terbuka di akun testnet dan TIDAK punya order "
-            "stop di bursa. Lanjutkan sesi dengan --resume, atau tutup sendiri di Binance Demo Trading."
+            f"PERHATIAN: catatan sesi tidak memegang posisi, tetapi order stop {mirror.stop['client_id']} belum "
+            "dipastikan batal dan mungkin masih ada di akun testnet. Lanjutkan sesi dengan --resume (order itu "
+            "dibatalkan saat mulai), atau batalkan sendiri di Binance Demo Trading."
         )
     return code
 
