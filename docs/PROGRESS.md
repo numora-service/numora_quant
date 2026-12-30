@@ -16,7 +16,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 3: order stop di bursa).
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
-| M8 | Strategy List, Detail, perbandingan | Belum |
+| M8 | Strategy List, Detail, perbandingan | Selesai di PR M8 (PR #30), ditumpuk di atas PR #29, menunggu review pemilik. Halaman penampil: hanya membaca daftar strategi dan test tracker. Dua strategi acuan, keduanya BELUM LAYAK |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
 ## Yang sudah ada (jangan ditulis ulang)
@@ -1031,6 +1031,79 @@ Batasan:
   mengirim order apa pun dan menunggu manusia.
 - Batas 200 order bersyarat per akun (dokumentasi Binance) tidak diperiksa; sesi memegang paling banyak satu.
 
+## M8: halaman Strategy (30 Des 2026)
+
+Permintaan pemilik (30 Des, "lanjut order stop dan M8"). Dikerjakan setelah order stop (M6 bagian 3) lulus tes
+dan PR #29 dibuka. Cabang `feat/m8-strategy-pages`, ditumpuk di atas PR #29. Panduan: `docs/STRATEGY_UI.md`.
+Tidak ada pengujian strategi yang dijalankan, holdout tidak dibuka, hitungan pengujian tidak bertambah.
+
+Yang selesai:
+
+- `_3_backtest_n_optimizing/strategy_view.py` (logika murni): membaca `STRATEGY_REGISTRY` dan
+  `research/test_tracker.jsonl`, lalu menyusun teks siap tampil untuk tiga layar: `list_rows`, `detail`,
+  `compare`. Angka gaya Indonesia, waktu WITA, kosong ditulis "-".
+- `_quant_core_visual/_2_strategy/`: halaman `/terminal/strategy_n_risk` tab Strategy, satu kartu dengan tiga
+  sub-tab (Daftar, Detail, Bandingkan) dan tombol Muat ulang. Tiap tabel punya panduan baca di atasnya.
+  Persentase hasil bersih satu warna; kecerahan mengikuti besar angka. Tab Risk tetap tulisan lama ditambah
+  keterangan "belum dikerjakan".
+- `pyproject.toml`: pengecualian lint dan format lama untuk `_2_strategy/index.py` dihapus (file ditulis ulang
+  dan kini lulus lint penuh). Tidak ada pengecualian baru.
+
+Isi halaman dengan tracker sekarang (15 catatan, 2.636 pengujian):
+
+| Strategi | Bukti | Trade | Biaya (USDT) | Hasil bersih | Drawdown | p terkoreksi | Putusan |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `donchian_breakout` | T000006, walk-forward 21 lipatan | 637 | 1.974,18 | -20,97% | 24,06% | 1,0000 | BELUM LAYAK |
+| `random_entry` | T000005, backtest | 72 | 325,21 | -5,77% | 10,42% | 0,8745 | BELUM LAYAK |
+
+Kedua baris ini angka lama dari M4, bukan pengujian baru. Tidak ada strategi yang layak.
+
+Keputusan dan asumsi (semua bisa diubah pemilik):
+
+- Hasil satu strategi = catatan TERAKHIR berjenis backtest, walk-forward, atau replay. Tidak ada pemilihan
+  hasil terbaik; catatan terakhir yang tidak lengkap ditampilkan dengan "-".
+- Catatan yang menyentuh holdout tidak ditampilkan: bertanda `touches_holdout = true`, tanpa tanda, atau
+  bertanda `false` tetapi rentang data atau rentang lipatannya jelas bersinggungan dengan holdout proyek.
+  Hitungannya tetap dijumlahkan.
+- Sesi paper, cek paritas, riset lama, dan penilaian model hanya dihitung dan muncul di Riwayat.
+- Bandingkan tidak memuat selisih, peringkat, atau pemenang. Peringatan muncul untuk tiap kondisi uji yang
+  berbeda atau tidak diketahui (metode, rentang data, simbol, timeframe, modal, aturan risiko, tarif biaya).
+- Putusan, checklist, dan p terkoreksi diambil dari catatan; tidak dihitung ulang dengan jumlah pengujian
+  sekarang.
+- File tracker rusak atau hitungan tidak sah: halaman kosong dengan pesan, bukan jumlah parsial.
+- Catatan `replay` digabung dengan backtest dan diberi label.
+
+Pemeriksaan:
+
+- Tes baru: `tests/test_strategy_view.py`, 188 tes. Cakupan `strategy_view.py` 100% (365 dari 365 baris).
+- Uji mutasi di salinan repo: 69 perubahan sengaja pada kode (tanda holdout, batas tanggal, pemilihan catatan
+  terakhir, zona waktu, batas hitungan, peringatan perbandingan). 67 tertangkap tes. 2 lolos dan dinilai
+  setara: keduanya pengaman ganda pada pemeriksaan aturan risiko kosong, jadi hasil tampilan tidak berubah.
+- Gerbang penuh: 2.188 tes lulus, 1 dilewati (Python 3.14, cakupan total 90,29%; Python 3.12 juga 2.188 lulus).
+  `ruff check`, `ruff format --check`, dan `mypy` (169 berkas) bersih.
+- Dua putaran tinjauan sebaya menemukan sembilan celah, semuanya ditutup sebelum commit: catatan bertanda
+  `false` dengan tanggal di dalam holdout tetap tampil; lipatan walk-forward di dalam holdout tetap tampil;
+  jenis catatan yang bukan teks disalin ke layar; batas leverage per simbol kosong ditulis "tidak dibatasi"
+  (padahal mengikuti batas total); tahun 9999 dan angka sangat besar membuat halaman gagal; file bukan UTF-8
+  tidak dibungkus; kondisi uji yang kosong dianggap sama; aturan risiko yang tidak terbaca dianggap sama;
+  parameter bersarang sangat dalam membuat halaman gagal. Putaran ketiga: tidak ada temuan.
+- Uji browser di sandbox (data tracker asli): alamat polos, `?tab=strategy`, `?tab=risk`, tiga sub-tab, klik
+  nama di Daftar membuka Detail, memilih dua strategi yang sama memberi pesan "Pilih dua strategi yang
+  berbeda", Muat ulang, dan tracker yang sengaja dirusak (pesan muncul, semua angka kosong, pulih setelah file
+  dikembalikan). Lebar ponsel 390 piksel: isi terbaca dan tabel bisa digulir, tetapi menu samping memakan
+  sebagian besar lebar (perilaku template lama, tidak diubah).
+- Baris "Stop di bursa" di halaman Execution (M6 bagian 3) ikut dicek di browser dengan sesi buatan `tnx`:
+  tampil "Terpasang: beli seluruh posisi bila harga menyentuh 30621,6, dipastikan ...; Sesi jalan ini: 3
+  dipasang, 0 terpicu". Folder sesi buatan itu dihapus sesudahnya.
+
+Batasan:
+
+- Hanya dua strategi acuan, keduanya BELUM LAYAK. Halaman ini belum punya bahan untuk perbandingan yang
+  setara: dua catatan yang ada berbeda metode dan rentang data, jadi peringatan selalu muncul.
+- Tidak ada kurva modal atau daftar trade: arsip `--out` tidak disimpan per nomor catatan.
+- State halaman tidak punya tes otomatis (repo belum punya tes untuk lapisan visual); diuji lewat browser.
+- Tab Risk masih kosong. Monte Carlo belum ada.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1101,6 +1174,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   tidak dibuka. Koreksi angka: `research/test_tracker.jsonl` di repo kini berisi 15 catatan dengan jumlah
   hitungan 2.636 (2.635 ditambah 1 sesi paper pemilik, T000015, yang masuk lewat PR #25); angka 2.635 di
   catatan sebelumnya ditulis sebelum catatan itu masuk.
+- M8 (30 Des 2026): tidak ada pengujian strategi; halaman Strategy hanya membaca tracker. Hitungan tetap
+  2.636 (15 catatan). Holdout tidak dibuka; catatan yang menyentuh holdout tidak ditampilkan halaman.
 
 ## Keputusan
 
@@ -1300,3 +1375,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `--no-exchange-stop`. Pertanyaan: (r) order stop aktif sebagai bawaan sudah sesuai atau tidak; (s) harga
    pemicu memakai harga stop akun paper apa adanya, atau jarak yang sama dari harga isi testnet; (t) take
    profit perlu dipasang di bursa juga atau tidak.
+16. M8 (30 Des 2026): pemilik review dan merge berurutan PR #28, PR #29, lalu PR M8 (PR #30). Di mesin
+   sendiri: `reflex run`, buka `/terminal/strategy_n_risk`, coba tiga sub-tab dan tombol Muat ulang.
+   Pertanyaan: (u) catatan `replay` digabung dengan backtest (berlabel) sudah sesuai atau mau dipisah; (v)
+   perlu tidak menjalankan `random_entry` dengan walk-forward dan rentang yang sama dengan `donchian_breakout`
+   supaya ada perbandingan yang setara (menambah hitungan pengujian); (w) arsip trade dan kurva modal mau
+   disimpan per nomor catatan atau tidak, supaya Detail bisa menampilkan chart; (x) berikutnya M9 (Method
+   Library), tab Risk dan Monte Carlo, atau sisa M7 (tampilan ML).
