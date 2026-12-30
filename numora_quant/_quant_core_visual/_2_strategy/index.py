@@ -704,8 +704,9 @@ def _usage() -> rx.Component:
             line(
                 "Batasan",
                 _note(
-                    "Hanya ringkasan yang tersimpan; kurva modal dan daftar trade tidak ada di sini. Hasil sesi "
-                    "paper dan testnet ada di halaman Execution dan tidak dicampur ke sini. Catatan yang menyentuh "
+                    "Angka diambil dari ringkasan yang tersimpan. Kurva modal di Detail hanya ada bila catatannya "
+                    "punya arsip (titik harian, bukan per candle). Hasil sesi paper dan testnet ada di halaman "
+                    "Execution dan tidak dicampur ke sini; replay hanya muncul di Riwayat. Catatan yang menyentuh "
                     "holdout tidak ditampilkan. Angka masa lalu bukan janji hasil ke depan."
                 ),
             ),

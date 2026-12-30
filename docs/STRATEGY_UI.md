@@ -104,9 +104,10 @@ dari periode atau metode, bukan dari strateginya.
 ## Batasan
 
 - Saat ini ada tiga strategi (`donchian_breakout`, `random_entry`, `tsmom`) dan ketiganya `BELUM LAYAK`.
-- Portofolio (gabungan beberapa strategi) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
-- Hanya ringkasan yang tersimpan di tracker. Kurva modal dan daftar trade tidak disimpan per nomor catatan,
-  jadi tidak ada chart di halaman ini.
+- Portofolio (gabungan beberapa strategi) belum ada. Bahannya (return harian per catatan) sudah tersedia lewat
+  arsip `research/runs/<ID>/`, tetapi penggabungannya belum ditulis.
+- Kurva modal dan daftar trade hanya ada untuk catatan yang punya arsip. Titiknya harian (UTC), jadi penurunan
+  di tengah hari tidak terlihat; angka drawdown resmi tetap yang ada di tabel (dihitung per candle).
 - Catatan `replay` hanya muncul di Riwayat. Angka hasilnya belum punya tampilan sendiri di halaman ini.
 - Keterangan butir checklist disalin apa adanya dari catatan, jadi angka di dalamnya memakai titik desimal.
 - Di layar sempit (ponsel) menu samping memakan sebagian besar lebar; tabel digulir ke samping.
