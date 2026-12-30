@@ -1,0 +1,86 @@
+{
+  "id": "T000023",
+  "strategy": "meta_impas_donchian",
+  "kind": "walk_forward",
+  "n_trades": 631,
+  "initial_equity": 10000.0,
+  "final_equity": 9337.69570405442,
+  "total_cost": 2647.373626956114,
+  "net_return_pct": -6.623042959455794,
+  "touches_holdout": false,
+  "data_start": "2020-12-31 00:00",
+  "data_end": "2026-03-05 00:00",
+  "grid": {
+    "n_configs": 6,
+    "n_days": 1890,
+    "combos": [
+      {
+        "entry_period": 24,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      },
+      {
+        "entry_period": 24,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      },
+      {
+        "entry_period": 48,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      },
+      {
+        "entry_period": 48,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      },
+      {
+        "entry_period": 96,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      },
+      {
+        "entry_period": 96,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true,
+        "min_labels": 100,
+        "retrain_bars": 720,
+        "max_label_bars": 168
+      }
+    ]
+  },
+  "schema_version": 2,
+  "sha256": {
+    "trades.parquet": "387b06b18167805deab5b92d8f253e669d9ee6d1bb07b769b325dbccbb2a5ba3",
+    "equity.parquet": "e2e60442cfbc720141f0a0732cf13059c6448ba9d70e8bf3b15929504344f9ee",
+    "grid_returns.parquet": "62d8f2a780957b3357d415fc4cd3efc64dc6f944ef2c9f1ae4a1bf1c9cddefb9"
+  },
+  "created_at": "2026-12-30T10:30:39+00:00"
+}
