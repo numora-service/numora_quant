@@ -181,8 +181,10 @@ METHODS: tuple[MethodSpec, ...] = (
             "Rancangan kedua (ambang titik impas, funding historis) juga BELUM LAYAK: T000022 di atas tsmom +24,23% "
             "dari 531 trade (tsmom pada biaya sama, T000020: +17,94% dari 680 trade), T000023 di atas "
             "donchian_breakout -6,62% dari 631 trade (dasarnya, T000021: -24,80%). p terkoreksi keduanya 1,0 dan PBO "
-            "0,64 dan 0,67, jadi selisih itu belum bisa dibedakan dari kebetulan. Rancangan ketiga pada data yang "
-            "sama adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung."
+            "0,64 dan 0,67, jadi selisih itu belum bisa dibedakan dari kebetulan. Pemilik memutuskan berhenti di sini "
+            "(30 Des 2026): tidak ada rancangan ketiga pada data ini, karena tiap rancangan baru menambah jumlah "
+            "pengujian dan bukti baru hanya bisa datang dari data sesudah 25 Des 2026. Strategi dasar yang rugi "
+            "tidak otomatis menjadi untung."
         ),
         data="Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.",
         modules=(

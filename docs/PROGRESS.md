@@ -1610,6 +1610,49 @@ Tabel lengkap dua mode ada di `docs/TESTNET.md`.
 - Tidak ada order ke bursa, tidak ada API key, tidak ada sesi testnet. Tidak ada mode uang sungguhan.
 - Tidak ada pengujian strategi; hitungan tetap 2.644. Holdout tidak dibuka.
 
+## Tindak lanjut jawaban pemilik 19.21 WITA (30 Des 2026 malam)
+
+Cabang `feat/testnet-close-followup`, di atas PR #39.
+
+### Jawaban pemilik (30 Des 2026, 19.21 WITA)
+
+| Pertanyaan | Jawaban pemilik | Yang dikerjakan |
+| --- | --- | --- |
+| (ao) Meta-labeling berhenti atau rancangan ketiga | "oke setuju" (berhenti) | Dicatat di katalog dan di Keputusan; tidak ada pengujian baru |
+| Testnet dijalankan di mana | "aku jalankan di mac" | Tidak ada perubahan kode; host testnet lama tidak ditambahkan |
+| (aq) Stop dibatalkan sebelum order penutup bila ditolak -2022 | "boleh" | Dikerjakan di PR ini |
+| (ar), (at) Posisi yatim, posisi berbeda dari catatan, order pihak lain | "berhenti saja" | Tidak ada perubahan (perilaku sekarang) |
+| (as) Stop atau take profit terpicu tetapi belum selesai | "langsung tutup kalau sudah terpicu" | Dikerjakan di PR ini |
+| (ap) Arsip kemiripan profil dinaikkan ke 20 | "oke" | Arsip dibangun ulang dengan `--k 20` |
+
+### Yang selesai
+
+- **-2022 dan order stop.** Bila bursa menolak order penutup `reduceOnly` dengan -2022: take profit dibatalkan
+  dulu; bila masih -2022 atau take profit tidak ada, order stop dibatalkan TEPAT sebelum order penutup
+  berikutnya. Order `tp_close`, `stop_close`, atau keluar yang ditolak -2022 langsung membawa tanda itu, jadi
+  penutupan pertama sudah membatalkan order yang menghalangi. Penolakan dengan kode lain tidak pernah membuat
+  stop dibatalkan sebelum posisi nol. Tiap pembatalan dicatat di `flatten_try`.
+- **Terpicu tetapi belum selesai.** Order stop atau take profit yang sudah terpicu tetapi belum berstatus
+  selesai setelah ditanya ulang (bawaan 5 kali berjarak 0,5 detik): pada `--on-reject close`, sisa posisi
+  bursa langsung ditutup `reduceOnly`. Bila bursa sudah menutupnya sendiri, tidak ada order yang dikirim.
+  `--on-reject halt` tetap menunggu seperti dulu.
+- **Arsip kemiripan profil k = 20.** `sessions.parquet` dibangun ulang (331 KiB menjadi 777 KiB). Diperiksa:
+  kolom jarak dan persentil identik dengan arsip lama, lima sesi teratas tiap sesi tidak berubah, dan
+  `profiles.parquet` sama byte demi byte. 2.292 dari 2.312 sesi punya 20 sesi mirip; 20 sesi pertama punya
+  lebih sedikit karena riwayatnya belum cukup.
+- **Meta-labeling dihentikan.** Katalog metode mencatat keputusan itu. Tidak ada rancangan ketiga pada data
+  sampai 30 Apr 2026.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Semua perubahan testnet hanya diuji dengan bursa tiruan (9 tes baru). Belum pernah dijalankan ke Binance.
+- Membatalkan stop sebelum order penutup berarti: bila order penutup itu gagal lagi, posisi tanpa stop sampai
+  percobaan berikutnya (pengecekan berikutnya) berhasil. Ini akibat langsung dari keputusan (aq).
+- Belum pasti: apakah bursa menerima order `reduceOnly` saat order stop sedang dieksekusi. Bila ditolak,
+  penutupan dicoba lagi di tiap pengecekan.
+- Tidak ada pengujian strategi; hitungan tetap 2.644. Holdout tidak dibuka; skrip pembangun arsip menolak
+  tanggal holdout.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1708,6 +1751,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   angka deskriptif, bukan hasil strategi. Holdout tidak dibuka.
 - Testnet penolakan dan harga terlewati (30 Des 2026 malam): tidak ada pengujian strategi, tidak ada sesi
   testnet, tidak ada order; hitungan tetap 2.644. Holdout tidak dibuka.
+- Tindak lanjut 19.21 WITA (30 Des 2026 malam): arsip kemiripan profil dibangun ulang dengan k = 20 pada
+  rentang yang sama (berakhir 30 Apr 2026); bukan pengujian. Hitungan tetap 2.644. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1775,6 +1820,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - 30 Des 2026 (M6 bagian 3): lihat "Keputusan dan asumsi M6 bagian 3". Ringkasnya: order stop di bursa aktif
   sebagai bawaan mode testnet, memakai harga stop akun paper, take profit tidak dipasang di bursa, dan semua
   keraguan tentang order stop menghentikan cermin.
+- 30 Des 2026 (19.21 WITA): meta-labeling dihentikan setelah dua rancangan (T000018, T000019, T000022,
+  T000023); tidak ada rancangan ketiga pada data sampai 30 Apr 2026. Sesi testnet dijalankan pemilik di Mac
+  sendiri. Posisi yatim, posisi yang berbeda dari catatan, dan order pihak lain tetap hanya menghentikan
+  cermin. Order stop boleh dibatalkan tepat sebelum order penutup bila bursa menolak -2022. Order stop atau
+  take profit yang terpicu tetapi belum selesai langsung ditutup.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -1970,3 +2020,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    milik pihak lain ikut ditutup, atau tetap berhenti saja? (as): stop atau take profit yang terpicu tetapi
    belum selesai: ditunggu atau ditutup? (at): posisi yatim saat mulai atau `--resume` ikut ditutup? (au):
    masalah baru saat sesi sedang berhenti perlu satu percobaan penutupan?
+25. Tindak lanjut 19.21 WITA (30 Des 2026 malam): pertanyaan (ao), (ap), (aq), (ar), (as), (at) sudah dijawab
+   pemilik (tabel di bagian itu). Pemilik: merge PR #37, #38, #39, lalu PR ini; sesudah itu jalankan satu sesi
+   testnet di Mac (`docs/TESTNET.md`) dan kirim `orders.jsonl` serta keluaran layarnya, supaya hal yang belum
+   pasti (kode -2022, kode harga terlewati, status order terpicu) bisa dicek terhadap bursa. Masih terbuka:
+   (au) masalah baru saat sesi sedang berhenti perlu satu percobaan penutupan? (an) dan (af).

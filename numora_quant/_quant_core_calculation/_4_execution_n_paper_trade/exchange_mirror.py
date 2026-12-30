@@ -286,6 +286,9 @@ class ExchangeMirror:
         self._flat_tries = 0  # jumlah order penutup yang sudah dikirim untuk penutupan ini
         self._flat_wait: dict[str, Any] | None = None  # niat order penutup terakhir yang nasibnya belum jelas
         self._flat_drop_tp = False  # bursa menolak -2022: take profit dibatalkan dulu sebelum percobaan berikutnya
+        # Bursa menolak -2022 dan take profit sudah tidak ada: order stop dibatalkan TEPAT sebelum order penutup
+        # berikutnya (keputusan pemilik 30 Des 2026). Tanpa -2022, order stop tidak pernah disentuh sebelum nol.
+        self._flat_drop_stop = False
         self._flat_sent = False  # order penutup sudah dikirim pada pengecekan ini (maksimal satu per pengecekan)
         self._flat_running = False  # `_flatten` sedang berjalan (cegah pemanggilan bersarang)
         self._busy = False  # sedang di dalam `handle`: pencocokan di dalamnya termasuk pengecekan yang sama
@@ -377,7 +380,7 @@ class ExchangeMirror:
         self._closing.set()
 
     # ------------------------------------------------------------------ penutupan posisi bursa
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str, *, clash: bool = False) -> None:
         """Masalah yang meninggalkan posisi bursa tanpa pelindung pasti, atau tanpa pasangan di akun paper.
 
         Selalu berhenti (`halt`). Dengan `on_reject="close"`, penutupan posisi bursa juga dimulai: `_flatten`
@@ -386,25 +389,31 @@ class ExchangeMirror:
         Masalah yang baru ditemukan saat sesi sedang berhenti (`stop_opening`, mis. pencocokan akhir) tidak
         memulai penutupan: tidak ada pengecekan berikutnya untuk mencoba lagi, dan akun paper masih memegang
         posisinya. Penutupan yang sudah berjalan tetap dicoba sekali lagi di pencocokan akhir.
+
+        `clash=True`: masalahnya adalah order `reduceOnly` yang ditolak bursa dengan -2022. Order pengaman yang
+        mungkin menjadi sebabnya dibatalkan sebelum order penutup pertama: take profit dulu bila ada, order stop
+        bila take profit tidak ada.
         """
         self.halt(reason)
         if self.on_reject != ON_REJECT_CLOSE or self._flat_reason or self._closing.is_set():
             return
         # Dasar nomor order selalu baru, juga bila penutupan kedua dimulai pada milidetik yang sama.
         self._flat_reason, self._flat_base, self._flat_tries = reason, max(self._now(), self._flat_base + 1), 0
-        self._flat_wait, self._flat_drop_tp = None, False
+        self._flat_wait = None
+        self._flat_drop_tp = clash and self.tp is not None
+        self._flat_drop_stop = clash and self.tp is None
         self._record("flatten", sync=True, reason=reason, held=_text(self.held))
         self._out(
             f"[testnet] posisi testnet akan DITUTUP (--on-reject close): {reason}. Dicoba di tiap pengecekan sampai "
             "posisi bursa nol; order pembuka tidak dikirim."
         )
 
-    def _send_failed(self, event: str, reason: str) -> None:
+    def _send_failed(self, event: str, reason: str, *, clash: bool = False) -> None:
         """Order MARKET gagal. Order penutup dari `_flatten` sendiri dicoba lagi di pengecekan berikutnya."""
         if event == _FLATTEN:
             self.halt(reason)
         else:
-            self._fail(reason)
+            self._fail(reason, clash=clash)
 
     def _flat_note(self, outcome: str, **fields: Any) -> None:
         self._record("flatten_try", outcome=outcome, tries=self._flat_tries, **fields)
@@ -416,8 +425,9 @@ class ExchangeMirror:
         1. Order penutup sebelumnya yang nasibnya belum jelas ditanyakan dulu (`find_order`); bila belum berstatus
            akhir, tidak ada order baru.
         2. Posisi bursa dibaca ulang. Bukan nol: satu order MARKET `reduceOnly` sebesar posisi itu, sisinya
-           mengurangi posisi. Order stop dan take profit TIDAK dibatalkan sebelum posisi nol, kecuali take profit
-           setelah bursa menolak dengan -2022 (take profit bukan pelindung).
+           mengurangi posisi. Order stop dan take profit TIDAK dibatalkan sebelum posisi nol, kecuali setelah
+           bursa menolak dengan -2022: take profit dibatalkan dulu (bukan pelindung); bila ditolak -2022 lagi atau
+           take profit memang tidak ada, order stop dibatalkan tepat sebelum order penutup berikutnya.
         3. Posisi nol: catatan disamakan, take profit lalu order stop dibatalkan dan dipastikan. Setelah bersih,
            cermin berhenti dengan alasan yang jelas.
         """
@@ -450,6 +460,16 @@ class ExchangeMirror:
         if amount != _ZERO:
             if self._flat_drop_tp and self.tp is not None:
                 self._clear_tp()
+            if self._flat_drop_stop and self.stop is not None:
+                dropped = self.stop["client_id"]
+                outcome = self._clear_stop()
+                self._flat_note(
+                    "order stop dibatalkan tepat sebelum order penutup (bursa menolak -2022)",
+                    client_id=dropped,
+                    canceled=outcome == _CANCELED,
+                )
+                if outcome == _FIRED:
+                    return None  # order stop ternyata terpicu: posisi dibaca ulang di pengecekan berikutnya
             self._flat_tries += 1
             self._flat_sent = True
             tag = f"f{self._flat_tries}"
@@ -466,7 +486,10 @@ class ExchangeMirror:
             last = self.last or {}
             client_id = self._client_id(self._flat_base, tag)
             if last.get("kind") == "rejected" and last.get("code") == _CODE_REDUCE_ONLY_REJECT:
-                self._flat_drop_tp = True
+                if self.tp is not None and not self._flat_drop_tp:
+                    self._flat_drop_tp = True
+                else:
+                    self._flat_drop_stop = True
             if last.get("kind") == "unknown" or (last.get("kind") == "result" and not last.get("final", True)):
                 self._flat_wait = {
                     "client_id": client_id,
@@ -1163,7 +1186,9 @@ class ExchangeMirror:
             return
         self.exchange_amount, self.checked_ms = amount, self._now()
         if found.status != _STOP_DONE:
-            self.halt(
+            # Keputusan pemilik 30 Des 2026: "langsung tutup kalau sudah terpicu". `_fail` berhenti; dengan
+            # `on_reject="close"` posisi yang tersisa ditutup `_flatten` tanpa menunggu order stop selesai.
+            self._fail(
                 f"order stop {client_id} terpicu (status {found.status}) tetapi belum selesai; posisi bursa "
                 f"{_text(amount)}"
             )
@@ -1550,7 +1575,7 @@ class ExchangeMirror:
             return
         self.exchange_amount, self.checked_ms = amount, self._now()
         if found.status != _STOP_DONE:
-            self.halt(
+            self._fail(  # sama seperti order stop yang terpicu: mode close langsung menutup sisa posisi
                 f"order take profit {client_id} terpicu (status {found.status}) tetapi belum selesai; posisi bursa "
                 f"{_text(amount)}; order stop tetap terpasang"
             )
@@ -1846,7 +1871,8 @@ class ExchangeMirror:
             self.last = self._record(
                 "rejected", client_id=client_id, code=exc.code, status=exc.status, message=str(exc)[:300], event=event
             )
-            self._send_failed(event, f"order {event} ditolak bursa (kode {exc.code})")
+            clash = reduce_only and exc.code == _CODE_REDUCE_ONLY_REJECT
+            self._send_failed(event, f"order {event} ditolak bursa (kode {exc.code})", clash=clash)
             return False
         except (OrderUnknown, DataSourceError) as exc:
             found = self._lookup(client_id)

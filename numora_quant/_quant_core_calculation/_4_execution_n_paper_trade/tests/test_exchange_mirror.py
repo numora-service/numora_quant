@@ -3116,3 +3116,110 @@ def test_take_profit_ditolak_kode_lain_tidak_menutup_posisi(tmp_path):
     assert len(ex.sent) == 1 and mirror.held == Decimal("0.010")
     assert mirror.state == STATE_OK and warned(mirror) and mirror.stop["status"] == "NEW"
     assert of(tmp_path, "tp_rejected") and not of(tmp_path, "tp_crossed")
+
+
+# ---------------------------------------------------------------------- keputusan pemilik 30 Des 2026, 19.21 WITA
+@pytest.mark.parametrize("status", ["TRIGGERING", "TRIGGERED"])
+def test_stop_terpicu_belum_selesai_mode_close_langsung_menutup_sisa_posisi(tmp_path, status):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    client_id = ex.fire(status=status, close=False)  # terpicu, tetapi posisi bursa masih ada
+    mirror.reconcile()
+    (flat,) = flats(ex)
+    assert (flat["side"], flat["quantity"], flat["reduce_only"]) == ("SELL", "0.010", True)
+    assert ex.position == 0 and mirror.held == 0
+    assert of(tmp_path, "flatten")[0]["reason"].startswith(f"order stop {client_id} terpicu")
+    # Order stop masih berstatus terpicu: belum dianggap bersih, jadi penutupan belum dinyatakan selesai.
+    assert mirror.stop is not None and mirror.payload()["flatten"] is not None and not of(tmp_path, "flat")
+    ex.fire(client_id, status="FINISHED", close=False)
+    mirror.reconcile()
+    assert mirror.stop is None and mirror.payload()["flatten"] is None
+    assert len(flats(ex)) == 1 and "sudah DITUTUP" in mirror.reason and kill(tmp_path)
+
+
+def test_stop_terpicu_dan_posisi_sudah_nol_mode_close_tidak_mengirim_order(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    client_id = ex.fire(status="TRIGGERED", close=True)  # bursa sudah menutup; statusnya saja yang belum akhir
+    mirror.reconcile()
+    assert flats(ex) == [] and len(ex.sent) == 1 and mirror.halted
+    ex.fire(client_id, status="FINISHED")
+    mirror.reconcile()
+    assert flats(ex) == [] and mirror.stop is None and mirror.held == 0
+    assert "tidak memegang posisi" in mirror.reason
+
+
+def test_stop_terpicu_belum_selesai_mode_halt_tetap_menunggu(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="halt")
+    ex.fire(status="TRIGGERED", close=False)
+    mirror.reconcile()
+    assert mirror.halted and len(ex.sent) == 1 and ex.position == Decimal("0.010")
+    assert "flatten" not in kinds(tmp_path)
+
+
+def test_take_profit_terpicu_belum_selesai_mode_close_langsung_menutup(tmp_path):
+    mirror, ex = topened(tmp_path, on_reject="close")
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    ex.fire(tp, status="TRIGGERED", close=False)
+    mirror.reconcile()
+    (flat,) = flats(ex)
+    assert (flat["side"], flat["quantity"], flat["reduce_only"]) == ("SELL", "0.010", True)
+    assert ex.position == 0 and mirror.held == 0
+    assert ex.stops[stop].status == "CANCELED"  # order stop dibatalkan SETELAH posisi nol
+    assert ex.calls.index("market_order") < ex.calls.index("cancel_stop")
+    ex.fire(tp, status="FINISHED", close=False)
+    mirror.reconcile()
+    assert mirror.tp is None and mirror.stop is None and "sudah DITUTUP" in mirror.reason
+
+
+def test_tolak_2022_tanpa_take_profit_stop_dibatalkan_tepat_sebelum_order_penutup(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    stop = stop_id(mirror)
+    mirror._fail("uji: perlindungan gagal")
+    ex.reply = refuse_reduce(code=-2022)
+    mirror.reconcile()
+    assert len(flats(ex)) == 1 and ex.stops[stop].status == "NEW" and ex.position == Decimal("0.010")
+    ex.calls.clear()
+    mirror.reconcile()
+    assert ex.cancels == [stop]
+    assert ex.calls.index("cancel_stop") < ex.calls.index("market_order")  # dibatalkan dulu, baru order penutup
+    assert len(flats(ex)) == 2 and ex.position == 0 and mirror.stop is None
+    assert "sudah DITUTUP" in mirror.reason
+    notes = [row["outcome"] for row in of(tmp_path, "flatten_try")]
+    assert "order stop dibatalkan tepat sebelum order penutup (bursa menolak -2022)" in notes
+
+
+def test_tolak_2022_dua_kali_take_profit_dulu_baru_stop(tmp_path):
+    mirror, ex = topened(tmp_path, on_reject="close")
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    mirror._fail("uji: perlindungan gagal")
+    ex.reply = refuse_reduce(times=2, code=-2022)
+    mirror.reconcile()  # percobaan 1: ditolak, belum ada yang dibatalkan
+    assert ex.cancels == []
+    mirror.reconcile()  # percobaan 2: take profit dibatalkan, masih ditolak, stop tetap
+    assert ex.cancels == [tp] and ex.stops[stop].status == "NEW" and ex.position == Decimal("0.010")
+    mirror.reconcile()  # percobaan 3: stop dibatalkan tepat sebelum order penutup
+    assert ex.cancels == [tp, stop] and len(flats(ex)) == 3
+    assert ex.position == 0 and mirror.stop is None and mirror.tp is None and "sudah DITUTUP" in mirror.reason
+
+
+def test_tolak_selain_2022_stop_tidak_pernah_dibatalkan_sebelum_posisi_nol(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    stop = stop_id(mirror)
+    mirror._fail("uji: perlindungan gagal")
+    ex.reply = refuse_reduce(times=3, code=-2019)
+    for _ in range(3):
+        mirror.reconcile()
+        assert ex.cancels == [] and ex.stops[stop].status == "NEW"
+    mirror.reconcile()
+    assert ex.position == 0 and ex.cancels == [stop]
+
+
+def test_tp_close_ditolak_2022_stop_dibatalkan_lalu_ditutup_di_pengecekan_yang_sama(tmp_path):
+    mirror, ex = tmake(tmp_path, on_reject="close")
+    ex.tp_reply = tp_crossed()
+    ex.reply = refuse_reduce(times=1, code=-2022)
+    mirror.handle([tentry()])
+    assert [row["event"] for row in of(tmp_path, "rejected")] == ["tp_close"]
+    (flat,) = flats(ex)  # satu order penutup cukup: stop sudah dibatalkan sebelum order itu dikirim
+    assert flat["reduce_only"] is True and ex.position == 0 and mirror.held == 0
+    assert mirror.stop is None and len(ex.cancels) == 1
+    assert mirror.halted and "sudah DITUTUP" in mirror.reason

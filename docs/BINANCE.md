@@ -211,7 +211,7 @@ Dicek 30 Des 2026. Dipakai `_flatten` di `_4_execution_n_paper_trade/exchange_mi
 | Hal | Fakta | Dipakai untuk |
 |---|---|---|
 | `reduceOnly` di `POST /fapi/v1/order` | `"true"` atau `"false"`, bawaan `false`; tidak boleh dikirim di Hedge Mode; tidak boleh bersama `closePosition=true` | Order penutup = MARKET `reduceOnly=true`, sisi yang mengurangi posisi bursa yang baru dicek; sesi hedge sudah ditolak saat mulai |
-| Kode -2022 `REDUCE_ONLY_REJECT` | "ReduceOnly Order is rejected." Order reduce-only baru bertabrakan dengan order terbuka yang ada; batalkan order itu lalu kirim ulang | Sekali ditolak -2022: take profit sesi dibatalkan sebelum percobaan berikutnya; order stop TIDAK dibatalkan sebelum posisi nol |
+| Kode -2022 `REDUCE_ONLY_REJECT` | "ReduceOnly Order is rejected." Order reduce-only baru bertabrakan dengan order terbuka yang ada; batalkan order itu lalu kirim ulang | Sekali ditolak -2022: take profit sesi dibatalkan sebelum percobaan berikutnya. Ditolak -2022 lagi, atau take profit tidak ada: order stop dibatalkan tepat sebelum order penutup berikutnya (keputusan pemilik 30 Des 2026). Kode lain: order stop tidak dibatalkan sebelum posisi nol |
 | Kode -1008 | Order reduce-only dan close-position dikecualikan dari penolakan karena beban sistem | Tidak mengubah kode (-1008 tetap dicoba lagi bila muncul) |
 | Kode -4105 `SYMBOL_REDUCE_ONLY` | Saat simbol dalam kendali risiko `BOTH`, hanya order yang mengurangi posisi (`reduceOnly=true` di One-way Mode) yang diterima | Order penutup tetap bisa dikirim dalam keadaan itu |
 
