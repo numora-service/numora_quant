@@ -68,8 +68,9 @@ Aturan:
    di luar 0 sampai 1 (catatan rusak), atau jumlah trade bukan bilangan bulat (tanpa nomor peringkat).
 4. Peringkat 1 = skor tertinggi. Skor sama diurutkan menurut nama.
 5. Strategi dengan kurang dari 30 trade diberi peringatan "Kurang dari 30 trade: angka belum bisa dipegang"
-   dan TIDAK diberi nomor peringkat. Skornya tetap ditampilkan. Strategi tanpa nomor peringkat berada di
-   bawah, urut nama.
+   dan TETAP diberi nomor peringkat (keputusan pemilik 30 Des 2026: cukup peringatan). Baca nomornya dengan
+   hati-hati: dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan. Strategi tanpa nomor
+   peringkat (tanpa hasil, tanpa skor, atau jumlah trade tidak tercatat) berada di bawah, urut nama.
 6. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
    tidak pernah diberi skor.
 
@@ -79,14 +80,16 @@ dengan metode atau rentang data berbeda tidak setara; sub-tab Bandingkan menampi
 
 ## Aturan pemilihan bukti
 
-1. Hasil satu strategi adalah catatan TERAKHIR berjenis `backtest`, `walk_forward`, atau `replay`. Tidak ada
+1. Hasil satu strategi adalah catatan TERAKHIR berjenis `backtest` atau `walk_forward`. Catatan `replay`
+   dipisah (keputusan pemilik 30 Des 2026): tidak menjadi hasil historis, tidak ikut peringkat, dan tidak ikut
+   Bandingkan; ia hanya dihitung dan muncul di Riwayat dengan label Replay. Tidak ada
    pemilihan hasil terbaik. Bila catatan terakhir tidak lengkap, isian yang kosong ditulis `-`; catatan lain
    tidak dipakai sebagai gantinya.
 2. Catatan yang menyentuh holdout tidak pernah ditampilkan. Yang ditolak: catatan bertanda
    `touches_holdout = true`, catatan tanpa tanda itu, dan catatan bertanda `false` yang rentang datanya atau
    rentang salah satu lipatannya jelas bersinggungan dengan holdout proyek (1 Mei sampai 25 Des 2026).
    Hitungan pengujiannya tetap dijumlahkan, dan catatannya tetap muncul di Riwayat tanpa angka.
-3. Sesi paper, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
+3. Sesi paper, replay, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
    ikut dihitung dan muncul di Riwayat. Hasil sesi paper dan testnet ada di halaman Execution.
 4. Bila file catatan rusak atau ada hitungan yang tidak sah, halaman menampilkan pesan dan mengosongkan semua
    angka. Jumlah pengujian parsial tidak pernah ditampilkan.
@@ -104,7 +107,7 @@ dari periode atau metode, bukan dari strateginya.
 - Portofolio (gabungan beberapa strategi) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
 - Hanya ringkasan yang tersimpan di tracker. Kurva modal dan daftar trade tidak disimpan per nomor catatan,
   jadi tidak ada chart di halaman ini.
-- Catatan `replay` diperlakukan sama dengan backtest (diberi label Replay).
+- Catatan `replay` hanya muncul di Riwayat. Angka hasilnya belum punya tampilan sendiri di halaman ini.
 - Keterangan butir checklist disalin apa adanya dari catatan, jadi angka di dalamnya memakai titik desimal.
 - Di layar sempit (ponsel) menu samping memakan sebagian besar lebar; tabel digulir ke samping.
 
