@@ -140,6 +140,53 @@ biaya, metrik, p, checklist, dan apakah menyentuh holdout.
   `parity` (pemeriksaan mesin live engine terhadap backtest; hitungan 0, hanya memuat sama atau tidak dan
   jumlah trade).
 
+## Arsip hasil per catatan
+
+Sesudah catatan ditulis, `run_backtest.py` menyimpan arsip di `research/runs/<ID>/` dan mencetak satu baris
+`Arsip: research/runs/T0000xx`. Lewati dengan `--no-archive`. Arsip dipakai untuk grafik kurva modal di Strategy
+Detail, Monte Carlo (daftar trade), dan portofolio atau PBO (return harian). Arsip ikut di-commit, jadi isinya
+dibuat kecil:
+
+- `trades.parquet`: semua kolom trade dari mesin; walk-forward menambah kolom `fold`.
+- `equity.parquet`: titik awal (waktu mulai, ekuitas awal) lalu ekuitas terakhir tiap hari UTC (`time_ms`,
+  `equity`). Untuk walk-forward, waktu mulai adalah awal jendela uji pertama.
+- `meta.json`: nomor, strategi, jenis, jumlah trade, ekuitas awal dan akhir, biaya total, return bersih, tanda
+  holdout, versi skema, sha256 kedua parquet, dan waktu dibuat.
+
+Arsip ditulis ke folder sementara lalu di-rename, dan isinya harus cocok dengan catatannya: jumlah trade sama
+persis; ekuitas akhir, biaya, dan return bersih paling beda selisih pembulatan float. Arsip yang sudah ada tidak
+ditimpa. Saat dibaca (`archive.load_run`), sha256, skema, dan kolom diperiksa; arsip yang menyentuh holdout hanya
+dibaca dengan `allow_holdout=True`. Bila arsip gagal disimpan, kode keluarnya 1 dan catatannya tetap berlaku.
+
+Sejak arsip ada, catatan baru juga menyimpan isian yang dibutuhkan untuk mengulang pengujian: `filters`,
+`max_hold_bars`, `load_start`/`load_end` (rentang muat), `train_days`/`test_days`/`step_days`/`anchored`
+(walk-forward), serta `git_commit` dan `git_dirty` (kosong bila git tidak bisa dibaca).
+
+### Arsip untuk catatan lama: `--rearchive`
+
+    python scripts/run_backtest.py --rearchive T000016 --step 0.001 --min-qty 0.001 --min-notional 50
+
+Ini REPRODUKSI, bukan pengujian baru: pengujiannya dijalankan ulang dengan isian catatan, tidak ada catatan baru
+yang ditulis, dan hitungan pengujian tidak bertambah. Hasilnya dicocokkan dengan catatan, yaitu angka ringkas di
+atas, penolakan risk engine, dan untuk walk-forward juga parameter terpilih dan jumlah trade per lipatan. Bila ada
+satu saja yang tidak cocok, perintah gagal (kode 2), perbedaannya dicetak, dan tidak ada yang disimpan.
+
+Strategi, parameter atau grid, lipatan, risiko, biaya, funding, ekuitas awal, dan timeframe diambil dari catatan;
+mengisinya di baris perintah ditolak. Catatan lama tidak menyimpan semua isian, jadi untuk catatan lama:
+
+- Aturan bursa wajib diisi seperti jalur biasa (`--filters-file`, atau `--step --min-qty --min-notional`;
+  `--tick` bawaan 0.1). `--max-hold-bars` bawaan kosong, sama seperti jalur biasa.
+- Rentang muat backtest = `data_start` sampai sehari sebelum `data_end`. Rentang muat walk-forward = awal latih
+  lipatan pertama sampai sehari sebelum akhir uji lipatan terakhir; data sesudahnya tidak memengaruhi hasil
+  karena sinyal tidak memakai masa depan. `--start`/`--end` bisa menimpanya, tetapi awal data harus tetap sama
+  dengan catatan (ATR dan indikator lain bergantung pada titik awal data).
+- Lipatan dibangun dari tanggal per lipatan di catatan, dengan akhir latih = awal uji (CLI tidak punya jeda).
+- Versi kode dan isi data store tidak tercatat di catatan lama. Bila salah satunya berubah, reproduksi tidak
+  cocok dan arsip tidak dibuat.
+
+Catatan yang menyentuh holdout tidak bisa dibuat ulang lewat `--rearchive`. Arsip yang sudah ada hanya diganti
+dengan `--overwrite-archive`.
+
 ## Holdout
 
 Holdout (1 Mei–25 Des 2026) dijaga di tiga tempat: saat membaca candle, di mesin backtest, dan di walk-forward.
