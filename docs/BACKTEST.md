@@ -240,9 +240,11 @@ strategi lain (T000017: 687 trade, +2,94%, p = 0,40), jadi ada pembanding acak y
 ## Batasan yang perlu diketahui
 
 - Tidak dimodelkan: order terisi sebagian, antrean order limit, likuidasi, dan dampak order sendiri ke harga.
-- Funding tidak dihitung (bawaan 0) karena data funding historis belum ada di store. `--funding-pct` hanya
-  menerima satu tarif tetap. Posisi yang dipegang lama di futures akan tampak sedikit lebih baik atau lebih
-  buruk dari kenyataan.
+- Funding tidak dihitung secara bawaan (`--funding none`). Sejak 30 Des 2026 sore tersedia `--funding historical`
+  (tarif dan waktu sebenarnya dari store, lihat [DATA_FUNDING.md](DATA_FUNDING.md)) dan `--funding fixed
+  --funding-pct` (satu tarif tetap). Semua catatan sampai T000019 dijalankan TANPA funding; posisi yang dipegang
+  lama di futures tampak sedikit lebih baik atau lebih buruk dari kenyataan. Pembayaran dihitung dari harga buka
+  candle, bukan harga mark bursa.
 - Urutan gerak harga di dalam satu candle tidak diketahui. Stop didahulukan dari take profit (merugikan
   strategi); take profit terisi tepat di harganya lalu digeser slippage.
 - Drawdown dan batas rugi harian diperiksa di tutup candle, bukan di setiap perubahan harga di dalam candle.
