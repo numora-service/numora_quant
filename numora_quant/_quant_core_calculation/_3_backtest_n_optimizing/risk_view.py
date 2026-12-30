@@ -215,8 +215,11 @@ def monte_carlo_view(
                 "Strategi belum dinyatakan layak: simulasi ini mengukur risiko jalur, bukan bukti strategi untung."
             )
         tests = next(e["n_tests"] for e in catalog["entries"] if e["name"] == name)
+        closing = mc.conclusion(summary, feasible=record.get("verdict") == VERDICT_OK)
         return {
             "available": True,
+            "headline": closing["headline"],
+            "conclusion": closing["rows"],
             "rows": rows,
             "probabilities": probabilities,
             "fan": bands,

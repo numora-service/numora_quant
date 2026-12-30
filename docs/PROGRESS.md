@@ -1653,6 +1653,59 @@ Cabang `feat/testnet-close-followup`, di atas PR #39.
 - Tidak ada pengujian strategi; hitungan tetap 2.644. Holdout tidak dibuka; skrip pembangun arsip menolak
   tanggal holdout.
 
+## Risk: kotak keterangan gelap, kartu Kesimpulan, tata letak; sesi testnet pertama (30 Des 2026 malam)
+
+Cabang `feat/risk-conclusion`, di atas `main` @ `e86eadc`.
+
+### Permintaan pemilik (30 Des 2026, 21.23 dan 21.24 WITA)
+
+- Kotak keterangan chart Monte Carlo berlatar putih dan tidak terbaca: diperbaiki.
+- Fitur kesimpulan di tab Risk, berupa penjelasan singkat yang menyesuaikan hasil simulasi.
+- Pengaturan simulasi tidak bersebelahan dengan chart: pengaturan di atas, chart di bawahnya.
+
+### Yang selesai
+
+- **Kotak keterangan.** Penyebab: latar chart bening dan `hovermode="x unified"`, sehingga Plotly memakai kotak
+  putih dengan teks terang. `_risk_charts._style` kini menetapkan `hoverlabel` gelap (`rgba(18,22,32,0.96)`)
+  dengan teks `#f6f8fc`. Berlaku untuk tiga chart yang memakai latar bening: sebaran Monte Carlo, kurva modal di
+  Detail, dan indeks Portofolio. Chart lain berlatar pekat dan tidak terkena masalah ini.
+- **Kartu Kesimpulan.** `monte_carlo.conclusion` menyusun satu kalimat inti dan lima baris (Hasil akhir, Drawdown
+  terdalam, Rugi beruntun, Urutan asli, Catatan) dari ringkasan simulasi dengan aturan tetap. Aturan dan
+  batasannya ada di `docs/STRATEGY_UI.md`. Kalimat inti selalu memuat status kelayakan strategi.
+- **Tata letak.** Urutan kartu: Pengaturan simulasi (selebar halaman, satu baris isian), Sebaran kurva modal,
+  Kesimpulan, Ringkasan, Kegunaan. Lima kartu.
+- **Tes.** 16 tes baru: aturan kalimat inti di tiap ambang, ambang persentil urutan asli, batas tidak tercatat,
+  trade kurang dari 30, iid dan blok, kesesuaian angka dengan tabel, kotak keterangan gelap di tiap chart, state
+  terisi dan dikosongkan.
+
+### Uji browser (sandbox)
+
+`donchian_breakout`, metode blok 9 trade, 1.000 jalur, seed 0. Urutan kartu sesuai permintaan. Kotak keterangan
+gelap dan terbaca di chart Monte Carlo dan di kurva modal sub-tab Detail. Kartu Kesimpulan menulis: hampir semua
+jalur berakhir rugi (P95 -0,90%), nilai tengah -25,10%, 95,6% jalur rugi atau impas, batas kill switch 10,0%
+tercapai di 99,6% jalur, batas rugi beruntun 3 trade tercapai di 100,0% jalur, drawdown urutan asli 26,35%
+(persentil 32). Angka itu sama dengan tabel Ringkasan di bawahnya.
+
+### Sesi testnet pertama `tn1` (dijalankan pemilik di Mac)
+
+- Percobaan pertama ditolak: HTTP 401, kode -2015. Penyebabnya kunci, bukan kode: kunci yang dipakai tidak
+  dikenali Binance Demo Trading. Dicek dari sandbox ke host testnet lama dengan kunci palsu: kunci 64 huruf yang
+  tidak terdaftar menghasilkan -2015, kunci cacat atau tanpa header menghasilkan -2014.
+- Pemilik membuat kunci Demo Trading baru. Uji saldo dengan curl diterima (5.000 USDT, 5.000 USDC, 0,01 BTC).
+- Sesi `tn1` berjalan sejak sekitar 20.16 WITA: `donchian_breakout` 15 menit, `--max-minutes 120`, akun siap
+  dengan posisi 0, order terbuka 0, order stop terbuka 0. Bursa demo melaporkan step 0,0001 BTC.
+- Tracker mencatat T000024 (jenis `paper`, pasar `futures_testnet`, sesi `tn1`). Pemilik meng-commit dan
+  mendorongnya langsung ke `main` (`e86eadc`).
+- Hasil sesi (`orders.jsonl` lengkap dan ringkasan layar) belum diterima saat bagian ini ditulis.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Kartu Kesimpulan bukan rekomendasi dan bukan bukti untung; ambangnya ambang pembacaan, bukan hasil uji.
+- Monte Carlo bukan pengujian strategi. PR ini tidak menjalankan backtest dan tidak menulis tracker.
+- Hal yang belum pasti dari bursa demo belum terjawab: apakah step 0,0001 diterima untuk order, kode -2022 saat
+  stop terpasang, kode saat harga take profit terlewati, dan status order terpicu. Menunggu `orders.jsonl`.
+- Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1753,6 +1806,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   testnet, tidak ada order; hitungan tetap 2.644. Holdout tidak dibuka.
 - Tindak lanjut 19.21 WITA (30 Des 2026 malam): arsip kemiripan profil dibangun ulang dengan k = 20 pada
   rentang yang sama (berakhir 30 Apr 2026); bukan pengujian. Hitungan tetap 2.644. Holdout tidak dibuka.
+- Sesi testnet pertama (30 Des 2026 malam): pemilik menjalankan sesi `tn1` di Binance Demo Trading (uang
+  simulasi). Tracker mencatat T000024 (`paper`, `futures_testnet`); hitungan naik dari 2.644 menjadi 2.645 (24
+  catatan). Sesi uang simulasi dihitung sebagai satu pengujian strategi `donchian_breakout`. Holdout tidak dibuka.
+- Risk: kotak keterangan, Kesimpulan, tata letak (30 Des 2026 malam): tidak ada pengujian strategi; Monte Carlo
+  bukan pengujian. Hitungan tetap 2.645. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2025,3 +2083,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    testnet di Mac (`docs/TESTNET.md`) dan kirim `orders.jsonl` serta keluaran layarnya, supaya hal yang belum
    pasti (kode -2022, kode harga terlewati, status order terpicu) bisa dicek terhadap bursa. Masih terbuka:
    (au) masalah baru saat sesi sedang berhenti perlu satu percobaan penutupan? (an) dan (af).
+26. Risk dan sesi testnet pertama (30 Des 2026 malam): pemilik me-merge PR ini, lalu mengirim hasil sesi `tn1`
+   (ringkasan layar saat sesi berhenti dan isi `runtime/live/tn1/orders.jsonl`). Dari situ dicek: step 0,0001
+   diterima atau tidak, kode penolakan, status order terpicu, dan apakah ada posisi yang tertinggal (Ctrl+C
+   tidak menutup posisi). Sesudah itu pemilik memilih arah berikutnya: (A) menuntaskan jalur testnet, (B)
+   stream akun, (C) riset carry/basis dari data funding, (D) halaman Dashboard, (E) beres-beres. Masih terbuka:
+   (au), (an), (af).

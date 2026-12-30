@@ -75,6 +75,8 @@ class Strategy_State(rx.State):
     Risk_Warnings: list[str] = []
     Risk_Rows: list[dict[str, str]] = []
     Risk_Probabilities: list[dict[str, str]] = []
+    Risk_Headline: str = ""
+    Risk_Conclusion: list[dict[str, str]] = []
     _fan_data: dict[str, list[float]] = {}
     _revision: int = 0
 
@@ -139,6 +141,8 @@ class Strategy_State(rx.State):
         self.Risk_Warnings = view.get("warnings", [])
         self.Risk_Rows = view.get("rows", [])
         self.Risk_Probabilities = view.get("probabilities", [])
+        self.Risk_Headline = view.get("headline", "")
+        self.Risk_Conclusion = view.get("conclusion", [])
         self._fan_data = view.get("fan", {})
 
     def _reset_risk(self) -> None:

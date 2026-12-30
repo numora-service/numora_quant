@@ -6,6 +6,9 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 INK = "#83c8ff"
+HOVER_BG = "rgba(18,22,32,0.96)"
+HOVER_BORDER = "rgba(255,255,255,0.28)"
+HOVER_TEXT = "#f6f8fc"
 PLOT_CONFIG = {"displaylogo": False, "scrollZoom": False, "responsive": True}
 
 
@@ -18,6 +21,8 @@ def _style(fig: go.Figure) -> go.Figure:
         margin=dict(l=10, r=10, t=16, b=8),
         font=dict(size=11),
         hovermode="x unified",
+        # Latar kartu bening; tanpa ini kotak keterangan "x unified" ikut latar bening lalu tampil putih.
+        hoverlabel=dict(bgcolor=HOVER_BG, bordercolor=HOVER_BORDER, font=dict(color=HOVER_TEXT, size=12)),
         legend=dict(orientation="h", yanchor="top", y=-0.21),
         separators=",.",
     )

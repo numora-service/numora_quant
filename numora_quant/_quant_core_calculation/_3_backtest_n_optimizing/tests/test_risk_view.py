@@ -194,6 +194,15 @@ def test_deterministic_and_manual(catalog, tmp_path, method):
     assert len(out["warnings"]) == 2
     assert "3,00 USDT" in out["source"] and "1 pengujian strategi" in out["source"]
     assert "seed 17" in out["settings"]
+    # Kesimpulan: 3 trade dan strategi belum layak, dan angkanya sama dengan tabel di bawahnya.
+    assert out["headline"].endswith("jadi tidak ada angka di sini yang menjadi bukti untung.")
+    topics = {row["topik"]: row["isi"] for row in out["conclusion"]}
+    assert list(topics) == ["Hasil akhir", "Drawdown terdalam", "Rugi beruntun", "Urutan asli", "Catatan"]
+    assert f"Nilai tengah {out['rows'][0]['p50']}" in topics["Hasil akhir"]
+    assert out["probabilities"][0]["peluang"] in topics["Hasil akhir"]
+    assert "Batas kill switch 15,0%" in topics["Drawdown terdalam"] and "28,00%" in topics["Urutan asli"]
+    assert "Hanya 3 trade" in topics["Catatan"]
+    assert ("Metode per trade" in topics["Catatan"]) == (method == "iid")
 
 
 def test_no_risk(tmp_path):

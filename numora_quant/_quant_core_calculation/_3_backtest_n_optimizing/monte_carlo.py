@@ -432,3 +432,110 @@ def settings_text(s: Mapping[str, Any]) -> str:
         f"{whole(int(s['n_paths']))} jalur, {whole(int(s['horizon']))} trade per jalur, dari "
         f"{whole(int(s['n_trades']))} trade asli, metode {method}, seed {whole(int(s['seed']))}."
     )
+
+
+MIN_TRADES_NOTE = 30  # di bawah ini kesimpulan menyebut jumlah trade terlalu sedikit
+RANK_LOW, RANK_HIGH = 25.0, 75.0  # batas "lebih ringan" dan "lebih berat" untuk letak urutan asli
+OFTEN_PCT, RARE_PCT = 50.0, 5.0  # batas kata "lebih sering daripada tidak" dan "jarang"
+
+
+def _limit_text(label: str, limit: str | None, prob: float | None) -> str:
+    """Kalimat batas penghentian. Batas yang tidak tercatat disebut apa adanya, bukan dianggap peluang nol."""
+    if limit is None or prob is None:
+        return f"{label} tidak tercatat di catatan ini, jadi peluangnya tidak dihitung."
+    tail = ""
+    if prob >= OFTEN_PCT:
+        tail = ": lebih sering tercapai daripada tidak"
+    elif prob < RARE_PCT:
+        tail = ": jarang"
+    return f"{label} {limit} tercapai di {percent(prob, 1)} jalur{tail}."
+
+
+def conclusion(s: Mapping[str, Any], *, feasible: bool) -> dict[str, Any]:
+    """Kesimpulan singkat dari ringkasan simulasi, dengan aturan tetap (bukan pendapat, bukan rekomendasi).
+
+    Kegunaan: membaca tabel persentil dan peluang dalam beberapa kalimat. Semua angka diambil dari `summary`;
+    tidak ada hitungan baru. `feasible` = strategi lolos checklist; bila tidak, kalimat inti menyebutnya supaya
+    angka positif tidak terbaca sebagai bukti untung.
+
+    Aturan kalimat inti (dipilih yang pertama cocok):
+    1. P95 hasil akhir <= 0: hampir semua jalur rugi.
+    2. Peluang rugi atau impas >= 50%: lebih banyak jalur rugi daripada untung.
+    3. P5 hasil akhir <= 0: kebanyakan jalur positif, sebagian tetap rugi.
+    4. Selain itu: jalur buruk (P5) pun masih positif.
+
+    Letak urutan asli memakai persentil drawdown-nya di antara jalur: <= 25 lebih ringan dari kebanyakan
+    susunan, >= 75 lebih berat, di antaranya biasa.
+
+    Hasil: `{"headline": str, "rows": [{"topik": str, "isi": str}, ...]}`.
+    """
+    final = s["percentiles"]["final_return_pct"]
+    dd = s["percentiles"]["max_drawdown_pct"]
+    streak = s["percentiles"]["longest_losing_streak"]
+    p5, p50, p95 = (percent(final[q], 2, signed=True) for q in ("5", "50", "95"))
+    loss = percent(s["prob_loss_pct"], 1)
+    if final["95"] <= 0:
+        headline = f"Hampir semua jalur berakhir rugi: jalur yang paling beruntung sekalipun (P95) hanya {p95}."
+    elif s["prob_loss_pct"] >= OFTEN_PCT:
+        headline = f"Lebih banyak jalur yang rugi daripada yang untung: {loss} jalur berakhir rugi atau impas."
+    elif final["5"] <= 0:
+        headline = f"Kebanyakan jalur berakhir positif, tetapi {loss} jalur tetap berakhir rugi atau impas."
+    else:
+        headline = f"Di simulasi ini jalur yang buruk sekalipun (P5) masih berakhir positif ({p5})."
+    if feasible:
+        headline += " Simulasi hanya mengacak trade masa lalu dan tidak menjamin hasil ke depan."
+    else:
+        headline += " Strategi ini belum dinyatakan layak, jadi tidak ada angka di sini yang menjadi bukti untung."
+
+    dd_limit = None if s["dd_limit_pct"] is None else percent(s["dd_limit_pct"], 1)
+    streak_limit = None if s["loss_streak_limit"] is None else f"{whole(int(s['loss_streak_limit']))} trade"
+    rows = [
+        {
+            "topik": "Hasil akhir",
+            "isi": f"Nilai tengah {p50}. Sembilan dari sepuluh jalur berakhir di antara {p5} dan {p95}. "
+            f"{loss} jalur berakhir rugi atau impas.",
+        },
+        {
+            "topik": "Drawdown terdalam",
+            "isi": f"Nilai tengah {percent(dd['50'], 2)}; satu dari dua puluh jalur turun {percent(dd['95'], 2)} "
+            f"atau lebih. {_limit_text('Batas kill switch', dd_limit, s['prob_dd_limit_pct'])}",
+        },
+        {
+            "topik": "Rugi beruntun",
+            "isi": f"Nilai tengah {_metric_text('longest_losing_streak', streak['50'])} trade; satu dari dua puluh "
+            f"jalur mencapai {_metric_text('longest_losing_streak', streak['95'])} trade atau lebih. "
+            f"{_limit_text('Batas rugi beruntun', streak_limit, s['prob_streak_limit_pct'])}",
+        },
+    ]
+    actual = (s.get("actual") or {}).get("max_drawdown_pct")
+    rank = (s.get("actual_rank") or {}).get("max_drawdown_pct")
+    if actual is not None and rank is not None:
+        seen = f"Drawdown urutan asli {percent(actual, 2)}"
+        if rank <= RANK_LOW:
+            text = (
+                f"{seen}, lebih dangkal daripada {percent(100.0 - rank, 0)} jalur. Urutan historisnya lebih ringan "
+                "daripada kebanyakan susunan lain, jadi drawdown yang lebih dalam wajar terjadi."
+            )
+        elif rank >= RANK_HIGH:
+            text = (
+                f"{seen}, lebih dalam daripada {percent(rank, 0)} jalur. Urutan historisnya lebih berat daripada "
+                "kebanyakan susunan lain."
+            )
+        else:
+            text = f"{seen}, di tengah sebaran (persentil {num(rank, 0)}). Urutan historisnya tidak istimewa."
+        rows.append({"topik": "Urutan asli", "isi": text})
+    notes = []
+    if int(s["n_trades"]) < MIN_TRADES_NOTE:
+        notes.append(f"Hanya {whole(int(s['n_trades']))} trade: angka di atas belum bisa dipegang.")
+    if s["method"] == "iid":
+        notes.append(
+            "Metode per trade memutus kaitan antartrade. Bila rugi cenderung datang berkelompok, risiko "
+            "sebenarnya bisa lebih besar; bandingkan dengan metode blok."
+        )
+    else:
+        notes.append(
+            f"Metode blok menjaga rentetan sepanjang {whole(int(s['block']))} trade; rentetan yang lebih panjang "
+            "dari itu tetap terputus."
+        )
+    rows.append({"topik": "Catatan", "isi": " ".join(notes)})
+    return {"headline": headline, "rows": rows}

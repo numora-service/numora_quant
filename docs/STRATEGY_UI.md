@@ -162,6 +162,11 @@ Pilih strategi yang punya arsip terakhir. Isi jumlah jalur (100 sampai 100.000, 
 simulasi), metode, panjang blok bila dipakai, dan seed (bilangan bulat tak negatif untuk mengulang acakan).
 Tekan **Jalankan simulasi**. Mengubah isian menghapus hasil lama. Jika arsip baru dibuat, tekan **Muat ulang**.
 
+Urutan kartu dari atas ke bawah: **Pengaturan simulasi** (selebar halaman, semua isian dalam satu baris),
+**Sebaran kurva modal** (chart, selebar halaman), **Kesimpulan**, **Ringkasan**, lalu **Kegunaan, cara baca,
+batasan**. Kotak keterangan yang muncul saat kursor di atas chart berlatar gelap dengan teks terang; ini
+berlaku juga untuk kurva modal di sub-tab Detail dan indeks di sub-tab Portofolio.
+
 Monte Carlo mengambil sampel dari hasil bersih trade lama. Tiap jalur sepanjang jumlah trade asli, tetapi
 satu trade bisa terambil berkali-kali atau tidak sama sekali. Metode iid mengambil satu trade tiap kali.
 Metode blok mengambil beberapa trade berurutan agar sebagian rentetan rugi tetap ada. Jika mencapai ujung
@@ -177,3 +182,40 @@ Penurunan dihitung saat tiap trade selesai, jadi kerugian saat posisi masih terb
 biasanya lebih dangkal daripada penurunan per candle. Jalur terus berjalan sesudah melewati batas kill switch.
 Aturan risiko tidak diterapkan ulang. Simulasi tidak memodelkan perubahan pasar di masa depan. Terutama bila
 trade kurang dari 30, angka belum bisa dipegang. Ini bukan bukti strategi untung.
+
+### Kartu Kesimpulan
+
+Kegunaan: membaca hasil simulasi dalam beberapa kalimat tanpa harus menafsirkan tabel. Kalimatnya disusun dari
+angka tabel Ringkasan dengan aturan tetap (`monte_carlo.conclusion`), jadi berubah mengikuti strategi, metode,
+jumlah jalur, panjang blok, dan seed. Tidak ada model atau acakan tambahan: ringkasan yang sama selalu
+menghasilkan kalimat yang sama.
+
+Kalimat inti memakai aturan pertama yang cocok:
+
+| Syarat (hasil akhir) | Kalimat inti |
+| --- | --- |
+| P95 nol atau negatif | Hampir semua jalur berakhir rugi |
+| Peluang rugi atau impas 50% atau lebih | Lebih banyak jalur yang rugi daripada yang untung |
+| P5 nol atau negatif | Kebanyakan jalur berakhir positif, tetapi sebagian masih rugi |
+| Selain itu | Jalur yang buruk sekalipun (P5) masih berakhir positif |
+
+Kalimat inti selalu ditutup dengan status kelayakan strategi. Bila strategi belum dinyatakan layak, kalimatnya
+menyebut bahwa tidak ada angka di kartu ini yang menjadi bukti untung; bila sudah layak, kalimatnya tetap
+menyebut bahwa simulasi tidak menjamin hasil ke depan.
+
+Baris di bawahnya:
+
+- **Hasil akhir**: nilai tengah, rentang P5 sampai P95 (sembilan dari sepuluh jalur), dan peluang rugi.
+- **Drawdown terdalam**: nilai tengah, P95 (satu dari dua puluh jalur turun sedalam itu atau lebih), dan seberapa
+  sering batas kill switch tercapai. Di bawah 5% ditulis "jarang", 50% atau lebih ditulis "lebih sering tercapai
+  daripada tidak".
+- **Rugi beruntun**: sama, untuk batas rugi beruntun.
+- **Urutan asli**: letak drawdown urutan historis di antara jalur simulasi. Persentil 25 atau kurang = lebih
+  dangkal daripada kebanyakan jalur (urutan historis kebetulan ringan); 75 atau lebih = lebih dalam (urutan
+  historis kebetulan berat); di antaranya = tidak istimewa.
+- **Catatan**: peringatan bila trade kurang dari 30, dan batasan metode yang dipakai (iid memutus kaitan
+  antartrade; blok hanya menjaga rentetan sepanjang blok).
+
+Batasan: kartu ini hanya membahasakan angka simulasi. Ambang 25, 75, 5%, 50%, dan 30 trade adalah ambang
+pembacaan, bukan hasil pengujian. Kartu ini bukan rekomendasi, tidak mengubah putusan strategi, dan tidak
+menambah jumlah pengujian. Tidak ada warna merah atau hijau di kartu ini.
