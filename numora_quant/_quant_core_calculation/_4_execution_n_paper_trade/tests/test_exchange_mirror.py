@@ -2577,13 +2577,20 @@ def test_keluar_sinyal_membatalkan_take_profit_lalu_stop_sebelum_order_penutup(t
     assert mirror.stop is None and mirror.tp is None
 
 
-def test_take_profit_yang_tidak_bisa_dibatalkan_saat_keluar_tetap_mengirim_keluar(tmp_path):
+def test_take_profit_yang_tidak_bisa_dibatalkan_saat_keluar_stop_tetap_dan_keluar_ditahan(tmp_path):
     mirror, ex = topened(tmp_path)
-    tp = tp_id(mirror)
+    stop, tp = stop_id(mirror), tp_id(mirror)
     ex.cancel_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
+    ex.stop_find_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
     mirror.handle([exit_()])
-    assert mirror.state == STATE_HALTED and ex.sent[-1]["reduce_only"] is True
-    assert ex.cancels[0] == tp
+    assert mirror.state == STATE_HALTED and "market_order" not in ex.calls
+    assert set(ex.cancels) == {tp} and ex.stops[stop].status == "NEW" and mirror.stop["status"] == "NEW"
+    assert mirror.held == Decimal("0.010")
+    # Bursa pulih: take profit batal, lalu stop, lalu order penutup yang ditahan dikirim.
+    ex.cancel_reply = ex.stop_find_reply = None
+    mirror.reconcile()
+    assert ex.stops[tp].status == "CANCELED" and ex.stops[stop].status == "CANCELED"
+    assert ex.sent[-1]["reduce_only"] is True and mirror.held == 0 and mirror.stop is None and mirror.tp is None
 
 
 def test_order_bersyarat_sendiri_bukan_order_asing(tmp_path):
@@ -2668,3 +2675,118 @@ def test_resume_tanpa_posisi_membatalkan_take_profit_lalu_stop(tmp_path):
 def test_ringkasan_menyebut_take_profit_bursa(tmp_path):
     mirror, _ = topened(tmp_path)
     assert any(line.startswith("Take profit bursa:") or "Take profit bursa:" in line for line in mirror.summary_lines())
+
+
+# ---------------------------------------------------------------------- regresi tinjauan e517857
+def test_resume_stop_pengganti_terlewati_dan_ditutup_membereskan_take_profit_lama(tmp_path):
+    # (1) Stop pengganti ditolak -2021, posisi ditutup stop_close: take profit lama harus ikut dibatalkan.
+    mirror, ex = topened(tmp_path)
+    old_stop, old_tp = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+
+    def crossed(ex, call):
+        raise OrderRejected("akan langsung terpicu", code=-2021, status=400)
+
+    ex.stop_reply = crossed
+    again, _ = tresumed(tmp_path, ex, paper_stop=96.0)
+    assert again.held == 0 and ex.position == 0 and ex.sent[-1]["client_id"].endswith("-c")
+    assert ex.stops[old_stop].status == "CANCELED" and ex.stops[old_tp].status == "CANCELED"
+    assert again.tp is None and again.stop is None and again.state == STATE_OK
+    # Posisi baru memakai take profit baru, bukan yang lama.
+    ex.stop_reply = None
+    ex.calls.clear()
+    again.handle([tentry(time_ms=T0 + 2 * MINUTE, take_profit=120.0)])
+    assert ex.calls == ["market_order", "place_stop", "place_take_profit"]
+    assert ex.tp_placed[-1]["trigger_price"] == "120.0" and again.tp["client_id"] != old_tp
+
+
+@pytest.mark.parametrize("cancel_works", [True, False])
+def test_masuk_baru_dengan_pengaman_lama_tersisa_dibereskan_atau_diblok(tmp_path, cancel_works):
+    # (1) Pertahanan kedua: buku nol tetapi stop/take profit lama masih tercatat saat ada entry baru.
+    mirror, ex = topened(tmp_path)
+    old_stop, old_tp = stop_id(mirror), tp_id(mirror)
+    mirror.held, ex.position = Decimal(0), Decimal(0)  # posisi hilang tanpa sepengetahuan cermin
+    if not cancel_works:
+        ex.cancel_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
+        ex.stop_find_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
+    sent = len(ex.sent)
+    mirror.handle([tentry(time_ms=T0 + 2 * MINUTE, take_profit=120.0)])
+    if cancel_works:
+        assert ex.stops[old_stop].status == "CANCELED" and ex.stops[old_tp].status == "CANCELED"
+        assert len(ex.sent) == sent + 1 and mirror.tp["trigger"] == "120.0" and mirror.state == STATE_OK
+    else:
+        assert len(ex.sent) == sent and mirror.state == STATE_HALTED and kill(tmp_path)
+        assert of(tmp_path, "skipped")[-1]["reason"] == "order pengaman posisi sebelumnya belum dipastikan batal"
+
+
+@pytest.mark.parametrize(("final", "close"), [("FINISHED", True), ("EXPIRED", False)])
+def test_take_profit_terpicu_lalu_bursa_diam_stop_tidak_dilepas(tmp_path, final, close):
+    # (2) TRIGGERED -> gangguan sementara -> FINISHED/EXPIRED. Selama nasib take profit belum pasti, order stop
+    # dan order penutup yang ditahan tidak boleh dilepas.
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    ex.fire(tp, status="TRIGGERED", close=False)
+    mirror.handle([exit_()])
+    assert "market_order" not in ex.calls and mirror.state == STATE_HALTED
+    ex.stop_find_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
+
+    def refuse(ex, call):  # bila order penutup sampai terkirim, ia ditolak (-2022)
+        raise OrderRejected("ReduceOnly ditolak", code=-2022, status=400)
+
+    ex.reply = refuse
+    mirror.reconcile()
+    assert "market_order" not in ex.calls
+    assert stop not in ex.cancels and ex.stops[stop].status == "NEW" and mirror.stop["status"] == "NEW"
+    assert mirror._exit_due is not None  # order penutup tetap ditahan
+    # Bursa pulih.
+    ex.stop_find_reply, ex.reply = None, None
+    ex.fire(tp, status=final, close=close)
+    mirror.reconcile()
+    assert ex.stops[stop].status == "CANCELED" and mirror.stop is None and mirror.tp is None
+    assert mirror.held == 0 and ex.position == 0
+    if close:
+        assert "market_order" not in ex.calls  # take profit yang menutup posisi
+    else:
+        assert ex.sent[-1]["reduce_only"] is True  # take profit berakhir tanpa menutup: order penutup dikirim
+
+
+@pytest.mark.parametrize("stop_status", ["EXPIRED", "CANCELED"])
+def test_take_profit_selesai_dan_stop_pasangan_sudah_batal_tidak_menulis_kill_palsu(tmp_path, stop_status):
+    # (3) Bursa membatalkan sendiri stop pasangannya: bukan "posisi tanpa stop".
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    ex.fire(tp, price=110.0)
+    ex.stops[stop] = dataclasses.replace(ex.stops[stop], status=stop_status)
+    assert mirror.reconcile() is True
+    assert mirror.state == STATE_OK and not kill(tmp_path) and of(tmp_path, "stop_lost") == []
+    assert mirror.held == 0 and mirror.stop is None and mirror.tp is None and mirror.counts["tps_fired"] == 1
+
+
+def test_resume_posisi_yatim_dengan_ukuran_beda_dari_catatan_tetap_berhenti_sebagai_yatim(tmp_path):
+    # (4) Buku 0.010, bursa 0.009, akun paper kosong: yatim (KILL), bukan saran --adopt-position.
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+    ex.position = Decimal("0.009")
+    sent = len(ex.sent)
+    with pytest.raises(MirrorError) as info:
+        tresumed(tmp_path, ex, paper_side=0, paper_stop=None, paper_take_profit=None)
+    message = str(info.value)
+    assert ex.calls == [] and len(ex.sent) == sent and kill(tmp_path)
+    assert ex.stops[stop].status == "NEW" and ex.stops[tp].status == "NEW"
+    assert "posisi 0.009 BTCUSDT" in message and "tidak sama dengan catatan" not in message
+    row = of(tmp_path, "orphan")[-1]
+    assert row["held"] == "0.009" and row["book"] == "0.010"
+
+
+def test_resume_posisi_yatim_dengan_stop_sisi_salah_tetap_diperingatkan(tmp_path):
+    # (5) LONG dengan order stop BUY berstatus NEW tidak melindungi posisi itu; order tidak diubah.
+    mirror, ex = topened(tmp_path)
+    stop = stop_id(mirror)
+    finish(mirror)
+    ex.stops[stop] = dataclasses.replace(ex.stops[stop], side="BUY")
+    with pytest.raises(MirrorError) as info:
+        tresumed(tmp_path, ex, paper_side=0, paper_stop=None, paper_take_profit=None)
+    message = str(info.value)
+    assert ex.calls == [] and ex.stops[stop].status == "NEW" and ex.stops[stop].side == "BUY"
+    assert "TIDAK punya order stop yang dipastikan aktif" in message and "bersisi BUY, bukan SELL" in message

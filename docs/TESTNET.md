@@ -83,11 +83,13 @@ python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_brea
      `--adopt-position` ditolak bila akun paper tidak memegang posisi searah, karena posisi itu tidak akan
      pernah mendapat order keluar,
   4. bila akun testnet memegang posisi yang tidak lagi dipegang akun paper (posisi yatim: program mati setelah
-     keadaan engine disimpan tetapi sebelum order keluar terkirim), posisi itu TIDAK ditutup otomatis
+     keadaan engine disimpan tetapi sebelum order keluar terkirim; ditentukan dari posisi di bursa, walau
+     ukurannya berbeda dari catatan), posisi itu TIDAK ditutup otomatis
      (keputusan pemilik, 30 Des 2026). Tidak ada order yang dikirim, dan order stop atau take profit sesi itu
      yang masih ada di bursa TIDAK dibatalkan, jadi tetap melindungi posisi. Cermin berhenti (file `KILL`
      ditulis, baris `orphan` di `orders.jsonl`) dan layar menulis besar posisi, sisi akun paper, keadaan order
-     stop dan take profit, peringatan bila tidak ada order stop yang aktif, dan langkahnya: (1) tutup posisi itu
+     stop dan take profit, peringatan bila tidak ada order stop aktif yang sisinya menutup posisi itu (SELL untuk
+     LONG, BUY untuk SHORT; order itu tidak diubah), dan langkahnya: (1) tutup posisi itu
      sendiri di Binance Demo Trading, (2) hapus file `KILL`, (3) jalankan ulang dengan `--resume
      --adopt-position`. Saat itu posisi bursa sudah nol, catatan disamakan, dan order stop dan take profit sisa
      sesi dibatalkan. Perubahan ini hanya untuk saat mulai atau lanjut; selama sesi berjalan perilakunya tetap,
@@ -178,13 +180,21 @@ Cara kerja:
 4. Order stop terpicu dan posisi nol: order take profit dibatalkan.
 5. Akun paper keluar (sinyal, stop, take profit, batas waktu): take profit dibatalkan dulu, lalu order stop,
    lalu order penutup `reduceOnly` dikirim. Bila take profit ternyata sedang dijalankan bursa, order penutup
-   ditahan sampai pengecekan berikutnya, sama seperti order stop.
+   ditahan sampai pengecekan berikutnya, sama seperti order stop. Bila take profit tidak bisa dibatalkan atau
+   dicek (bursa diam), order stop TIDAK dibatalkan dan order penutup ditahan (cermin berhenti); pengecekan
+   berikutnya mencoba lagi. Jadi posisi tidak pernah kehilangan order stop karena alur take profit.
 6. Saat `--resume`: take profit sesi itu ditanyakan ke bursa. Yang masih aktif dan sesuai dipakai tanpa dipasang
    ulang. Yang sudah tidak aktif dipasang lagi bila akun paper masih memegang posisi dengan take profit. Yang
    sisi atau harganya lain, atau tidak lagi diminta (akun paper tanpa take profit, atau
    `--no-exchange-take-profit`), dibatalkan. Order stop tidak disentuh.
 7. Dokumentasi tidak menyebut apakah bursa membatalkan sendiri order `closePosition` pasangannya. Kode ini selalu
-   membatalkan sendiri, dan menerima status batal, kedaluwarsa, atau tidak ada sebagai hasil yang benar.
+   membatalkan sendiri, dan menerima status batal, kedaluwarsa, atau tidak ada sebagai hasil yang benar. Saat
+   pencocokan menemukan posisi bursa nol, take profit ditanyakan LEBIH DULU daripada order stop, supaya stop
+   pasangan yang sudah dibatalkan bursa tidak dibaca sebagai "posisi tanpa stop".
+8. Order pengaman lama tidak boleh menempel ke posisi baru. Bila stop sudah terlewati lalu posisi ditutup
+   (`stop_close`), take profit lama langsung dibatalkan. Bila entry baru datang saat catatan posisi nol tetapi
+   order stop atau take profit lama masih tercatat, keduanya dibatalkan dulu; bila belum bisa dipastikan
+   batal, entry itu tidak dikirim dan cermin berhenti.
 
 Keputusan berhenti atau peringatan (dipilih yang paling aman; order stop tidak pernah dibatalkan karena take
 profit gagal):
@@ -250,7 +260,7 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 | `stop_lost` | Saat pencocokan: order stop tidak lagi aktif padahal posisi masih dipegang; cermin berhenti |
 | `stop_foreign` | Saat pencocokan: ada order bersyarat pada simbol itu yang bukan milik sesi; cermin berhenti |
 | `stop_skipped` | Order stop tidak dipasang (harga stop akun paper tidak sah, atau sudah pernah dikirim) |
-| `orphan` | Saat lanjut: posisi bursa yang tidak dipegang akun paper; tidak ada order, order stop dan take profit dibiarkan, cermin berhenti |
+| `orphan` | Saat lanjut: posisi bursa (`held`) yang tidak dipegang akun paper, dengan catatan cermin (`book`); tidak ada order, order stop dan take profit dibiarkan, cermin berhenti |
 | `tp_intent` | Niat memasang order take profit, ditulis sebelum dikirim: sisi, harga pemicu, harga take profit akun paper |
 | `tp` | Order take profit dipastikan terpasang (status NEW), beserta `algo_id` |
 | `tp_cancel` | Order take profit sudah tidak aktif: dibatalkan, berakhir tanpa menutup posisi, atau tidak ada di bursa |
