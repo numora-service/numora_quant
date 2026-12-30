@@ -233,6 +233,10 @@ Dua strategi yang ada sekarang hanya acuan untuk menguji mesin, bukan rekomendas
 - `donchian_breakout`: masuk searah saat harga tutup menembus level tertinggi atau terendah N candle terakhir.
 - `random_entry`: masuk acak. Pembanding: tanpa keunggulan, hasil bersihnya harus mendekati minus biaya.
 
+Ditambah sesudah M4 (lihat `docs/METHOD_LIBRARY.md`): `tsmom`, lalu `meta_tsmom` dan `meta_donchian` (sinyal
+strategi dasar disaring model). `random_entry` juga sudah dijalankan walk-forward pada rentang yang sama dengan
+strategi lain (T000017: 687 trade, +2,94%, p = 0,40), jadi ada pembanding acak yang setara.
+
 ## Batasan yang perlu diketahui
 
 - Tidak dimodelkan: order terisi sebagian, antrean order limit, likuidasi, dan dampak order sendiri ke harga.

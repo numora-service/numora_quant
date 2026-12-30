@@ -40,7 +40,7 @@ def test_dokumen_tiap_metode_ada_dan_rujukan_berupa_https(method):
 
 def test_nama_strategi_di_katalog_terdaftar_di_registry():
     named = {m.key: m.strategy for m in mc.METHODS if m.strategy}
-    assert named == {"tsmom": "tsmom"}
+    assert named == {"tsmom": "tsmom", "meta_labeling": "meta_tsmom"}
     assert set(named.values()) <= set(STRATEGY_REGISTRY)
 
 
@@ -72,8 +72,13 @@ def test_tier_1_hanya_berisi_metode_tersedia_atau_rencana():
 
 
 def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya():
-    for key in ("garch", "meta_labeling"):
-        assert "BELUM" in mc.get_method(key).limits
+    assert "BELUM" in mc.get_method("garch").limits
+
+
+def test_meta_labeling_menyebut_catatan_uji_dan_hasilnya():
+    m = mc.get_method("meta_labeling")
+    assert "T000018" in m.limits and "T000019" in m.limits and "tidak membantu" in m.limits
+    assert m.strategy == "meta_tsmom"
 
 
 def test_katalog_tidak_menjanjikan_hasil():
@@ -159,8 +164,9 @@ def test_baris_metode_urut_tier_dan_urutan_katalog():
 
 def test_putusan_hanya_untuk_strategi_dan_hanya_dari_argumen():
     by_key = {r["key"]: r["verdict"] for r in mc.method_rows({})}
-    assert by_key["tsmom"] == mc.NOT_TESTED
-    assert all(v == mc.NOT_A_STRATEGY for k, v in by_key.items() if k != "tsmom")
+    strategies = {"tsmom", "meta_labeling"}
+    assert all(by_key[k] == mc.NOT_TESTED for k in strategies)
+    assert all(v == mc.NOT_A_STRATEGY for k, v in by_key.items() if k not in strategies)
 
     given = {"tsmom": "BELUM LAYAK", "garch": "LAYAK", "donchian_breakout": "LAYAK"}
     by_key = {r["key"]: r["verdict"] for r in mc.method_rows(given)}

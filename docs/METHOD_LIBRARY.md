@@ -88,14 +88,17 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 
 ### Meta-labeling
 
-- Tier 1, kelompok Label, status TERSEDIA.
+- Tier 1, kelompok Label, status TERSEDIA. Strategi: `meta_tsmom` (dan `meta_donchian`).
 - Kegunaan: Model kedua yang tidak menebak arah. Arah tetap dari strategi; model kedua hanya menjawab 'sinyal ini diambil atau dilewati'. Tujuannya membuang sinyal yang cenderung gagal.
-- Cara baca: meta_labels memberi 1 bila sinyal berakhir di target dan 0 bila tidak. Itu jawaban untuk dilatih; peluang dari model yang dilatih dibaca sebagai 'seberapa yakin sinyal ini berhasil'.
-- Batasan: Yang tersedia baru pembuat label dan pembagi data. Model keduanya BELUM dilatih atau dinilai pada data asli, jadi belum ada bukti ia membantu. Strategi dasar yang rugi tidak otomatis menjadi untung.
+- Cara baca: Strategi meta_tsmom dan meta_donchian memakai sinyal strategi dasarnya, lalu model memberi peluang 'trade ini untung setelah biaya'. Peluang di bawah ambang 0,5 berarti sinyal dibatalkan. Bandingkan hasilnya dengan strategi dasar pada rentang yang sama, dan lihat berapa sinyal yang dibatalkan.
+- Batasan: Sudah diuji sekali untuk tiap strategi dasar (T000018 di atas tsmom, T000019 di atas donchian_breakout) dan tidak membantu: model membatalkan hampir semua sinyal, sehingga hanya 43 dan 15 trade yang tersisa dan 17 dari 21 jendela uji tidak berdagang. Penyebabnya: strategi ikut tren hanya menang sekitar 1 dari 4 trade, jadi peluang menang jarang melewati 0,5, padahal hasilnya datang dari sedikit trade besar. Mengganti ambang atau label adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung.
 - Data: Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/triple_barrier.py`
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/purged_cv.py`
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/meta_model.py`
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/strategies/meta_filter.py`
 - Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_triple_barrier.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_meta_model.py`
 - Rujukan: López de Prado (2018), Advances in Financial Machine Learning, Wiley, bab 3 bagian 3.6 dan 3.7. <https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086>
 - Rujukan: Joubert (2022), Meta-Labeling: Theory and Framework, Journal of Financial Data Science 4(3). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4032018>
 
@@ -382,11 +385,90 @@ Arti hasil ini:
 
 ## Yang tidak dilakukan di M9 tier 1
 
-- GARCH dan meta-labeling tidak dinilai pada data asli. Keduanya berstatus TERSEDIA dalam arti kodenya ada dan
-  dites dengan data buatan. Menilainya adalah pengujian baru yang menambah hitungan; menunggu keputusan pemilik.
-- Tidak ada model ML yang dilatih di M9.
+- GARCH tidak dinilai pada data asli (pemilik, 30 Des 2026: ditunda). Statusnya TERSEDIA dalam arti kodenya ada
+  dan dites dengan data buatan.
+- Meta-labeling saat itu belum dinilai. Sesudah jawaban pemilik ia diuji; lihat bagian berikutnya.
 - Tier 2 sampai 5 hanya dikatalogkan. Yang sudah ada sebelumnya (HMM, conformal dari M5) ditandai TERSEDIA.
-- Portofolio (bagian dari M8 di prompt induk) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
+- Portofolio (bagian dari M8 di prompt induk) belum ada. Kurva modal per catatan sekarang sudah diarsipkan
+  (`research/runs/`), jadi penghalangnya tinggal keputusan pemilik dan belum adanya strategi yang layak.
+
+## Hasil uji 30 Des 2026 siang: pembanding acak dan meta-labeling
+
+Hipotesis ketiganya ditulis dan di-commit lebih dulu (`research/preregistration/2026-12-30.md`, commit
+`96ca9d6`), lalu tiap perintah dijalankan satu kali. Holdout tidak dibuka. Funding tidak dihitung. Tidak ada
+angka di bawah yang berarti sebuah strategi menguntungkan.
+
+Cara baca: tiap kolom adalah satu catatan tracker. Dua kolom pertama (T000006, T000016) adalah strategi dasar
+dari pengujian sebelumnya, ditaruh di sini hanya sebagai pembanding. Rentang, lipatan (21 jendela uji 90 hari,
+31 Des 2020 sampai 4 Mar 2026), biaya (fee 0,05% + slippage 0,02% per sisi), modal awal 10.000 USDT, dan aturan
+risiko semuanya sama. "p terkoreksi" sudah dikali jumlah pengujian di keluarganya.
+
+| | `donchian_breakout` | `tsmom` | `random_entry` | `meta_tsmom` | `meta_donchian` |
+| --- | --- | --- | --- | --- | --- |
+| Catatan | T000006 | T000016 | T000017 | T000018 | T000019 |
+| Keluarga (jumlah pengujian) | setup 1 jam (6) | setup 1 jam (7) | pembanding acak (2) | setup 1 jam (8) | setup 1 jam (9) |
+| Jendela uji yang berdagang | 21 dari 21 | 21 dari 21 | 21 dari 21 | 4 dari 21 | 4 dari 21 |
+| Jumlah trade | 637 | 681 | 687 | 43 | 15 |
+| Hasil bersih | −20,97% | +21,78% | +2,94% | +5,57% | −0,51% |
+| Biaya total (USDT) | 1.974,18 | 2.464,76 | 3.541,63 | 78,52 | 32,09 |
+| Trade menang | 29,5% | 24,8% | 39,3% | 32,6% | 33,3% |
+| Drawdown terdalam | 24,06% | 17,62% | 19,47% | 4,13% | 3,65% |
+| Uji t return per trade (p) | 0,8757 | 0,1826 | 0,4033 | 0,2121 | 0,5772 |
+| p terkoreksi (keluarga) | 1,0 | 1,0 | 0,8066 | 1,0 | 1,0 |
+| Deflated Sharpe Ratio | 0,011 | 0,373 | 0,392 | 0,323 | 0,048 |
+| Putusan checklist | BELUM LAYAK | BELUM LAYAK | BELUM LAYAK | BELUM LAYAK | BELUM LAYAK |
+
+Jumlah pengujian di seluruh tracker sesudah ketiganya: 2.640 (19 catatan).
+
+### Pembanding acak (T000017)
+
+- Parameter sama dengan T000005 (peluang 0,02 per candle, seed 7, stop 2 ATR, tutup setelah 24 candle), satu
+  kombinasi, jadi jendela latih tidak memilih apa pun (`--min-train-trades 1`, alasannya di pra-registrasi).
+- Hasil: 687 trade, kotor +3.835,30, biaya 3.541,63, bersih +293,67 USDT (+2,94%). p = 0,40: tidak bisa
+  dibedakan dari nol. Tiga dari enam tahun positif. Mesin backtest tidak dicurigai.
+- Perkiraan "rata-rata per trade negatif sebesar biaya" tidak tepat tandanya: rata-ratanya +0,007% ekuitas per
+  trade. Selisih itu jauh di dalam rentang kebetulan (t = 0,24), dan hasil kotornya memang positif pada satu
+  urutan acak ini (seed 7). Seed lain akan memberi angka lain; mencobanya adalah pengujian baru.
+- Yang berguna dari angka ini: masuk acak dengan stop dan batas rugi yang sama bisa berakhir +2,94% atau
+  −5,77% (T000005) hanya karena kebetulan. Hasil `tsmom` (+21,78%, p = 0,18) lebih tinggi dari pembanding ini,
+  tetapi keduanya sama-sama tidak signifikan, jadi selisihnya belum menjadi bukti.
+
+### Meta-labeling (T000018 dan T000019)
+
+Apa yang diuji: sinyal masuk strategi dasar disaring oleh regresi logistik yang menaksir peluang "trade ini
+untung setelah biaya". Di bawah 0,5 sinyal dibatalkan. Model dilatih ulang tiap 720 candle hanya dari trade
+yang sudah selesai sebelum saat keputusan, dan baru aktif setelah ada 100 label. Parameter model tetap, tidak
+ikut dipilih. Grid strategi dasarnya sama dengan T000016 dan T000006.
+
+Hasil:
+
+- Hipotesis keduanya GAGAL, sesuai perkiraan.
+- `meta_tsmom`: 43 trade, +5,57%, p = 0,21. Tetapi 37 dari 43 trade itu terjadi di dua jendela uji pertama
+  (31 Des 2020 sampai 28 Jun 2021), saat model untuk kombinasi yang terpilih (lookback 720, stop 3 ATR) belum
+  punya 100 label dan meneruskan semua sinyal; penolakan pertamanya baru 18 Jun 2021. Jadi angka +5,57% itu
+  hampir seluruhnya hasil `tsmom` biasa selama enam bulan pertama, bukan hasil saringan.
+- `meta_donchian`: 15 trade, −0,51%, p = 0,58. Di bawah 30 trade, jadi butir "trade cukup" ikut gagal.
+- Sesudah model aktif, hampir semua sinyal dibatalkan. Hitungan sinyal pada seluruh data 2020 sampai Apr 2026
+  (diagnostik hitungan, bukan pengujian kinerja): `tsmom` lookback 720 / stop 3 ATR: 773 sinyal dasar, 102
+  diteruskan saat pemanasan, 9 diterima model, 662 dibatalkan. `donchian_breakout` entry 48 / stop 2 ATR:
+  2.509 sinyal, 134 saat pemanasan, 48 diterima, 2.327 dibatalkan. Kombinasi lain serupa (9 sampai 108 diterima).
+- Akibatnya jendela latih berikutnya punya kurang dari 30 trade, walk-forward tidak memilih parameter, dan 17
+  dari 21 jendela uji tidak berdagang sama sekali.
+
+Mengapa begitu (penjelasan sederhana): kedua strategi dasar adalah ikut tren. Dari label yang dipakai melatih
+model, hanya 23% sampai 35% trade yang untung setelah biaya; hasilnya datang dari sedikit trade yang besar.
+Model ditanya "apakah trade ini untung", dan jawaban jujurnya hampir selalu "kemungkinan besar tidak", jadi
+peluangnya jarang melewati 0,5 dan sinyal dibuang, termasuk sinyal yang kemudian menjadi trade besar. Label
+"untung atau tidak" tidak melihat besar hasilnya.
+
+Arti untuk keputusan pemilik (jawaban 5, "uji keduanya, yang bagus aku pilih"):
+
+- Tidak ada yang bisa dipilih. Dalam bentuk yang diuji, saringan ini tidak memperbaiki `tsmom` maupun
+  `donchian_breakout`; ia hanya membuat strategi hampir berhenti berdagang.
+- Drawdown yang kecil (4,13% dan 3,65%) bukan kelebihan: itu akibat hampir tidak ada posisi.
+- Perbaikan yang masuk akal (ambang disetel ke porsi menang strategi dasar, atau label yang menimbang besar
+  hasil dalam R) adalah rancangan baru. Tiap rancangan yang dijalankan menambah hitungan keluarga `setup 1 jam`
+  (sekarang 9) dan memperberat koreksi. Belum dikerjakan; menunggu keputusan pemilik.
 
 ## Menambah metode
 

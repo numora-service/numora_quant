@@ -165,16 +165,29 @@ METHODS: tuple[MethodSpec, ...] = (
             "diambil atau dilewati'. Tujuannya membuang sinyal yang cenderung gagal."
         ),
         reading=(
-            "meta_labels memberi 1 bila sinyal berakhir di target dan 0 bila tidak. Itu jawaban untuk dilatih; "
-            "peluang dari model yang dilatih dibaca sebagai 'seberapa yakin sinyal ini berhasil'."
+            "Strategi meta_tsmom dan meta_donchian memakai sinyal strategi dasarnya, lalu model memberi peluang "
+            "'trade ini untung setelah biaya'. Peluang di bawah ambang 0,5 berarti sinyal dibatalkan. Bandingkan "
+            "hasilnya dengan strategi dasar pada rentang yang sama, dan lihat berapa sinyal yang dibatalkan."
         ),
         limits=(
-            "Yang tersedia baru pembuat label dan pembagi data. Model keduanya BELUM dilatih atau dinilai pada data "
-            "asli, jadi belum ada bukti ia membantu. Strategi dasar yang rugi tidak otomatis menjadi untung."
+            "Sudah diuji sekali untuk tiap strategi dasar (T000018 di atas tsmom, T000019 di atas donchian_breakout) "
+            "dan tidak membantu: model membatalkan hampir semua sinyal, sehingga hanya 43 dan 15 trade yang tersisa "
+            "dan 17 dari 21 jendela uji tidak berdagang. Penyebabnya: strategi ikut tren hanya menang sekitar 1 dari "
+            "4 trade, jadi peluang menang jarang melewati 0,5, padahal hasilnya datang dari sedikit trade besar. "
+            "Mengganti ambang atau label adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung."
         ),
         data="Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.",
-        modules=(f"{_ROOT}/_2_strategy/methods/triple_barrier.py", f"{_ROOT}/_2_strategy/methods/purged_cv.py"),
-        tests=(f"{_ROOT}/_2_strategy/tests/test_methods_triple_barrier.py",),
+        modules=(
+            f"{_ROOT}/_2_strategy/methods/triple_barrier.py",
+            f"{_ROOT}/_2_strategy/methods/purged_cv.py",
+            f"{_ROOT}/_2_strategy/methods/meta_model.py",
+            f"{_ROOT}/_2_strategy/strategies/meta_filter.py",
+        ),
+        tests=(
+            f"{_ROOT}/_2_strategy/tests/test_methods_triple_barrier.py",
+            f"{_ROOT}/_2_strategy/tests/test_meta_model.py",
+        ),
+        strategy="meta_tsmom",
         references=(
             Reference(f"{_AFML}, bab 3 bagian 3.6 dan 3.7", _AFML_URL),
             Reference(
