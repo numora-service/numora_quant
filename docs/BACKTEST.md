@@ -122,6 +122,31 @@ lipatan 2:                    [---- latih 365 hari ----][uji 90]
   Menjalankan walk-forward lagi dengan grid lain adalah pengujian baru dan menambah hitungan.
 - Pencarian parameter biasa tanpa walk-forward sengaja tidak disediakan.
 
+### Matriks return grid dan PBO
+
+Sejak 30 Des 2026 sore, walk-forward juga menjalankan SEMUA kombinasi `--grid` di tiap jendela uji (bukan hanya
+yang terpilih) dan menyimpan return hariannya. Kegunaannya satu: menghitung Probability of Backtest Overfitting
+(PBO, `pbo.py`), yang butuh return semua kombinasi pada rentang waktu yang sama.
+
+- Cara kerja PBO: rentang uji dibagi 8 blok waktu. Untuk tiap cara memilih 4 blok (70 cara), kombinasi dengan
+  Sharpe terbaik di 4 blok itu dicari, lalu dilihat peringkatnya di 4 blok sisanya. PBO = bagian dari 70 cara
+  itu di mana sang juara jatuh ke separuh bawah.
+- Cara baca: dekat 0 = kombinasi yang unggul di satu separuh waktu cenderung tetap unggul di separuh lain. Sekitar
+  0,5 atau lebih = memilih parameter terbaik tidak lebih baik dari menebak, jadi hasil "parameter terbaik" mudah
+  hanya kebetulan.
+- Batasan: grid kecil (mis. 6 kombinasi) membuat angkanya kasar; kombinasi yang mirip satu sama lain membuat PBO
+  tampak lebih buruk dari yang sebenarnya; PBO rendah tidak berarti strategi untung setelah biaya. PBO di sini
+  DIAGNOSTIK: dicatat di isian `pbo` catatan dan tampil di laporan serta Strategy Detail, tetapi tidak mengubah
+  putusan checklist.
+- PBO kosong (bukan nol) bila grid hanya satu kombinasi, atau ada kombinasi yang sama sekali tidak berdagang di
+  salah satu separuh sehingga Sharpe-nya tidak terdefinisi. Sebabnya ditulis di `pbo.reason`.
+- Matriks itu tidak dipakai memilih parameter dan tidak mengubah hasil yang dilaporkan (tes memeriksa hasil
+  dengan dan tanpa matriks sama persis). Walk-forward tetap dicatat sebagai 1 pengujian; backtest tambahannya
+  dicatat di `n_grid_runs`. Tetapi melaporkan hasil satu kolom matriks sebagai hasil strategi berarti memilih
+  setelah melihat data uji, dan harus dihitung sebagai pengujian sebanyak jumlah kombinasi.
+- Saat holdout dibuka (`--open-holdout`), matriks tidak dibuat: hanya kombinasi terpilih yang boleh menyentuh
+  holdout. Matikan secara manual dengan `--no-grid-returns` (catatan lalu tidak punya isian `pbo`).
+
 ## Test tracker
 
 File `research/test_tracker.jsonl`: satu baris JSON per catatan, hanya ditambah, tidak pernah diubah.
@@ -151,7 +176,11 @@ dibuat kecil:
 - `equity.parquet`: titik awal (waktu mulai, ekuitas awal) lalu ekuitas terakhir tiap hari UTC (`time_ms`,
   `equity`). Untuk walk-forward, waktu mulai adalah awal jendela uji pertama.
 - `meta.json`: nomor, strategi, jenis, jumlah trade, ekuitas awal dan akhir, biaya total, return bersih, tanda
-  holdout, versi skema, sha256 kedua parquet, dan waktu dibuat.
+  holdout, versi skema, sha256 tiap parquet, dan waktu dibuat.
+- `grid_returns.parquet` (hanya walk-forward yang membuat matriks grid): return harian semua kombinasi di tiap
+  jendela uji. Kolom `fold`, `time_ms` (awal hari UTC), lalu `c000`, `c001`, dan seterusnya; parameter tiap kolom
+  ada di `meta.json` bagian `grid`. Arsip lama tanpa berkas ini tetap sah. `--rearchive` membangun ulang matriks
+  bila catatannya punya isian `pbo`, dan menolak menyimpan bila PBO hasil ulang berbeda dari catatan.
 
 Arsip ditulis ke folder sementara lalu di-rename, dan isinya harus cocok dengan catatannya: jumlah trade sama
 persis; ekuitas akhir, biaya, dan return bersih paling beda selisih pembulatan float. Arsip yang sudah ada tidak

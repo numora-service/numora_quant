@@ -40,7 +40,7 @@ def test_dokumen_tiap_metode_ada_dan_rujukan_berupa_https(method):
 
 def test_nama_strategi_di_katalog_terdaftar_di_registry():
     named = {m.key: m.strategy for m in mc.METHODS if m.strategy}
-    assert named == {"tsmom": "tsmom", "meta_labeling": "meta_tsmom"}
+    assert named == {"tsmom": "tsmom", "meta_labeling": "meta_impas_tsmom"}
     assert set(named.values()) <= set(STRATEGY_REGISTRY)
 
 
@@ -71,7 +71,7 @@ def test_tier_1_dan_2_semuanya_tersedia():
     assert [m.key for m in mc.METHODS if m.status == mc.STATUS_PLANNED] == ["carry_basis"]
 
 
-@pytest.mark.parametrize("key", ["garch", "pbo", "wasserstein_profile"])
+@pytest.mark.parametrize("key", ["garch", "wasserstein_profile"])
 def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya(key):
     assert "BELUM dinilai pada data asli" in mc.get_method(key).limits
 
@@ -80,13 +80,16 @@ def test_carry_basis_punya_data_funding_tetapi_belum_ada_strategi():
     m = mc.get_method("carry_basis")
     assert m.status == mc.STATUS_PLANNED and not m.strategy and not m.modules
     assert "Strategi carry belum ditulis" in m.blocker and "sudah ada" in m.data
-    assert "BELUM dijalankan ulang" in m.limits and m.doc == "docs/DATA_FUNDING.md"
+    assert "T000020" in m.limits and "T000021" in m.limits and m.doc == "docs/DATA_FUNDING.md"
 
 
 def test_meta_labeling_menyebut_catatan_uji_dan_hasilnya():
     m = mc.get_method("meta_labeling")
     assert "T000018" in m.limits and "T000019" in m.limits and "tidak membantu" in m.limits
-    assert m.strategy == "meta_tsmom"
+    assert "T000022" in m.limits and "T000023" in m.limits and "titik impas" in m.reading
+    assert m.strategy == "meta_impas_tsmom"
+    pbo = mc.get_method("pbo")
+    assert "T000021" in pbo.limits and "tidak menambah hitungan pengujian" in pbo.limits
 
 
 def test_katalog_tidak_menjanjikan_hasil():

@@ -31,7 +31,7 @@ from .metrics import summarize
 from .report import format_report
 from .runner import LookaheadError, RunReport, reproduce_record, run_strategy, run_walk_forward
 from .tracker import DEFAULT_TRACKER_PATH, KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker, TrackerError
-from .walkforward import OBJECTIVES, make_folds
+from .walkforward import OBJECTIVES, WalkForwardResult, make_folds
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--holdout-reason", default="", help="Alasan membuka holdout; wajib bersama --open-holdout")
     o.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_ROOT, help="Folder akar arsip (research/runs)")
     o.add_argument("--no-archive", action="store_true", help="Jangan simpan arsip trade dan kurva modal")
+    o.add_argument(
+        "--no-grid-returns",
+        action="store_true",
+        help="Walk-forward: jangan jalankan kombinasi yang tidak terpilih di jendela uji (tanpa matriks grid dan PBO)",
+    )
 
     a = p.add_argument_group(
         "arsip catatan lama (reproduksi, BUKAN pengujian baru; tracker tidak ditambah)",
@@ -218,6 +223,13 @@ def _display(path: Path) -> str:
         return str(path)
 
 
+def _grid(wf: WalkForwardResult | None) -> dict[str, Any]:
+    """Isian `save_run` untuk matriks return grid; kosong bila walk-forward tidak membuatnya."""
+    if wf is None or wf.grid_returns is None:
+        return {}
+    return {"grid_returns": wf.grid_returns, "grid_combos": wf.grid_combos}
+
+
 def _archive(report: RunReport, args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """Simpan arsip pengujian yang baru dicatat. Gagal = kode 1; catatannya sudah tertulis dan tetap berlaku."""
     record = report.record
@@ -229,6 +241,7 @@ def _archive(report: RunReport, args: argparse.Namespace, out: Callable[[str], N
             report.result.equity,
             allow_holdout=record.get("touches_holdout") is True and record.get("holdout_permit") is not None,
             tracker_path=args.tracker,
+            **_grid(report.walk_forward),
         )
     except (ArchiveError, OSError) as exc:
         out(
@@ -316,6 +329,7 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     switches = (
         ("--param", args.param), ("--grid", args.grid), ("--walk-forward", args.walk_forward),
         ("--open-holdout", args.open_holdout), ("--no-archive", args.no_archive),
+        ("--no-grid-returns", args.no_grid_returns),
     )  # fmt: skip
     if given or any(on for _, on in switches):
         flags = [f"--{name.replace('_', '-')}" for name in given]
@@ -409,6 +423,7 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
             result.equity,
             overwrite=args.overwrite_archive,
             tracker_path=args.tracker,
+            **_grid(rerun.walk_forward),
         )
     except OSError as exc:
         out(f"Reproduksi {record_id} cocok, tetapi arsip GAGAL ditulis: {exc}. Tidak ada catatan baru; ulangi nanti.")
@@ -521,6 +536,8 @@ def main(
                 now=now,
                 note=note,
                 extra=extra,
+                # Saat holdout dibuka, hanya kombinasi terpilih yang boleh menyentuh data holdout.
+                grid_returns=not args.no_grid_returns and permit is None,
             )
         else:
             if grid:

@@ -897,6 +897,12 @@ def first16():
     return sv.build_catalog(STRATEGY_REGISTRY, sv.read_records()[:16])
 
 
+@pytest.fixture(scope="module")
+def first19():
+    """Tracker sampai T000019 (sebelum pengujian funding historis 30 Des 2026 malam)."""
+    return sv.build_catalog(STRATEGY_REGISTRY, sv.read_records()[:19])
+
+
 def test_tracker_asli_random_entry(real, first16):
     item = entry(first16, "random_entry")
     assert item["n_tests"] == 1 and item["n_results"] == 1 and item["n_hidden"] == 0
@@ -937,6 +943,50 @@ def test_tracker_asli_pengujian_30_des_siang():
     assert by_name["meta_donchian"]["warning"] == f"{sv.FEW_TRADES}; {idle}"
     assert by_name["random_entry"]["warning"] == by_name["tsmom"]["warning"] == ""
     assert sv.detail(cat, "meta_tsmom")["result"]["warning"] == idle
+    # Keputusan pemilik 30 Des 2026 sore: jendela uji kosong menurunkan skor, bukan hanya peringatan.
+    ranked = [(line["rank"], line["name"], line["score"]) for line in sv.list_rows(cat) if line["rank"] != "-"]
+    assert ranked[:3] == [("1", "tsmom", "25,2"), ("2", "random_entry", "14,0"), ("3", "meta_tsmom", "9,1")]
+    assert sv.detail(cat, "meta_tsmom")["result"]["score_parts"].endswith("dikali 4/21 jendela uji yang berdagang")
+    assert sv.detail(cat, "tsmom")["result"]["pbo"] == "-"  # catatan lama tidak menyimpan return semua kombinasi
+
+
+def test_tracker_asli_pengujian_30_des_malam():
+    """T000020 sampai T000023: funding historis dan meta-labeling titik impas, dengan PBO tercatat."""
+    cat = sv.build_catalog(STRATEGY_REGISTRY, sv.read_records()[:23])
+    assert cat["n_records"] == 23 and cat["total_tests"] == 2644
+    assert {item["family"]: item["tests"] for item in cat["families"]}["setup 1 jam"] == 13
+    by_name = {line["name"]: line for line in sv.list_rows(cat)}
+    shown = {
+        name: tuple(by_name[name][key] for key in ("evidence", "trades", "cost", "net", "drawdown", "verdict"))
+        for name in ("tsmom", "donchian_breakout", "meta_impas_tsmom", "meta_impas_donchian")
+    }
+    assert shown == {
+        "tsmom": ("T000020 · Walk-forward", "680", "2.763,53", "+17,94%", "17,75%", "BELUM LAYAK"),
+        "donchian_breakout": ("T000021 · Walk-forward", "670", "2.254,32", "-24,80%", "27,70%", "BELUM LAYAK"),
+        "meta_impas_tsmom": ("T000022 · Walk-forward", "531", "2.119,57", "+24,23%", "14,08%", "BELUM LAYAK"),
+        "meta_impas_donchian": ("T000023 · Walk-forward", "631", "2.647,37", "-6,62%", "17,54%", "BELUM LAYAK"),
+    }
+    assert all(by_name[name]["warning"] == "" for name in shown)  # semua 21 jendela uji berdagang
+    ranked = [(line["rank"], line["name"], line["score"]) for line in sv.list_rows(cat) if line["rank"] != "-"]
+    assert ranked[:4] == [
+        ("1", "tsmom", "23,4"),
+        ("2", "meta_impas_tsmom", "22,5"),
+        ("3", "random_entry", "14,0"),
+        ("4", "meta_tsmom", "9,1"),
+    ]
+    pbo = {name: sv.detail(cat, name)["result"]["pbo"] for name in shown}
+    assert pbo == {
+        "tsmom": "0,63 dari 70 pembagian (6 kombinasi, 1.888 hari uji)",
+        "donchian_breakout": "0,14 dari 70 pembagian (6 kombinasi, 1.888 hari uji)",
+        "meta_impas_tsmom": "0,64 dari 70 pembagian (6 kombinasi, 1.888 hari uji)",
+        "meta_impas_donchian": "0,67 dari 70 pembagian (6 kombinasi, 1.888 hari uji)",
+    }
+    fields = sv.detail(cat, "meta_impas_tsmom")["result"]
+    assert fields["costs"].endswith("funding historis Binance, 6.765 kejadian")
+    assert fields["family_tests"] == "12" and fields["all_tests"] == "2.643"
+    # Banding yang setara: funding sama. Catatan lama tanpa funding memunculkan peringatan tarif biaya.
+    assert sv.compare(cat, "tsmom", "meta_impas_tsmom")["warnings"] == []
+    assert sv.compare(cat, "donchian_breakout", "random_entry")["warnings"] == ["Kondisi uji berbeda: tarif biaya."]
 
 
 @pytest.mark.parametrize(
@@ -960,7 +1010,8 @@ def test_peringatan_jendela_uji_yang_tidak_berdagang(counts, expected):
     assert text == ("" if expected is None else sv.IDLE_FOLDS.format(traded=expected[0], total=expected[1]))
 
 
-def test_tracker_asli_donchian_breakout(real):
+def test_tracker_asli_donchian_breakout(first19):
+    real = first19
     item = entry(real, "donchian_breakout")
     assert item["n_tests"] == 2 and item["n_results"] == 1  # termasuk sesi paper T000015
     line = row(real, "donchian_breakout")
@@ -978,7 +1029,8 @@ def test_tracker_asli_donchian_breakout(real):
     assert fields["family_tests"] == "6" and fields["all_tests"] == "2.630" and fields["verdict"] == "BELUM LAYAK"
 
 
-def test_tracker_asli_perbandingan_memperingatkan_metode_dan_rentang(real, first16):
+def test_tracker_asli_perbandingan_memperingatkan_metode_dan_rentang(first19, first16):
+    real = first19
     result = sv.compare(first16, "donchian_breakout", "random_entry")
     assert result["ok"] is True
     assert result["warnings"] == ["Kondisi uji berbeda: metode pengujian.", "Kondisi uji berbeda: rentang data."]

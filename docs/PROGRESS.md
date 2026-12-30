@@ -17,7 +17,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi jawaban pemilik: arsip per catatan, tab Ri
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada. Tambahan 30 Des siang (PR jawaban pemilik): kurang dari 30 trade cukup peringatan (tetap berperingkat), replay dipisah dari hasil historis, Detail menampilkan kurva modal dari arsip, tab Risk berisi Monte Carlo urutan trade |
-| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 di `main` (PR #32): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Walk-forward TSMOM (T000016): BELUM LAYAK. Sesudah jawaban pemilik 30 Des: arsip per catatan, Monte Carlo, tab Risk; pembanding acak (T000017) dan meta-labeling di atas `tsmom` dan `donchian_breakout` (T000018, T000019), semuanya BELUM LAYAK. GARCH ditunda pemilik. Tier berikutnya: lihat bagian per PR di bawah |
+| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 di `main` (PR #32): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Walk-forward TSMOM (T000016): BELUM LAYAK. Sesudah jawaban pemilik 30 Des: arsip per catatan, Monte Carlo, tab Risk; pembanding acak (T000017) dan meta-labeling di atas `tsmom` dan `donchian_breakout` (T000018, T000019), semuanya BELUM LAYAK. Malam: `tsmom` dan `donchian_breakout` dengan funding historis (T000020, T000021) dan meta-labeling rancangan kedua (T000022, T000023), semuanya BELUM LAYAK; return grid diarsipkan dan PBO dicatat. GARCH ditunda pemilik. Tier berikutnya: lihat bagian per PR di bawah |
 
 ## Yang sudah ada (jangan ditulis ulang)
 
@@ -1443,6 +1443,70 @@ posisi yatim tidak ditutup otomatis, (s) pemicu stop = harga stop paper apa adan
 - Perkiraan volatilitas tidak diperbarui otomatis; berkas harus dibuat ulang dari tab ML atau skrip M5.
 - Batas conformal tidak dipakai (gagal lulus penilaian M5).
 
+## Skor turun, arsip grid + PBO, funding historis, meta-labeling rancangan kedua (30 Des 2026 malam)
+
+Cabang `feat/research-round2`, di atas PR #36. Rincian hasil: `docs/METHOD_LIBRARY.md` bagian "Hasil uji 30 Des
+2026 malam". Pra-registrasi: `research/preregistration/2026-12-30-b.md`.
+
+### Jawaban pemilik (30 Des 2026, 18.09 WITA)
+
+| Butir | Pertanyaan | Jawaban pemilik | Dikerjakan di |
+| --- | --- | --- | --- |
+| 1 (o) | Bursa menolak order | "tutup penolakan dan dicatat" | PR testnet (sesudah PR ini) |
+| 2 (r) | Stop bursa aktif sebagai bawaan | "benar" | tidak ada perubahan kode |
+| 3 (am) | Penutupan otomatis saat sesi berjalan | "harus ada order, jadi meskipun terlewati harus close" | PR testnet |
+| 4 (ah) | Meta-labeling dihentikan atau rancangan baru | "coba rancangan baru" | PR ini (T000022, T000023) |
+| 5 (ai) | Peringkat: peringatan atau skor turun | "skornya turun" | PR ini |
+| 6 (aj) | `tsmom` dan `donchian_breakout` diulang dengan funding | "funding historis" | PR ini (T000020, T000021) |
+| 7 (ak) | Return semua kombinasi grid diarsipkan | "iya" | PR ini |
+| 8 (al) | Wasserstein diberi tampilan | "hanya di ML karna itu penelitian blm masuk ke real trade" | PR tampilan (sesudah PR ini) |
+| 9 (ag) | Portofolio sekarang atau menunggu | "kerjakan tapi kosongkan dulu" | PR tampilan |
+
+### Yang selesai
+
+- Skor komposit walk-forward dikali bagian jendela uji yang berdagang (`strategy_view.fold_coverage`).
+  `meta_tsmom` turun dari 47,8 ke 9,1 (4 dari 21 jendela). Rincian skor di Detail menulis pengalinya.
+- Walk-forward menyimpan return harian SEMUA kombinasi grid di tiap jendela uji (`grid_returns.parquet` di arsip,
+  dengan SHA-256) dan mencatat PBO di tracker (`pbo`, `n_grid_runs`). Hasil yang dilaporkan tidak berubah dan
+  hitungan pengujian tetap 1 per perintah. Ditolak saat holdout dibuka. `--rearchive` membangun ulang dan
+  mencocokkan PBO. Baris PBO tampil di laporan CLI dan di Detail (bagian Signifikansi).
+- Meta-labeling rancangan kedua: `meta_impas_tsmom` dan `meta_impas_donchian` (ambang titik impas dari hasil
+  latih dalam satuan R). Rancangan pertama tidak diubah.
+- Empat pengujian dijalankan satu kali masing-masing (tabel di bawah). Semuanya BELUM LAYAK.
+- Katalog metode (`tsmom`, `meta_labeling`, `pbo`, `carry_basis`) dan `docs/METHOD_LIBRARY.md` diperbarui.
+
+Cara baca: satu baris = satu pengujian; biaya dalam USDT termasuk funding; p terkoreksi = p dikali jumlah
+pengujian keluarga `setup 1 jam` saat itu.
+
+| Catatan | Strategi | Keluarga (jumlah) | Trade | Biaya | Hasil bersih | p | p terkoreksi | PBO | Jendela berdagang |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T000020 | `tsmom` + funding | setup 1 jam (10) | 680 | 2.763,53 | +17,94% | 0,2112 | 1,0 | 0,63 | 21 dari 21 |
+| T000021 | `donchian_breakout` + funding | setup 1 jam (11) | 670 | 2.254,32 | −24,80% | 0,9115 | 1,0 | 0,14 | 21 dari 21 |
+| T000022 | `meta_impas_tsmom` | setup 1 jam (12) | 531 | 2.119,57 | +24,23% | 0,1457 | 1,0 | 0,64 | 21 dari 21 |
+| T000023 | `meta_impas_donchian` | setup 1 jam (13) | 631 | 2.647,37 | −6,62% | 0,5926 | 1,0 | 0,67 | 21 dari 21 |
+
+### Arti hasilnya
+
+- Funding historis menurunkan `tsmom` dari +21,78% ke +17,94% (funding 357,83 USDT) dan tidak mengubah putusan.
+- Rancangan kedua tidak lagi membuat strategi berhenti berdagang, tetapi tidak terbukti menambah keunggulan:
+  selisih return harian `meta_impas_tsmom` terhadap `tsmom` t = 0,26; `meta_impas_donchian` terhadap
+  `donchian_breakout` t = 1,53 dan tetap rugi. PBO 0,63 sampai 0,67 berarti pemilihan parameter di jendela latih
+  tidak lebih baik dari menebak.
+- Peringkat sekarang: `tsmom` 23,4; `meta_impas_tsmom` 22,5; `random_entry` 14,0; `meta_tsmom` 9,1; sisanya 0.
+  Peringkat bukan bukti: tidak ada yang lolos checklist.
+- Perkiraan saya yang salah: `meta_impas_donchian` saya duga banyak jendela kosong; ternyata semua berdagang.
+
+### Catatan kejujuran dan batasan
+
+- Keempat catatan `git_dirty = false`; tiap hasil di-commit sebelum perintah berikutnya dijalankan.
+- Catatan lama T000006 dan T000016 dibuat sebelum aturan ukuran order bursa ikut dicatat, jadi banding
+  "dengan dan tanpa funding" tidak sepenuhnya setara (jumlah trade Donchian 637 dan 670).
+- Label meta-labeling tidak memuat funding. Ambang titik impas memakai rata-rata semua sinyal latih, bukan
+  taksiran per sinyal.
+- PBO dari 6 kombinasi dan 8 blok (70 pembagian) kasar; ia diagnostik, bukan syarat checklist.
+- Hitungan sinyal diterima dan ditolak serta uji selisih harian adalah diagnostik dari arsip yang sudah ada,
+  bukan pengujian baru.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1531,6 +1595,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Volatilitas ML di Execution dan take profit bursa (30 Des 2026 sore): tidak ada pengujian strategi dan tidak
   ada sesi testnet; hitungan tetap 2.640. Tampilan ML menolak tanggal holdout. Satu berkas perkiraan buatan
   dipakai untuk uji tampilan lalu dihapus; tidak ada angka darinya yang dipakai untuk menilai apa pun.
+- Funding historis dan meta-labeling rancangan kedua (30 Des 2026 malam): empat pengujian strategi dijalankan
+  (T000020 sampai T000023) pada data 1 Jan 2020 sampai 30 Apr 2026. Hitungan naik dari 2.640 menjadi 2.644 (23
+  catatan); keluarga `setup 1 jam` dari 9 menjadi 13. Matriks return grid (105 backtest jendela uji tambahan
+  per perintah) dan PBO adalah diagnostik dan tidak menambah hitungan; melaporkan satu kolom matriks itu sebagai
+  hasil berarti menambah pengujian. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1776,3 +1845,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `stop_close` reduceOnly; take profit macet membuat cermin berhenti). Boleh, atau jalur itu juga harus
    berhenti tanpa order seperti posisi yatim? Pertanyaan (an): garis batas ML perlu ikut memperlebar skala harga
    supaya dua-duanya selalu terlihat?
+22. Skor, arsip grid + PBO, funding historis, meta-labeling rancangan kedua (30 Des 2026 malam): pertanyaan (o),
+   (r), (ag) sampai (am) sudah dijawab pemilik (tabel di bagian itu). Pemilik: merge berurutan PR #33, #34, #35,
+   #36, lalu PR ini. Empat pengujian (T000020 sampai T000023) BELUM LAYAK. Pertanyaan (ao): meta-labeling
+   berhenti di sini, atau ada rancangan ketiga? Saran: berhenti; dua rancangan pada data yang sama sudah
+   menaikkan keluarga `setup 1 jam` ke 13 dan bukti baru hanya bisa datang dari data sesudah 25 Des 2026.
+   Pertanyaan (an) dan (af) masih terbuka.

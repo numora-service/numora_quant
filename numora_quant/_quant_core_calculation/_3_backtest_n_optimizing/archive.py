@@ -9,7 +9,10 @@ Susunan folder `research/runs/<ID>/`:
 - `trades.parquet`: semua kolom trade dari mesin backtest (walk-forward menambah kolom `fold`).
 - `equity.parquet`: titik awal (waktu mulai, ekuitas awal) lalu ekuitas terakhir tiap hari UTC; kolom `time_ms`
   dan `equity`.
-- `meta.json`: ringkasan, versi skema, dan sha256 kedua file parquet untuk mendeteksi file rusak atau diganti.
+- `meta.json`: ringkasan, versi skema, dan sha256 tiap file parquet untuk mendeteksi file rusak atau diganti.
+- `grid_returns.parquet` (hanya walk-forward yang memintanya): return harian SEMUA kombinasi grid di tiap
+  jendela uji; kolom `fold`, `time_ms` (awal hari UTC), lalu `c000`, `c001`, dan seterusnya. Parameter tiap
+  kolom ada di `meta.json` bagian `grid`. Bahan PBO; bukan hasil strategi dan tidak dipakai memilih parameter.
 
 Arsip ditulis ke folder sementara lalu di-rename, sehingga tidak pernah ada arsip setengah jadi. Isinya selalu
 dicocokkan dengan catatannya (`check_against_record`) sebelum disimpan.
@@ -42,9 +45,11 @@ DEFAULT_RUNS_ROOT = Path(__file__).resolve().parents[3] / "research" / "runs"
 TRADES_FILE = "trades.parquet"
 EQUITY_FILE = "equity.parquet"
 META_FILE = "meta.json"
+GRID_FILE = "grid_returns.parquet"
+GRID_KEYS = ("fold", "time_ms")
 EQUITY_COLUMNS = ("time_ms", "equity")
 ARCHIVE_KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD)
-ARCHIVE_FILES = frozenset({TRADES_FILE, EQUITY_FILE, META_FILE})
+ARCHIVE_FILES = frozenset({TRADES_FILE, EQUITY_FILE, META_FILE, GRID_FILE})
 TRADE_TIME_COLUMNS = ("signal_time", "entry_time", "exit_time")
 # Catatan tracker menyimpan float JSON penuh (tidak dibulatkan). Toleransi ini hanya menampung selisih
 # pembulatan biner antara ekuitas gabungan walk-forward dan titik terakhir kurvanya (beberapa ulp).
@@ -82,12 +87,14 @@ class RunArchive:
         trades: Daftar trade.
         equity: Kurva modal harian (`time_ms`, `equity`), diawali titik awal.
         path: Folder arsip.
+        grid_returns: Return harian semua kombinasi grid di jendela uji; kosong bila arsip tidak menyimpannya.
     """
 
     meta: dict[str, Any]
     trades: pd.DataFrame
     equity: pd.DataFrame
     path: Path
+    grid_returns: pd.DataFrame | None = None
 
 
 def validate_id(record_id: Any) -> str:
@@ -296,6 +303,50 @@ def _check_target(target: Path, tracker_path: str | Path | None) -> None:
         raise ArchiveError(f"{target} berisi berkas yang bukan bagian arsip ({', '.join(foreign)}); tidak disentuh")
 
 
+def grid_columns(n_configs: int) -> list[str]:
+    """Nama kolom matriks return grid untuk `n_configs` kombinasi (sama dengan `walkforward.grid_column`)."""
+    return [f"c{index:03d}" for index in range(n_configs)]
+
+
+def check_grid(
+    grid_returns: pd.DataFrame,
+    grid_combos: Any,
+    *,
+    data_start: Any,
+    data_end: Any,
+    touches_holdout: Any,
+    allow_holdout: bool = False,
+    policy: HoldoutPolicy = PROJECT_HOLDOUT,
+) -> None:
+    """Tolak matriks return grid yang bentuknya salah, isinya tidak terhingga, atau waktunya di luar rentang.
+
+    Diperiksa: kolom persis `fold`, `time_ms`, lalu satu kolom per kombinasi; jumlah kolom sama dengan jumlah
+    parameter di `grid_combos`; tidak ada NaN atau tak hingga; tiap `time_ms` awal hari UTC, unik, urut naik,
+    dan di dalam rentang data. Untuk arsip yang tidak menyentuh holdout, tidak boleh ada hari di dalam holdout.
+    """
+    if not isinstance(grid_combos, list) or not grid_combos or not all(isinstance(c, dict) for c in grid_combos):
+        raise ArchiveError("Daftar parameter grid tidak sah")
+    expected = [*GRID_KEYS, *grid_columns(len(grid_combos))]
+    if list(grid_returns.columns) != expected:
+        raise ArchiveError(f"Kolom matriks grid harus {', '.join(expected)}")
+    if grid_returns.empty:
+        return
+    values = grid_returns[expected[2:]].to_numpy(dtype=float)
+    if not bool(pd.notna(values).all()) or not bool((abs(values) != math.inf).all()):
+        raise ArchiveError("Matriks grid berisi NaN atau tak hingga")
+    times = pd.Series(grid_returns["time_ms"], dtype="int64")
+    if bool((times % DAY_MS != 0).any()) or not times.is_monotonic_increasing or not times.is_unique:
+        raise ArchiveError("time_ms matriks grid harus awal hari UTC, unik, dan urut naik")
+    start, end = parse_record_time(data_start), parse_record_time(data_end)
+    if int(times.iloc[0]) < start // DAY_MS * DAY_MS or int(times.iloc[-1]) >= end:
+        raise ArchiveError("Matriks grid berisi hari di luar rentang data catatan")
+    if touches_holdout is not True and not allow_holdout:
+        try:
+            check_range(int(times.iloc[0]), int(times.iloc[-1]) + DAY_MS, policy, None)
+        except HoldoutError as exc:
+            raise ArchiveError(f"Matriks grid menyentuh holdout: {exc}") from exc
+
+
 def save_run(
     root: str | Path,
     record: Mapping[str, Any],
@@ -305,6 +356,8 @@ def save_run(
     overwrite: bool = False,
     allow_holdout: bool = False,
     tracker_path: str | Path | None = None,
+    grid_returns: pd.DataFrame | None = None,
+    grid_combos: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Simpan arsip satu catatan dan kembalikan foldernya.
 
@@ -317,6 +370,8 @@ def save_run(
             tertimpa tanpa sengaja. Folder yang berisi berkas selain tiga berkas arsip tidak pernah ditimpa.
         allow_holdout: True = catatan yang menyentuh holdout boleh diarsipkan (evaluasi final).
         tracker_path: File tracker; ditolak bila berada di dalam folder arsip tujuan.
+        grid_returns: Matriks return grid walk-forward (`WalkForwardResult.grid_returns`); kosong = tidak disimpan.
+        grid_combos: Parameter tiap kolom matriks; wajib bila `grid_returns` diisi.
 
     Isi arsip dicocokkan dengan catatan dan waktunya diperiksa (`check_times`) dulu; bila tidak sah,
     `ArchiveError` dan tidak ada yang ditulis. File ditulis ke folder sementara di `root` lalu di-rename, jadi
@@ -343,6 +398,19 @@ def save_run(
         touches_holdout=record.get("touches_holdout"),
         allow_holdout=allow_holdout,
     )
+    grid_out: pd.DataFrame | None = None
+    if grid_returns is not None:
+        if kind != KIND_WALK_FORWARD:
+            raise ArchiveError("Matriks grid hanya untuk catatan walk_forward")
+        grid_out = grid_returns.reset_index(drop=True)
+        check_grid(
+            grid_out,
+            grid_combos,
+            data_start=record.get("data_start"),
+            data_end=record.get("data_end"),
+            touches_holdout=record.get("touches_holdout"),
+            allow_holdout=allow_holdout,
+        )
     meta = _summarize(record, trades_out, daily)
     problems = check_against_record(meta, record)
     if problems:
@@ -358,9 +426,14 @@ def save_run(
     try:
         trades_out.to_parquet(staging / TRADES_FILE, index=False)
         daily.to_parquet(staging / EQUITY_FILE, index=False)
+        digests = {TRADES_FILE: _sha256(staging / TRADES_FILE), EQUITY_FILE: _sha256(staging / EQUITY_FILE)}
+        if grid_out is not None:
+            grid_out.to_parquet(staging / GRID_FILE, index=False)
+            digests[GRID_FILE] = _sha256(staging / GRID_FILE)
+            meta["grid"] = {"n_configs": len(grid_combos or []), "n_days": len(grid_out), "combos": grid_combos}
         meta.update(
             schema_version=SCHEMA_VERSION,
-            sha256={TRADES_FILE: _sha256(staging / TRADES_FILE), EQUITY_FILE: _sha256(staging / EQUITY_FILE)},
+            sha256=digests,
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
         (staging / META_FILE).write_text(
@@ -443,7 +516,7 @@ def _read_parquet(path: Path, expected_sha: Any) -> pd.DataFrame:
 def load_run(root: str | Path, record_id: str, *, allow_holdout: bool = False) -> RunArchive:
     """Baca dan periksa satu arsip.
 
-    Diperiksa: bentuk nomor, kelengkapan dan versi skema `meta.json`, sha256 kedua parquet, kolom, kecocokan
+    Diperiksa: bentuk nomor, kelengkapan dan versi skema `meta.json`, sha256 tiap parquet, kolom, kecocokan
     jumlah trade serta titik akhir kurva dengan `meta.json`, dan waktu isi terhadap rentang data dan holdout
     (`check_times`). Arsip yang menyentuh holdout ditolak
     kecuali `allow_holdout`, supaya hasil holdout tidak ikut terbaca tanpa sengaja. Masalah apa pun menjadi
@@ -478,7 +551,24 @@ def load_run(root: str | Path, record_id: str, *, allow_holdout: bool = False) -
         )
     except ArchiveError as exc:
         raise ArchiveError(f"{path}: {exc}") from exc
-    return RunArchive(meta=meta, trades=trades, equity=equity, path=path)
+    grid: pd.DataFrame | None = None
+    if GRID_FILE in meta["sha256"] or "grid" in meta or (path / GRID_FILE).exists():
+        info = meta.get("grid")
+        if not isinstance(info, dict):
+            raise ArchiveError(f"{path / META_FILE}: bagian grid hilang atau tidak sah")
+        grid = _read_parquet(path / GRID_FILE, meta["sha256"].get(GRID_FILE))
+        try:
+            check_grid(
+                grid,
+                info.get("combos"),
+                data_start=meta["data_start"],
+                data_end=meta["data_end"],
+                touches_holdout=meta["touches_holdout"],
+                allow_holdout=allow_holdout,
+            )
+        except ArchiveError as exc:
+            raise ArchiveError(f"{path / GRID_FILE}: {exc}") from exc
+    return RunArchive(meta=meta, trades=trades, equity=equity, path=path, grid_returns=grid)
 
 
 def daily_returns(archive: RunArchive) -> pd.Series:

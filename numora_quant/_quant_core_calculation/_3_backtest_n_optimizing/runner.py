@@ -24,6 +24,7 @@ from .engine import BacktestConfig, BacktestResult, run_backtest
 from .holdout import format_ms
 from .lookahead import LookaheadReport, check_no_lookahead
 from .metrics import daily_returns, period_breakdown, stability, summarize
+from .pbo import grid_pbo
 from .stats import bonferroni, deflated_sharpe_ratio
 from .tracker import KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker, _clean
 from .walkforward import Fold, WalkForwardResult, walk_forward
@@ -288,17 +289,33 @@ def run_walk_forward(
     has_docs: bool | None = None,
     rules: ChecklistRules | None = None,
     extra: Mapping[str, Any] | None = None,
+    grid_returns: bool = False,
 ) -> RunReport:
     """Walk-forward, dicatat sebagai 1 pengujian (hasil gabungan jendela uji).
 
     Pemilihan parameter terjadi di jendela latih, jadi kombinasi yang dicoba di sana tidak menambah hitungan
     pengujian; jumlahnya tetap dicatat di `n_configs` dan `n_train_runs` supaya terlihat. `extra` ditambahkan
     ke catatan (mis. aturan bursa dan rentang muat), tetapi tidak bisa menimpa isian walk-forward di atas.
+
+    `grid_returns=True` menambah matriks return harian semua kombinasi di jendela uji (`walk_forward`) dan
+    mencatat PBO-nya di isian `pbo` (`pbo.grid_pbo`). PBO di sini diagnostik: tidak mengubah putusan checklist.
     """
     if not hypothesis.strip():
         raise ValueError("hypothesis wajib diisi sebelum pengujian dijalankan")
     lookahead = _guard_lookahead(spec, bars, {name: values[0] for name, values in grid.items()})
-    wf = walk_forward(bars, spec, grid, config, folds, objective=objective, min_train_trades=min_train_trades)
+    wf = walk_forward(
+        bars,
+        spec,
+        grid,
+        config,
+        folds,
+        objective=objective,
+        min_train_trades=min_train_trades,
+        grid_returns=grid_returns,
+    )
+    overfit: dict[str, Any] = {}
+    if wf.grid_returns is not None:
+        overfit = {"pbo": grid_pbo(wf.grid_returns), "n_grid_runs": wf.n_grid_runs}
     fold_rows = wf.folds.assign(
         train_start=wf.folds["train_start_ms"].map(format_ms),
         test_start=wf.folds["test_start_ms"].map(format_ms),
@@ -330,6 +347,7 @@ def run_walk_forward(
             "min_train_trades": min_train_trades,
             "n_folds": len(folds),
             "folds": fold_rows.to_dict(orient="records"),
+            **overfit,
         },
         wf=wf,
     )
@@ -423,8 +441,12 @@ def reproduce_record(
             folds,
             objective=str(record.get("objective", "net_return_pct")),
             min_train_trades=int(record.get("min_train_trades", 30)),
+            grid_returns="pbo" in record,
         )
         result = wf.combined
+        if wf.grid_returns is not None:
+            _same("pbo", grid_pbo(wf.grid_returns), record.get("pbo"), problems)
+            _same("n_grid_runs", wf.n_grid_runs, record.get("n_grid_runs"), problems)
         _same("n_configs", wf.n_configs, record.get("n_configs"), problems)
         _same("n_train_runs", wf.n_train_runs, record.get("n_train_runs"), problems)
         rows = wf.folds.to_dict(orient="records")

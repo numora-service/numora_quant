@@ -46,8 +46,10 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+import pandas as pd
 from scipy import stats as sps
 
 from .stats import sharpe_ratio
@@ -217,3 +219,51 @@ def compute_pbo(
         n_obs_used=n_obs_used,
         degradation_slope=slope,
     )
+
+
+GRID_PBO_BLOCKS = 8  # jumlah blok bawaan untuk PBO grid walk-forward (70 pembagian)
+ONE_CONFIG = "grid hanya berisi satu kombinasi; PBO butuh minimal dua"
+NO_ROWS = "tidak ada jendela uji yang dijalankan"
+
+
+def grid_pbo(grid_returns: pd.DataFrame, *, n_blocks: int = GRID_PBO_BLOCKS) -> dict[str, Any]:
+    """PBO dari matriks return grid walk-forward, dalam bentuk yang siap masuk catatan test tracker.
+
+    `grid_returns` adalah keluaran `walk_forward(..., grid_returns=True)`: kolom `fold`, `time_ms`, lalu satu
+    kolom return harian per kombinasi. Yang diukur: bila kombinasi terbaik dipilih di separuh blok waktu,
+    seberapa sering ia jatuh ke separuh bawah di separuh blok lainnya.
+
+    Keluaran selalu berisi kunci yang sama. `value` kosong (`None`) bila PBO tidak bisa dihitung, dengan
+    sebabnya di `reason`: grid satu kombinasi, tidak ada baris, atau ada kombinasi yang tidak berdagang sama
+    sekali di salah satu separuh sehingga Sharpe-nya tidak terdefinisi. Angka kosong bukan nol.
+    """
+    columns = [name for name in grid_returns.columns if name not in ("fold", "time_ms")]
+    out: dict[str, Any] = {
+        "value": None,
+        "n_blocks": int(n_blocks),
+        "n_configs": len(columns),
+        "n_days": len(grid_returns),
+        "n_days_used": 0,
+        "n_splits": 0,
+        "degradation_slope": None,
+        "reason": "",
+    }
+    if len(columns) < 2:
+        out["reason"] = ONE_CONFIG
+        return out
+    if grid_returns.empty:
+        out["reason"] = NO_ROWS
+        return out
+    try:
+        result = compute_pbo(grid_returns[columns].to_numpy(dtype=float), n_blocks=n_blocks)
+    except ValueError as exc:
+        out["reason"] = str(exc)
+        return out
+    slope = result.degradation_slope
+    out.update(
+        value=float(result.pbo),
+        n_days_used=int(result.n_obs_used),
+        n_splits=int(result.n_combinations),
+        degradation_slope=float(slope) if math.isfinite(slope) else None,
+    )
+    return out
