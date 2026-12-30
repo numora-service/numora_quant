@@ -250,7 +250,7 @@ def test_akun_belum_bersih_lalu_dibereskan_nama_sesi_tetap_bisa_dipakai(tmp_path
     assert len(TestTracker(tmp_path / "tracker.jsonl").records()) == 1
 
 
-def test_mati_sebelum_order_keluar_terkirim_lalu_resume_menutup_posisi_yatim(tmp_path):
+def test_mati_sebelum_order_keluar_terkirim_lalu_resume_berhenti_tanpa_menutup_posisi_yatim(tmp_path):
     # Sesi rujukan: cari order keluar yang candlenya tidak sekaligus membuka posisi baru.
     code, _, reference, _ = run(tmp_path, "rujukan")
     assert code == 0
@@ -279,19 +279,30 @@ def test_mati_sebelum_order_keluar_terkirim_lalu_resume_menutup_posisi_yatim(tmp
     assert state["broker"]["position"] is None  # akun paper sudah keluar
     stopped = state["last_base_time"]
     k = (stopped - T0) // MINUTE
+    sent, cancels, stops = len(ex.sent), len(ex.cancels), {cid: stop.status for cid, stop in ex.stops.items()}
     code, text, _, _ = run(tmp_path, "tn", "--resume", ex=ex, script=range(k, k + 1), minute=k + 1.5, hypothesis=False)
-    assert code == 0, text
+    # Keputusan pemilik 30 Des 2026: tidak ditutup otomatis. Berhenti, KILL, stop dibiarkan, pesan berisi langkah.
+    assert code == 2, text
+    assert len(ex.sent) == sent and ex.position == held_before and len(ex.cancels) == cancels
+    assert {cid: stop.status for cid, stop in ex.stops.items()} == stops
+    assert (folder / "KILL").exists() and not (folder / "orders.lock").exists()
+    assert "TIDAK ditutup otomatis" in text and f"{abs(held_before)}" in text and "--adopt-position" in text
     rows = orders(folder)
-    resolved = [row for row in rows if row["kind"] == "resolved"]
-    assert [row["client_id"] for row in resolved] == [exit_intent["client_id"]]
-    orphan = [row for row in rows if row["kind"] == "intent" and row["event"] == "orphan"]
-    assert len(orphan) == 1 and orphan[0]["client_id"].endswith("-o") and orphan[0]["reduce_only"] is True
-    close = next(call for call in ex.sent if call["client_id"] == orphan[0]["client_id"])
-    assert close["reduce_only"] is True and Decimal(close["quantity"]) == abs(held_before)
-    assert close["side"] == ("SELL" if held_before > 0 else "BUY")
-    assert "ditutup sekarang" in text
+    assert [row["client_id"] for row in rows if row["kind"] == "resolved"] == [exit_intent["client_id"]]
+    assert not [row for row in rows if row["kind"] == "intent" and row["event"] == "orphan"]
+    assert [row["kind"] for row in rows].count("orphan") == 1
     journal = [row["type"] for row in read_lines(folder / "journal.jsonl")]
-    assert journal.count("resume") == 1
+    assert journal.count("resume") == 0  # sesi yang ditolak cermin tidak tercatat dilanjutkan
+
+    # Pemilik menutup posisi sendiri di Demo Trading, menghapus KILL, lalu menjalankan ulang sesuai pesan.
+    ex.position = Decimal(0)
+    (folder / "KILL").unlink()
+    code, text, _, _ = run(
+        tmp_path, "tn", "--resume", "--adopt-position", ex=ex, script=range(k, k + 1), minute=k + 1.5, hypothesis=False
+    )
+    assert code == 0, text
+    assert len(ex.sent) == sent  # tetap tidak ada order penutup dari cermin
+    assert [row["type"] for row in read_lines(folder / "journal.jsonl")].count("resume") == 1
 
 
 @pytest.mark.parametrize(
@@ -306,6 +317,8 @@ def test_mati_sebelum_order_keluar_terkirim_lalu_resume_menutup_posisi_yatim(tmp
         (["--reconcile-seconds", "0"], "testnet", "--reconcile-seconds 0 tidak bisa dipakai bersama order stop"),
         (["--no-exchange-stop"], "paper", "--no-exchange-stop hanya untuk --mode testnet"),
         (["--no-exchange-stop"], "demo", "--no-exchange-stop hanya untuk --mode testnet"),
+        (["--no-exchange-take-profit"], "paper", "--no-exchange-take-profit hanya untuk --mode testnet"),
+        (["--no-exchange-take-profit"], "demo", "--no-exchange-take-profit hanya untuk --mode testnet"),
     ],
 )
 def test_argumen_testnet_yang_salah(tmp_path, extra, mode, needle):
@@ -658,3 +671,68 @@ def test_posisi_terbuka_dengan_stop_bukan_new_tidak_disebut_aktif(tmp_path, monk
     assert live["stop"]["status"] == change and not live["stop_check_error"]
     assert "TIDAK punya order stop yang dipastikan aktif di bursa" in text
     assert "aktif pada pengecekan terakhir" not in text and "tetap hidup di bursa" not in text
+
+
+# ---------------------------------------------------------------------- order take profit bursa
+def with_take_profit(monkeypatch):
+    """Strategi uji tidak memakai take profit; beri setiap kejadian masuk take profit 2R supaya jalurnya teruji."""
+    real = cli.ExchangeMirror.handle
+
+    def handle(self, events):
+        out = []
+        for event in events:
+            if event.get("type") == "entry":
+                risk = event["fill_price"] - event["stop"]
+                event = {**event, "take_profit": event["fill_price"] + 2 * risk}
+            out.append(event)
+        return real(self, out)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "handle", handle)
+
+
+@pytest.mark.parametrize(
+    ("extra", "wanted"),
+    [((), True), (("--no-exchange-take-profit",), False), (("--no-exchange-stop",), False)],
+)
+def test_take_profit_bursa_bawaan_aktif_dan_bisa_dimatikan(tmp_path, monkeypatch, extra, wanted):
+    with_take_profit(monkeypatch)
+    code, text, folder, ex = run(tmp_path, "tn", *extra)
+    assert code == 0, text
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["use_take_profit"] is wanted
+    entries = [call for call in ex.sent if call["client_id"].endswith("-e")]
+    if wanted:
+        assert entries and len(ex.tp_placed) == len(entries)
+        assert [call["side"] for call in ex.tp_placed] == [call["side"] for call in ex.placed]
+    else:
+        assert ex.tp_placed == []
+    if "--no-exchange-stop" not in extra:
+        assert len(ex.placed) == len(entries)  # order stop tetap dipasang
+
+
+def test_resume_meneruskan_take_profit_akun_paper(tmp_path, monkeypatch):
+    seen = []
+    real = cli.ExchangeMirror.start
+
+    def spy(self, **kwargs):
+        seen.append(kwargs)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "start", spy)
+    text, folder, ex = first_open_end(tmp_path)
+    state = json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]
+    paper = state["broker"]["position"]
+    k = (state["last_base_time"] - T0) // MINUTE
+    code, text, _, _ = run(
+        tmp_path, folder.name, "--resume", ex=ex, script=range(k, k + 1), minute=k + 1.5, hypothesis=False
+    )
+    assert code == 0, text
+    assert "paper_take_profit" in seen[-1] and seen[-1]["paper_take_profit"] == paper.get("take_profit")
+
+
+def test_posisi_masih_terbuka_dengan_take_profit_aktif_disebut_di_peringatan(tmp_path, monkeypatch):
+    with_take_profit(monkeypatch)
+    text, folder, ex = first_open_end(tmp_path)
+    live = [cid for cid in ex.open_stop_ids("BTCUSDT") if cid.endswith("-t")]
+    assert len(live) == 1
+    assert f"take profit di {ex.stops[live[0]].trigger_price} juga tetap hidup" in text

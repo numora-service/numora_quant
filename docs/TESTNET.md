@@ -82,9 +82,16 @@ python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_brea
      Demo Trading, atau tambah `--adopt-position` untuk memakai posisi bursa sebagai catatan.
      `--adopt-position` ditolak bila akun paper tidak memegang posisi searah, karena posisi itu tidak akan
      pernah mendapat order keluar,
-  4. bila akun testnet memegang posisi yang tidak lagi dipegang akun paper (program mati setelah keadaan engine
-     disimpan tetapi sebelum order keluar terkirim), posisi itu langsung ditutup dengan order `reduceOnly`.
-     Penutupan ini tetap dikirim walau file `KILL` ada, karena hanya mengurangi posisi,
+  4. bila akun testnet memegang posisi yang tidak lagi dipegang akun paper (posisi yatim: program mati setelah
+     keadaan engine disimpan tetapi sebelum order keluar terkirim), posisi itu TIDAK ditutup otomatis
+     (keputusan pemilik, 30 Des 2026). Tidak ada order yang dikirim, dan order stop atau take profit sesi itu
+     yang masih ada di bursa TIDAK dibatalkan, jadi tetap melindungi posisi. Cermin berhenti (file `KILL`
+     ditulis, baris `orphan` di `orders.jsonl`) dan layar menulis besar posisi, sisi akun paper, keadaan order
+     stop dan take profit, peringatan bila tidak ada order stop yang aktif, dan langkahnya: (1) tutup posisi itu
+     sendiri di Binance Demo Trading, (2) hapus file `KILL`, (3) jalankan ulang dengan `--resume
+     --adopt-position`. Saat itu posisi bursa sudah nol, catatan disamakan, dan order stop dan take profit sisa
+     sesi dibatalkan. Perubahan ini hanya untuk saat mulai atau lanjut; selama sesi berjalan perilakunya tetap,
+     lihat bagian order stop,
   5. bila akun testnet memegang posisi searah dengan akun paper tetapi ukurannya berbeda (program mati di
      candle yang menutup lalu membuka posisi searah), posisi testnet dibiarkan dan ditutup saat akun paper
      keluar. Selisihnya ditulis di terminal ("PERHATIAN") dan di baris `size_note`; hasil trade itu di testnet
@@ -124,10 +131,11 @@ Cara kerja:
    bersyarat terbuka. Stop yang terpicu dikenali di sini; stop yang hilang atau batal padahal posisi masih
    dipegang, dan order bersyarat lain pada simbol itu, menghentikan cermin. Bila bursa tidak bisa ditanya,
    layar menulis bahwa order stop TIDAK PASTI, bukan "terpasang".
-8. Saat `--resume`: order stop sesi itu ditanyakan ke bursa; sisi dan harga pemicunya diambil dari jawaban
+8. Saat `--resume`: order stop (lalu take profit) sesi itu ditanyakan ke bursa; sisi dan harga pemicunya diambil dari jawaban
    bursa, bukan dari catatan. Terpicu selama program mati = catatan dikosongkan. Posisi searah tanpa stop,
    atau stop yang sisi atau harganya tidak sesuai, dibatalkan lalu dipasang ulang di harga stop akun paper.
-   Order bersyarat lain pada simbol itu (bukan milik sesi) membuat sesi ditolak.
+   Order bersyarat lain pada simbol itu (bukan milik sesi; order take profit sesi itu sendiri bukan order
+   lain) membuat sesi ditolak.
 9. Jawaban pembatalan tidak dipercaya begitu saja. Order stop baru dianggap tidak ada bila bursa menyatakan
    statusnya batal, kedaluwarsa, atau ditolak, atau bila bursa tidak mengenal nomornya DAN daftar order
    bersyarat terbuka tidak memuatnya.
@@ -145,7 +153,52 @@ terpicu hanya dikenali lewat pencocokan itu. Bila sesi dilanjutkan dengan `--no-
 order stop warisan, pencocokan tetap jalan tiap 60 detik sampai order stop itu berakhir.
 
 Mematikan: tambahkan `--no-exchange-stop`. Pakai ini bila Demo Trading ternyata menolak Algo Order (belum
-terverifikasi, lihat batasan); cermin kembali berperilaku seperti M6 bagian 2.
+terverifikasi, lihat batasan); cermin kembali berperilaku seperti M6 bagian 2. Take profit bursa ikut mati.
+
+## Order take profit di bursa
+
+Dokumentasi resmi yang dipakai (diperiksa 30 Des 2026):
+[New Algo Order](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order)
+dan [Error Code](https://developers.binance.com/docs/derivatives/usds-margined-futures/error-code). Menurut
+dokumentasi itu: `algoType=CONDITIONAL` menerima `TAKE_PROFIT_MARKET`; `closePosition=true` hanya untuk
+`STOP_MARKET` dan `TAKE_PROFIT_MARKET`, tidak boleh bersama `quantity` atau `reduceOnly`, dan bila terpicu menutup
+seluruh posisi; `TAKE_PROFIT_MARKET` SELL terpicu saat harga >= pemicu, BUY saat harga <= pemicu (kebalikan
+`STOP_MARKET`); pemicu yang akan langsung terpicu ditolak dengan -2021 atau -4142.
+
+Cara kerja:
+
+1. Bila trade akun paper punya `take_profit` yang sah, cermin memasang SATU order `TAKE_PROFIT_MARKET` dengan
+   `closePosition=true` di samping order stop, hanya SETELAH order stop dipastikan aktif (status NEW). Trade tanpa
+   take profit (NaN atau kosong) hanya dicatat `tp_skipped`, tanpa peringatan.
+2. Harga pemicu = harga take profit akun paper, dibulatkan ke kelipatan harga bursa MENJAUHI harga masuk (LONG ke
+   atas, SHORT ke bawah), jadi bursa tidak mengambil untung lebih awal daripada akun paper. Pemicu harus di sisi
+   untung dari order stop; bila tidak, tidak dipasang. Nomor buatan klien: `nq-<sid>-<waktu kejadian>-t`.
+3. Take profit terpicu dan SELESAI dengan posisi nol: catatan dikosongkan (`tp_filled`), order stop BARU
+   dibatalkan setelah itu, dan order keluar akun paper untuk posisi itu tidak dikirim.
+4. Order stop terpicu dan posisi nol: order take profit dibatalkan.
+5. Akun paper keluar (sinyal, stop, take profit, batas waktu): take profit dibatalkan dulu, lalu order stop,
+   lalu order penutup `reduceOnly` dikirim. Bila take profit ternyata sedang dijalankan bursa, order penutup
+   ditahan sampai pengecekan berikutnya, sama seperti order stop.
+6. Saat `--resume`: take profit sesi itu ditanyakan ke bursa. Yang masih aktif dan sesuai dipakai tanpa dipasang
+   ulang. Yang sudah tidak aktif dipasang lagi bila akun paper masih memegang posisi dengan take profit. Yang
+   sisi atau harganya lain, atau tidak lagi diminta (akun paper tanpa take profit, atau
+   `--no-exchange-take-profit`), dibatalkan. Order stop tidak disentuh.
+7. Dokumentasi tidak menyebut apakah bursa membatalkan sendiri order `closePosition` pasangannya. Kode ini selalu
+   membatalkan sendiri, dan menerima status batal, kedaluwarsa, atau tidak ada sebagai hasil yang benar.
+
+Keputusan berhenti atau peringatan (dipilih yang paling aman; order stop tidak pernah dibatalkan karena take
+profit gagal):
+
+- Hanya PERINGATAN, cermin jalan terus: take profit ditolak bursa (`tp_rejected`), harganya sudah terlewati
+  (`tp_crossed`, -2021 atau -4142), harga take profit akun paper tidak sah, take profit langsung batal atau
+  belakangan hilang (`tp_lost`). Alasannya: posisi tetap dilindungi order stop, dan akun paper tetap keluar
+  saat take profit-nya tercapai; yang hilang hanya take profit saat program mati.
+- BERHENTI (file `KILL`): nasib pemasangan take profit tidak diketahui (`tp_unknown`), jawaban bursa berbeda
+  dari yang diminta, status yang tidak dikenal, take profit terpicu tetapi belum selesai, selesai dengan sisa
+  posisi, atau tidak bisa dibatalkan atau dicek. Dalam semua keadaan ini order stop tetap terpasang.
+
+Mematikan: tambahkan `--no-exchange-take-profit` (hanya `--mode testnet`). Order stop tetap dipasang; take
+profit dijalankan akun paper saja.
 
 ## Cara membaca keluaran
 
@@ -161,7 +214,7 @@ Di terminal, baris berawalan `[testnet]`:
 - Selisih (bps) = beda harga isi testnet dari harga acuan akun paper; positif = lebih buruk bagi kita. Angka
   ini memuat pergerakan harga selama jeda kirim (lihat batasan), jadi bukan ukuran kualitas eksekusi.
 - Saat berhenti, ringkasan mencetak jumlah order (dikirim, terisi, ditolak, tidak diketahui, tidak dikirim),
-  posisi menurut catatan dan menurut bursa, jumlah order stop (dipasang, terpicu) dan keadaannya sekarang, dan
+  posisi menurut catatan dan menurut bursa, jumlah order stop (dipasang, terpicu) dan take profit (dipasang, terpicu, gagal) beserta keadaannya, dan
   peringatan bila posisi masih terbuka di akun testnet (dengan atau tanpa order stop yang aktif).
 
 Di halaman Execution, kartu "Akun & posisi" mendapat bagian "Order testnet (uang mainan)": keadaan cermin,
@@ -174,10 +227,10 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 | `kind` | Arti |
 |---|---|
-| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim, `c` tutup karena stop terlewati, `s` order stop) |
+| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim pada sesi lama, `c` tutup karena stop terlewati, `s` order stop, `t` order take profit) |
 | `start` | Keadaan akun saat mulai atau lanjut: catatan, posisi bursa, order terbuka, saldo bebas |
 | `intent` | Niat order, ditulis sebelum dikirim: sisi, qty, `reduce_only`, harga acuan paper |
-| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, `orphan` (penutupan posisi yang tidak dipegang akun paper saat sesi dilanjutkan), atau `stop_close` (penutupan karena harga stop sudah terlewati) |
+| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, atau `stop_close` (penutupan karena harga stop sudah terlewati). Catatan sesi lama bisa memuat `orphan` (penutupan otomatis posisi yatim, sudah tidak dipakai) |
 | `rejected` | Bursa menyatakan order tidak dijalankan (kode error Binance ikut dicatat) |
 | `unknown` | Nasib order tidak diketahui dan bursa tidak menemukannya saat ditanya |
 | `resolved` | Niat dari sesi sebelumnya yang tidak ditemukan di bursa saat ditanyakan lagi; atau (`superseded: true`) yang isiannya sudah tercakup catatan posisi yang dicek ke bursa sesudahnya, jadi tidak ditambahkan lagi |
@@ -197,6 +250,17 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 | `stop_lost` | Saat pencocokan: order stop tidak lagi aktif padahal posisi masih dipegang; cermin berhenti |
 | `stop_foreign` | Saat pencocokan: ada order bersyarat pada simbol itu yang bukan milik sesi; cermin berhenti |
 | `stop_skipped` | Order stop tidak dipasang (harga stop akun paper tidak sah, atau sudah pernah dikirim) |
+| `orphan` | Saat lanjut: posisi bursa yang tidak dipegang akun paper; tidak ada order, order stop dan take profit dibiarkan, cermin berhenti |
+| `tp_intent` | Niat memasang order take profit, ditulis sebelum dikirim: sisi, harga pemicu, harga take profit akun paper |
+| `tp` | Order take profit dipastikan terpasang (status NEW), beserta `algo_id` |
+| `tp_cancel` | Order take profit sudah tidak aktif: dibatalkan, berakhir tanpa menutup posisi, atau tidak ada di bursa |
+| `tp_triggered` | Order take profit terpicu tetapi belum selesai |
+| `tp_filled` | Order take profit terpicu dan selesai: nomor dan harga isi order hasil pemicuan, posisi sebelum dan sesudah |
+| `tp_rejected` | Bursa menolak pemasangan take profit; hanya peringatan, order stop tetap |
+| `tp_crossed` | Harga take profit sudah terlewati saat dipasang (-2021 atau -4142); hanya peringatan |
+| `tp_unknown` | Nasib pemasangan take profit tidak diketahui; cermin berhenti, order stop tetap |
+| `tp_lost` | Saat pencocokan: order take profit tidak lagi aktif; hanya peringatan |
+| `tp_skipped` | Take profit tidak dipasang (trade tanpa take profit, harganya tidak sah, atau sudah pernah dikirim) |
 
 ## Bila cermin berhenti
 
@@ -220,7 +284,12 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
   asli setelah candle tutup. Harga Demo Trading bisa berbeda dari pasar asli, jadi order stop bisa terpicu
   padahal akun paper belum keluar (atau sebaliknya), dan bisa langsung terlewati saat dipasang. Dalam keadaan
   itu akun testnet sudah kosong sedangkan akun paper masih memegang posisi sampai ia keluar sendiri.
-- Take profit tidak dipasang di bursa. Ia dijalankan akun paper, jadi hanya jalan selama program hidup.
+- Order take profit di bursa belum terverifikasi di Demo Trading, termasuk apakah `STOP_MARKET` dan
+  `TAKE_PROFIT_MARKET` yang sama-sama `closePosition` boleh terpasang bersamaan, kode error yang dipakai saat
+  harga take profit sudah terlewati (-2021 atau -4142), dan urutan status take profit yang terpicu. Bila
+  bursa menolaknya, hanya peringatan; pakai `--no-exchange-take-profit` bila perlu.
+- Take profit bursa terpicu oleh harga testnet, sedangkan akun paper menilai take profit dari candle pasar asli
+  setelah candle tutup; keduanya bisa keluar di waktu berbeda.
 - Yang tidak dijelaskan dokumentasi dan karena itu tidak diandalkan: apakah order stop `closePosition` batal
   sendiri saat posisi ditutup dengan cara lain, kode error saat membatalkan atau menanyakan order stop yang
   sudah batal atau terpicu, dan nomor order hasil pemicuan. Kode ini selalu membatalkan sendiri dan selalu
@@ -252,6 +321,8 @@ Semuanya tanpa jaringan dan tanpa kunci asli:
 - `_4_execution_n_paper_trade/tests/test_exchange_mirror.py`: masuk, keluar, ditolak, tidak diketahui, isi
   sebagian, order belum berstatus akhir, kejadian basi, kejadian ganda, berhenti dan file `KILL`, lanjut sesi,
   catatan terpotong, posisi yang tidak dipegang akun paper, `--adopt-position`, kunci sesi, pencocokan posisi,
-  dan order stop (pasang, batal, terpicu, terlewati, ditolak, tidak diketahui, hilang, lanjut sesi).
+  order stop (pasang, batal, terpicu, terlewati, ditolak, tidak diketahui, hilang, lanjut sesi), dan order take
+  profit (pasang, ditolak, terlewati, tidak diketahui, terpicu lalu stop dibatalkan, stop terpicu lalu take
+  profit dibatalkan, keluar sinyal membatalkan keduanya, lanjut sesi, posisi yatim tanpa order).
 - `_4_execution_n_paper_trade/tests/test_testnet_cli.py`: perintah `--mode testnet` dari ujung ke ujung dengan
   bursa tiruan.

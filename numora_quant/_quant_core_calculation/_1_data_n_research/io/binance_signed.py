@@ -21,7 +21,10 @@ Fakta dari dokumentasi resmi (dicek 30 Des 2026, lihat `docs/BINANCE.md`):
 - Semua jawaban lain yang tidak pasti untuk order (HTTP 5xx atau 408 apa pun, termasuk halaman gateway yang
   bukan JSON) diperlakukan sebagai TIDAK DIKETAHUI, bukan sebagai gagal.
 - Order bersyarat (STOP_MARKET dan sejenisnya) sudah pindah ke Algo Order API (`/fapi/v1/algoOrder`). Client
-  ini hanya membuat satu jenis: `STOP_MARKET` dengan `closePosition=true` sebagai stop pelindung.
+  ini hanya membuat dua jenis, keduanya dengan `closePosition=true`: `STOP_MARKET` sebagai stop pelindung dan
+  `TAKE_PROFIT_MARKET` sebagai take profit (dicek 30 Des 2026). Arah pemicu menurut dokumentasi: `STOP_MARKET`
+  SELL terpicu bila harga <= pemicu dan BUY bila harga >= pemicu; `TAKE_PROFIT_MARKET` kebalikannya (SELL bila
+  harga >= pemicu, BUY bila harga <= pemicu). Pemicu yang sudah terlewati ditolak (-2021 atau -4142).
 
 Permintaan baca (GET) dicoba ulang saat ada gangguan jaringan. Permintaan order (POST) TIDAK dicoba ulang
 kecuali bursa menyatakan pasti gagal.
@@ -554,6 +557,33 @@ class SignedClient:
             "symbol": symbol,
             "side": side,
             "type": "STOP_MARKET",
+            "triggerPrice": trigger_price,
+            "closePosition": "true",
+            "workingType": "CONTRACT_PRICE",
+            "clientAlgoId": client_id,
+        }
+        return _stop_result(self._call("POST", "/fapi/v1/algoOrder", params, order=True))
+
+    def place_take_profit(self, *, symbol: str, side: str, trigger_price: str, client_id: str) -> StopResult:
+        """Pasang satu order take profit (`POST /fapi/v1/algoOrder`, `TAKE_PROFIT_MARKET`, `closePosition=true`).
+
+        Sama persis dengan `place_stop` kecuali `type`. SELL (menutup LONG) terpicu bila harga kontrak terakhir >=
+        pemicu; BUY (menutup SHORT) bila harga <= pemicu. Bila terpicu, order ini menutup SELURUH posisi simbol itu
+        dan tidak bisa membuka posisi. Dicari dan dibatalkan lewat `find_stop` dan `cancel_stop` (nomor klien yang
+        sama dipakai semua order bersyarat).
+
+        Raises:
+            OrderRejected: Bursa menyatakan order tidak dipasang (mis. -2021: harga pemicu sudah terlewati).
+            OrderUnknown: Tidak diketahui apakah order terpasang. JANGAN kirim ulang; pakai `find_stop`.
+            DataSourceError: Jawaban bursa tidak bisa dibaca. Perlakukan sama dengan `OrderUnknown`.
+        """
+        if side not in ("BUY", "SELL"):
+            raise ValueError("side harus BUY atau SELL")
+        params: dict[str, Any] = {
+            "algoType": "CONDITIONAL",
+            "symbol": symbol,
+            "side": side,
+            "type": "TAKE_PROFIT_MARKET",
             "triggerPrice": trigger_price,
             "closePosition": "true",
             "workingType": "CONTRACT_PRICE",

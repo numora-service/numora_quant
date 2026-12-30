@@ -66,6 +66,9 @@ class MemoryExchange:
         self.stop_reply = None  # fungsi(bursa, panggilan) -> StopResult, atau melempar
         self.cancel_reply = None  # fungsi(bursa, client_id) -> None, atau melempar
         self.stop_find_reply = None  # fungsi(bursa, client_id) -> StopResult | None, atau melempar
+        # Order take profit bersyarat: disimpan di `stops` yang sama (satu daftar Algo Order di bursa).
+        self.tp_placed: list[dict] = []  # panggilan place_take_profit
+        self.tp_reply = None  # fungsi(bursa, panggilan) -> StopResult, atau melempar
 
     def _maybe(self, name):
         self.reads.append(name)
@@ -124,7 +127,11 @@ class MemoryExchange:
     def put_stop(self, call, status="NEW"):
         """Catat order stop di bursa seperti dipasang sungguhan."""
         result = StopResult(
-            call["client_id"], 1000 + len(self.placed), status, Decimal(call["trigger_price"]), side=call["side"]
+            call["client_id"],
+            1000 + len(self.placed) + len(self.tp_placed),
+            status,
+            Decimal(call["trigger_price"]),
+            side=call["side"],
         )
         self.stops[call["client_id"]] = result
         return result
@@ -135,6 +142,14 @@ class MemoryExchange:
         self.calls.append("place_stop")
         if self.stop_reply is not None:
             return self.stop_reply(self, call)
+        return self.put_stop(call)
+
+    def place_take_profit(self, *, symbol, side, trigger_price, client_id):
+        call = {"symbol": symbol, "side": side, "trigger_price": trigger_price, "client_id": client_id}
+        self.tp_placed.append(call)
+        self.calls.append("place_take_profit")
+        if self.tp_reply is not None:
+            return self.tp_reply(self, call)
         return self.put_stop(call)
 
     def cancel_stop(self, *, client_id):
@@ -178,6 +193,7 @@ def make(
     paper_side=0,
     paper_qty=None,
     paper_stop=None,
+    paper_take_profit=None,
     **kwargs,
 ):
     ex = MemoryExchange() if ex is None else ex
@@ -199,7 +215,14 @@ def make(
     )
     mirror.lines, mirror.sleeps = lines, sleeps
     if start:
-        mirror.start(resume=resume, adopt=adopt, paper_side=paper_side, paper_qty=paper_qty, paper_stop=paper_stop)
+        mirror.start(
+            resume=resume,
+            adopt=adopt,
+            paper_side=paper_side,
+            paper_qty=paper_qty,
+            paper_stop=paper_stop,
+            paper_take_profit=paper_take_profit,
+        )
     return mirror, ex
 
 
@@ -789,29 +812,22 @@ def test_resume_adopt_ditolak_bila_akun_paper_tidak_searah(tmp_path, paper_side)
 
 
 @pytest.mark.parametrize("paper_side", [0, -1])
-def test_resume_menutup_posisi_yang_tidak_dipegang_akun_paper(tmp_path, paper_side):
+def test_resume_posisi_yang_tidak_dipegang_akun_paper_tidak_ditutup_otomatis(tmp_path, paper_side):
+    # Keputusan pemilik 30 Des 2026: tidak ada order penutup; cermin berhenti, KILL ditulis, pesan berisi langkah.
     mirror, ex = make(tmp_path)
     mirror.handle([entry(qty=0.01)])
     finish(mirror)
-    again, _ = make(tmp_path, ex, resume=True, paper_side=paper_side)
-    close = ex.sent[-1]
-    assert close["side"] == "SELL" and close["quantity"] == "0.010" and close["reduce_only"] is True
-    assert close["client_id"].endswith("-o") and CLIENT_ID.match(close["client_id"])
-    assert again.held == 0 and ex.position == 0
-
-
-def test_resume_gagal_menutup_posisi_yatim_adalah_error(tmp_path):
-    mirror, ex = make(tmp_path)
-    mirror.handle([entry(qty=0.01)])
-    finish(mirror)
-
-    def refuse(ex, call):
-        raise OrderRejected("ReduceOnly Order is rejected.", code=-2022, status=400)
-
-    ex.reply = refuse
-    with pytest.raises(MirrorError):
-        make(tmp_path, ex, resume=True, paper_side=0)
-    assert ex.position == Decimal("0.010")
+    sent = len(ex.sent)
+    with pytest.raises(MirrorError) as info:
+        make(tmp_path, ex, resume=True, paper_side=paper_side)
+    message = str(info.value)
+    assert len(ex.sent) == sent and ex.position == Decimal("0.010")  # tidak ada order sama sekali
+    assert kill(tmp_path)
+    assert "0.010 BTCUSDT" in message and "TIDAK ditutup otomatis" in message
+    assert "tidak ada order stop dari sesi ini" in message and "TIDAK punya order stop" in message
+    assert "Binance Demo Trading" in message and "KILL" in message and "--resume --adopt-position" in message
+    assert of(tmp_path, "orphan")[-1]["held"] == "0.010"
+    assert not (tmp_path / "sesi" / LOCK_FILE).exists()  # kunci sesi dilepas
 
 
 def test_resume_dengan_order_terbuka_di_bursa_ditolak(tmp_path):
@@ -1838,68 +1854,39 @@ def test_resume_tanpa_posisi_dan_stop_tidak_bisa_dibatalkan_adalah_error(tmp_pat
         resumed(tmp_path, ex, paper_side=0, paper_stop=None)
 
 
-def test_resume_posisi_yatim_membatalkan_stop_sebelum_menutup(tmp_path):
+def test_resume_posisi_yatim_dengan_stop_aktif_tidak_mengirim_dan_tidak_membatalkan(tmp_path):
     mirror, ex = opened(tmp_path)
     old = stop_id(mirror)
     finish(mirror)
-    again, _ = resumed(tmp_path, ex, paper_side=0, paper_stop=None)
-    assert ex.calls == ["cancel_stop", "market_order"]
-    assert ex.stops[old].status == "CANCELED"
-    assert ex.sent[-1]["client_id"].endswith("-o") and ex.sent[-1]["reduce_only"] is True
-    assert again.held == 0 and ex.position == 0 and again.stop is None
-
-
-def test_resume_posisi_yatim_yang_sudah_ditutup_stop_tidak_mengirim_order(tmp_path):
-    mirror, ex = opened(tmp_path)
-    finish(mirror)
-
-    def cancel(ex, client_id):
-        ex.fire(client_id)  # stop terpicu dan selesai tepat sebelum dibatalkan
-        raise OrderRejected("x", code=-2011, status=400)
-
-    ex.cancel_reply = cancel
-    again, _ = resumed(tmp_path, ex, paper_side=0, paper_stop=None)
-    assert len(ex.sent) == 1 and again.held == 0 and again.state == STATE_OK
-    assert any("sudah ditutup order stop" in line for line in again.lines)
-
-
-def test_resume_posisi_yatim_dengan_stop_terpicu_belum_selesai_adalah_error(tmp_path):
-    mirror, ex = opened(tmp_path)
-    finish(mirror)
-
-    def cancel(ex, client_id):
-        ex.fire(client_id, status="TRIGGERING", close=False)
-        raise OrderRejected("x", code=-2011, status=400)
-
-    ex.cancel_reply = cancel
-    with pytest.raises(MirrorError, match="belum selesai"):
+    sent = len(ex.sent)
+    with pytest.raises(MirrorError) as info:
         resumed(tmp_path, ex, paper_side=0, paper_stop=None)
-    assert len(ex.sent) == 1
+    message = str(info.value)
+    assert ex.calls == [] and ex.cancels == [] and len(ex.sent) == sent  # tidak ada order, tidak ada pembatalan
+    assert ex.stops[old].status == "NEW" and ex.position == Decimal("0.010")
+    assert kill(tmp_path)
+    assert f"order stop {old} (SELL di 95.0) masih terpasang di bursa" in message
+    assert "dibiarkan, tidak dibatalkan" in message and "TIDAK punya order stop" not in message
+    row = of(tmp_path, "orphan")[-1]
+    assert row["stop"]["client_id"] == old and row["paper_side"] == 0
 
 
-def test_resume_posisi_yatim_dengan_stop_selesai_bersisa_menutup_sisanya(tmp_path):
+def test_resume_posisi_yatim_berlawanan_arah_juga_berhenti_tanpa_order(tmp_path):
     mirror, ex = opened(tmp_path)
     finish(mirror)
+    with pytest.raises(MirrorError, match="akun paper SHORT"):
+        resumed(tmp_path, ex, paper_side=-1, paper_stop=105.0)
+    assert ex.calls == [] and kill(tmp_path)
 
-    def cancel(ex, client_id):
-        ex.fire(client_id)
-        ex.position = Decimal("0.004")  # order hasil pemicuan hanya menutup sebagian
-        raise OrderRejected("x", code=-2011, status=400)
 
-    ex.cancel_reply = cancel
+def test_resume_posisi_yatim_yang_stopnya_terpicu_selama_mati_tidak_lagi_yatim(tmp_path):
+    # Stop yang sudah selesai saat program mati mengosongkan buku lebih dulu: tidak ada posisi yatim, tidak berhenti.
+    mirror, ex = opened(tmp_path)
+    finish(mirror)
+    ex.fire()
     again, _ = resumed(tmp_path, ex, paper_side=0, paper_stop=None)
-    close = ex.sent[-1]
-    assert close["client_id"].endswith("-o") and close["quantity"] == "0.004" and close["reduce_only"] is True
-    assert again.held == 0 and ex.position == 0
-
-
-def test_resume_posisi_yatim_dengan_stop_yang_tidak_bisa_dibatalkan_adalah_error(tmp_path):
-    mirror, ex = opened(tmp_path)
-    finish(mirror)
-    ex.cancel_reply = seq(DataSourceError("diam"))
-    with pytest.raises(MirrorError, match="tidak bisa dibatalkan"):
-        resumed(tmp_path, ex, paper_side=0, paper_stop=None)
-    assert len(ex.sent) == 1
+    assert again.held == 0 and again.state == STATE_OK and not kill(tmp_path)
+    assert ex.sent[-1]["client_id"].endswith("-e")  # tidak ada order penutup
 
 
 # ---------------------------------------------------------------------- niat yang tertimpa catatan posisi
@@ -2406,3 +2393,278 @@ def test_stop_terpicu_dengan_posisi_sudah_nol_tetap_menunggu_status_selesai(tmp_
     (row,) = of(tmp_path, "stop_filled")
     assert row["status"] == "FINISHED" and row["held"] == "0"
     assert len(ex.stop_finds) == 3  # tetap bertanya walau posisi sudah nol, sampai FINISHED
+
+
+# ====================================================================== order take profit di bursa
+def tmake(tmp_path, ex=None, **kwargs):
+    """Cermin dengan order stop DAN order take profit bursa aktif."""
+    return smake(tmp_path, ex, use_take_profit=True, **kwargs)
+
+
+def tentry(take_profit=110.0, **kwargs):
+    return {**entry(**kwargs), "take_profit": take_profit}
+
+
+def topened(tmp_path, ex=None, **kwargs):
+    """Posisi LONG 0.010 dengan order stop NEW di 95.0 dan take profit NEW di 110.0."""
+    mirror, ex = tmake(tmp_path, ex, **kwargs)
+    mirror.handle([tentry()])
+    assert mirror.tp is not None and mirror.tp["status"] == "NEW"
+    ex.calls.clear()
+    return mirror, ex
+
+
+def tp_id(mirror):
+    return mirror.tp["client_id"]
+
+
+def tresumed(tmp_path, ex, **kwargs):
+    kwargs.setdefault("use_take_profit", True)
+    kwargs.setdefault("paper_take_profit", 110.0)
+    return resumed(tmp_path, ex, **kwargs)
+
+
+def warned(mirror):
+    return any("PERINGATAN take profit" in line for line in mirror.lines)
+
+
+def test_take_profit_tanpa_order_stop_ditolak(tmp_path):
+    with pytest.raises(ValueError, match="take profit"):
+        make(tmp_path, start=False, use_take_profit=True, tick="0.1")
+
+
+@pytest.mark.parametrize(
+    ("side", "take_profit", "tp_side", "trigger"),
+    [
+        ("LONG", 110.03, "SELL", "110.1"),  # LONG: dibulatkan ke atas (menjauhi harga masuk)
+        ("LONG", 110.0, "SELL", "110.0"),
+        ("SHORT", 89.97, "BUY", "89.9"),  # SHORT: dibulatkan ke bawah
+    ],
+)
+def test_take_profit_dipasang_setelah_stop_dengan_sisi_dan_pembulatan(tmp_path, side, take_profit, tp_side, trigger):
+    mirror, ex = tmake(tmp_path)
+    ex.calls.clear()
+    mirror.handle([tentry(side=side, take_profit=take_profit)])
+    assert ex.calls == ["market_order", "place_stop", "place_take_profit"]
+    (call,) = ex.tp_placed
+    assert call["side"] == tp_side and call["trigger_price"] == trigger and call["symbol"] == "BTCUSDT"
+    assert call["client_id"] == f"nq-{mirror.sid}-{T0}-t" and CLIENT_ID.match(call["client_id"])
+    assert mirror.tp == {"client_id": call["client_id"], "side": tp_side, "trigger": trigger, "status": "NEW"}
+    assert mirror.stop["status"] == "NEW" and mirror.counts["tps_placed"] == 1 and mirror.state == STATE_OK
+    order = kinds(tmp_path)
+    assert order.index("stop") < order.index("tp_intent") < order.index("tp")
+    assert of(tmp_path, "tp_intent")[0]["paper_take_profit"] == take_profit
+    assert mirror.payload()["take_profit"] == mirror.tp and mirror.payload()["use_take_profit"] is True
+
+
+def test_take_profit_tidak_dipasang_bila_dimatikan(tmp_path):
+    mirror, ex = smake(tmp_path)
+    mirror.handle([tentry()])
+    assert "place_take_profit" not in ex.calls and mirror.tp is None and mirror.stop["status"] == "NEW"
+
+
+@pytest.mark.parametrize("take_profit", [float("nan"), None])
+def test_trade_tanpa_take_profit_tidak_memasang_dan_tidak_memperingatkan(tmp_path, take_profit):
+    mirror, ex = tmake(tmp_path)
+    mirror.handle([tentry(take_profit=take_profit)])
+    assert ex.tp_placed == [] and mirror.tp is None and not warned(mirror)
+    assert of(tmp_path, "tp_skipped")[0]["reason"] == "akun paper tidak memakai take profit"
+    assert mirror.counts["tps_failed"] == 0 and mirror.state == STATE_OK
+
+
+def test_take_profit_di_sisi_rugi_stop_tidak_dipasang_dan_hanya_peringatan(tmp_path):
+    mirror, ex = tmake(tmp_path)
+    mirror.handle([tentry(take_profit=94.0)])  # LONG dengan take profit di bawah stop 95.0
+    assert ex.tp_placed == [] and mirror.tp is None and warned(mirror)
+    assert mirror.counts["tps_failed"] == 1 and mirror.state == STATE_OK and mirror.stop["status"] == "NEW"
+
+
+def test_take_profit_tidak_dipasang_bila_stop_tidak_aktif(tmp_path):
+    mirror, ex = tmake(tmp_path)
+    ex.stop_reply = lambda ex, call: (_ for _ in ()).throw(OrderRejected("tolak", code=-1111, status=400))
+    mirror.handle([tentry()])
+    assert ex.tp_placed == [] and mirror.tp is None
+
+
+@pytest.mark.parametrize(("code", "kind"), [(-1111, "tp_rejected"), (-2021, "tp_crossed"), (-4142, "tp_crossed")])
+def test_take_profit_ditolak_hanya_peringatan_dan_stop_tetap(tmp_path, code, kind):
+    mirror, ex = tmake(tmp_path)
+
+    def refuse(ex, call):
+        raise OrderRejected("tolak", code=code, status=400)
+
+    ex.tp_reply = refuse
+    mirror.handle([tentry()])
+    assert mirror.tp is None and mirror.state == STATE_OK and not kill(tmp_path) and warned(mirror)
+    assert mirror.stop["status"] == "NEW" and ex.cancels == []
+    (row,) = of(tmp_path, kind)
+    assert row["code"] == code
+    assert mirror.counts["tps_failed"] == 1 and mirror.counts["tps_placed"] == 0
+
+
+def test_take_profit_bernasib_tidak_jelas_menghentikan_tanpa_menyentuh_stop(tmp_path):
+    mirror, ex = tmake(tmp_path)
+
+    def vanish(ex, call):
+        raise OrderUnknown("putus")
+
+    ex.tp_reply = vanish
+    mirror.handle([tentry()])
+    assert mirror.state == STATE_HALTED and kill(tmp_path)
+    assert ex.cancels == [] and mirror.stop["status"] == "NEW" and len(ex.tp_placed) == 1  # tidak dikirim ulang
+    assert of(tmp_path, "tp_unknown")
+
+
+def test_take_profit_terpicu_membatalkan_stop_dan_keluar_paper_dilewati(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    ex.fire(tp, price=110.0)
+    mirror.handle([exit_()])
+    # Pembatalan take profit dicoba dulu (tidak berbahaya); bursa menjawab sudah selesai, lalu stop dibatalkan.
+    assert ex.calls == ["cancel_stop", "cancel_stop"] and ex.cancels == [tp, stop]
+    assert ex.stops[stop].status == "CANCELED" and ex.stops[tp].status == "FINISHED"
+    assert mirror.held == 0 and mirror.stop is None and mirror.tp is None and mirror.state == STATE_OK
+    assert mirror.counts["tps_fired"] == 1 and mirror.counts["stops_fired"] == 0
+    (row,) = of(tmp_path, "tp_filled")
+    assert row["client_id"] == tp and row["before"] == "0.010" and row["held"] == "0"
+    assert of(tmp_path, "skipped")[-1]["reason"] == "posisi sudah ditutup lebih dulu di bursa (take profit)"
+    assert any("take profit TERPICU" in line for line in mirror.lines)
+
+
+def test_pencocokan_menemukan_take_profit_terpicu(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop = stop_id(mirror)
+    ex.fire(tp_id(mirror), price=110.0)
+    assert mirror.reconcile() is True
+    assert ex.cancels == [stop] and mirror.held == 0 and mirror.stop is None and mirror.tp is None
+    assert "market_order" not in ex.calls and mirror.state == STATE_OK
+
+
+def test_take_profit_selesai_tetapi_posisi_tersisa_berhenti_dan_stop_tetap(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop = stop_id(mirror)
+    ex.fire(tp_id(mirror), close=False)
+    mirror.reconcile()
+    assert mirror.state == STATE_HALTED and kill(tmp_path)
+    assert ex.cancels == [] and ex.stops[stop].status == "NEW"
+
+
+def test_take_profit_terpicu_belum_selesai_berhenti_dan_stop_tetap(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop = stop_id(mirror)
+    ex.fire(tp_id(mirror), status="TRIGGERED", close=False)
+    mirror.reconcile()
+    assert mirror.state == STATE_HALTED and ex.cancels == [] and ex.stops[stop].status == "NEW"
+
+
+def test_stop_terpicu_membatalkan_take_profit(tmp_path):
+    mirror, ex = topened(tmp_path)
+    tp = tp_id(mirror)
+    ex.fire(stop_id(mirror), price=94.9)
+    assert mirror.reconcile() is True
+    assert ex.calls == ["cancel_stop"] and ex.cancels == [tp] and ex.stops[tp].status == "CANCELED"
+    assert mirror.held == 0 and mirror.stop is None and mirror.tp is None and mirror.state == STATE_OK
+    assert of(tmp_path, "tp_cancel")[-1]["client_id"] == tp
+
+
+def test_keluar_sinyal_membatalkan_take_profit_lalu_stop_sebelum_order_penutup(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    mirror.handle([exit_()])
+    assert ex.calls == ["cancel_stop", "cancel_stop", "market_order"] and ex.cancels == [tp, stop]
+    assert ex.stops[tp].status == "CANCELED" and ex.stops[stop].status == "CANCELED"
+    assert ex.sent[-1]["reduce_only"] is True and mirror.held == 0 and mirror.state == STATE_OK
+    assert mirror.stop is None and mirror.tp is None
+
+
+def test_take_profit_yang_tidak_bisa_dibatalkan_saat_keluar_tetap_mengirim_keluar(tmp_path):
+    mirror, ex = topened(tmp_path)
+    tp = tp_id(mirror)
+    ex.cancel_reply = lambda ex, client_id: (_ for _ in ()).throw(DataSourceError("diam"))
+    mirror.handle([exit_()])
+    assert mirror.state == STATE_HALTED and ex.sent[-1]["reduce_only"] is True
+    assert ex.cancels[0] == tp
+
+
+def test_order_bersyarat_sendiri_bukan_order_asing(tmp_path):
+    mirror, ex = topened(tmp_path)
+    assert mirror.reconcile() is True and mirror.state == STATE_OK and mirror.tp_check_error == ""
+
+
+def test_resume_stop_dan_take_profit_masih_aktif_dipakai_tanpa_panggilan(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+    again, _ = tresumed(tmp_path, ex)
+    assert ex.calls == [] and again.state == STATE_OK
+    assert again.stop["client_id"] == stop and again.tp == {
+        "client_id": tp,
+        "side": "SELL",
+        "trigger": "110.0",
+        "status": "NEW",
+    }
+    assert again.counts["tps_placed"] == 0
+    assert of(tmp_path, "start")[-1]["take_profit"] == tp
+
+
+def test_resume_hanya_stop_aktif_take_profit_dipasang_lagi(tmp_path):
+    mirror, ex = topened(tmp_path)
+    old = tp_id(mirror)
+    finish(mirror)
+    ex.stops[old] = dataclasses.replace(ex.stops[old], status="CANCELED")
+    again, _ = tresumed(tmp_path, ex)
+    assert ex.calls == ["place_take_profit"] and again.tp["status"] == "NEW" and again.tp["client_id"] != old
+    assert again.tp["trigger"] == "110.0" and again.state == STATE_OK
+
+
+def test_resume_take_profit_terpicu_selama_mati_membatalkan_stop(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop = stop_id(mirror)
+    finish(mirror)
+    ex.fire(tp_id(mirror), price=110.0)
+    again, _ = tresumed(tmp_path, ex, paper_side=0, paper_stop=None, paper_take_profit=None)
+    assert ex.calls == ["cancel_stop"] and ex.cancels == [stop]
+    assert again.held == 0 and again.stop is None and again.tp is None and again.state == STATE_OK
+
+
+@pytest.mark.parametrize("kwargs", [{"use_take_profit": False}, {"paper_take_profit": 120.0}])
+def test_resume_take_profit_yang_tidak_diminta_lagi_dibatalkan_stop_tetap(tmp_path, kwargs):
+    mirror, ex = topened(tmp_path)
+    stop, old = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+    again, _ = tresumed(tmp_path, ex, **kwargs)
+    assert ex.cancels == [old] and ex.stops[old].status == "CANCELED" and ex.stops[stop].status == "NEW"
+    if kwargs.get("use_take_profit") is False:
+        assert ex.calls == ["cancel_stop"] and again.tp is None
+    else:
+        assert ex.calls == ["cancel_stop", "place_take_profit"] and again.tp["trigger"] == "120.0"
+
+
+def test_resume_posisi_yatim_dengan_take_profit_tidak_membatalkan_apa_pun(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+    sent = len(ex.sent)
+    with pytest.raises(MirrorError) as info:
+        tresumed(tmp_path, ex, paper_side=0, paper_stop=None, paper_take_profit=None)
+    message = str(info.value)
+    assert ex.calls == [] and ex.cancels == [] and len(ex.sent) == sent and kill(tmp_path)
+    assert ex.stops[stop].status == "NEW" and ex.stops[tp].status == "NEW"
+    assert f"order take profit {tp} (SELL di 110.0) masih terpasang di bursa" in message
+    assert of(tmp_path, "orphan")[-1]["take_profit"]["client_id"] == tp
+
+
+def test_resume_tanpa_posisi_membatalkan_take_profit_lalu_stop(tmp_path):
+    mirror, ex = topened(tmp_path)
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    finish(mirror)
+    with (tmp_path / "sesi" / ORDERS_FILE).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"kind": "adopt", "before": "0.010", "after": "0"}) + "\n")
+    ex.position = Decimal(0)
+    again, _ = tresumed(tmp_path, ex, paper_side=0, paper_stop=None, paper_take_profit=None)
+    assert ex.cancels == [tp, stop] and again.tp is None and again.stop is None and again.state == STATE_OK
+
+
+def test_ringkasan_menyebut_take_profit_bursa(tmp_path):
+    mirror, _ = topened(tmp_path)
+    assert any(line.startswith("Take profit bursa:") or "Take profit bursa:" in line for line in mirror.summary_lines())
