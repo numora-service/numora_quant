@@ -53,7 +53,7 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Baris atas | Pilihan sesi, tombol muat ulang daftar, lencana keadaan (Berjalan, Diam, Berhenti, Tidak diketahui), lencana DEMO, lencana KILL |
 | Chart | Candle, volume, Volume Profile dan TPO per hari, Footprint per candle, penanda trade, garis posisi, panel ekuitas dan panel delta di bawahnya |
 | Kartu Sesi & koneksi | Strategi, simbol, timeframe, sumber candle, catatan tracker, keadaan stream |
-| Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, selisih harga (lihat `docs/TESTNET.md`) |
+| Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, order stop di bursa (terpasang di harga berapa dan kapan terakhir dipastikan), selisih harga (lihat `docs/TESTNET.md`) |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
 | Kartu Setting chart | Timeframe chart, jumlah candle, saklar volume, ekuitas, penanda, garis |
 | Kartu Indikator chart | Saklar Volume Profile, TPO, garis POC/VAH/VAL; angka tick per baris dan value area |

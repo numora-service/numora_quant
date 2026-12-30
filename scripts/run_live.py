@@ -20,6 +20,7 @@ dibaca dari environment variable. Cara pakai (dari root repo); angka aturan burs
 
     # 4. Testnet: sesi paper yang tiap masuk dan keluarnya juga dikirim ke Binance Demo Trading (uang mainan).
     #    Butuh BINANCE_TESTNET_API_KEY dan BINANCE_TESTNET_API_SECRET di environment. Panduan: docs/TESTNET.md.
+    #    Tiap posisi yang terisi juga dijaga order stop di bursa; matikan dengan --no-exchange-stop.
     python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_breakout --tf 15 \\
         --max-minutes 120 --hypothesis "..."
 

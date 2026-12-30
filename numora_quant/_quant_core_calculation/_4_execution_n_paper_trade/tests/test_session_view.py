@@ -1844,6 +1844,7 @@ def test_exchange_fields_paper_biasa_tidak_menampilkan_bagian_testnet():
         "exchange_position": "-",
         "exchange_orders": "-",
         "exchange_slip": "-",
+        "exchange_stop": "-",
     }
     assert sv.exchange_fields("bukan blok")["testnet"] == ""
 
@@ -1941,3 +1942,99 @@ def test_sesi_berhenti_menampilkan_keadaan_terakhir(folder):
     set_live(folder, running=False, exchange=block())
     view = sv.load_view(folder, now=beat_time(folder) + 10_000)
     assert sv.display_fields(view)["account"]["exchange_state"].startswith("Sesi tidak berjalan")
+
+
+# ---------------------------------------------------------------------- order stop di bursa
+def guard(status="NEW", side="SELL", trigger="95.0"):
+    return {"client_id": "nq-ab-1-s", "side": side, "trigger": trigger, "status": status}
+
+
+def stop_text(**changes):
+    return sv.exchange_fields(block(**changes))["exchange_stop"]
+
+
+@pytest.mark.parametrize(("side", "way"), [("SELL", "jual"), ("BUY", "beli")])
+def test_exchange_stop_terpasang_menyebut_arah_dan_harga(side, way):
+    text = stop_text(use_stop=True, stop=guard(side=side))
+    assert text == f"Terpasang: {way} seluruh posisi bila harga menyentuh {sv._amount('95.0')}"
+
+
+def test_exchange_stop_terpasang_dan_dipastikan_menyebut_waktu_wita():
+    text = stop_text(use_stop=True, stop=guard(), stop_checked_ms=T0 + MINUTE)
+    assert text.endswith(f", dipastikan {sv.wita(T0 + MINUTE)}")
+    assert text.startswith("Terpasang: jual")
+
+
+def test_exchange_stop_pengecekan_terakhir_gagal_tidak_pasti():
+    text = stop_text(use_stop=True, stop=guard(), stop_checked_ms=T0, stop_check_error="bursa tidak bisa ditanya")
+    assert text == (
+        f"TIDAK PASTI: terpasang: jual seluruh posisi bila harga menyentuh {sv._amount('95.0')} menurut catatan, "
+        "tetapi pengecekan terakhir gagal"
+    )
+    assert "dipastikan" not in text
+
+
+@pytest.mark.parametrize("status", ["UNKNOWN", "MISMATCH", "TRIGGERING", "TRIGGERED"])
+def test_exchange_stop_berstatus_lain_tidak_pasti(status):
+    assert stop_text(use_stop=True, stop=guard(status=status)) == (
+        f"TIDAK PASTI: order stop berstatus {status}; periksa akun testnet"
+    )
+
+
+@pytest.mark.parametrize("status", [None, ""])
+def test_exchange_stop_tanpa_status_tidak_diketahui(status):
+    assert stop_text(use_stop=True, stop=guard(status=status)) == (
+        "TIDAK PASTI: order stop berstatus tidak diketahui; periksa akun testnet"
+    )
+
+
+def test_exchange_stop_sesi_lama_tanpa_kunci_use_stop():
+    assert stop_text() == "Tidak dipakai: sesi ini dibuat sebelum order stop di bursa ada"
+    # Sesi lama tidak punya hitungan order stop: akhiran hitungan tidak ditambahkan walau ada angka aneh.
+    assert stop_text(stops_placed=2) == "Tidak dipakai: sesi ini dibuat sebelum order stop di bursa ada"
+
+
+def test_exchange_stop_dimatikan():
+    assert stop_text(use_stop=False, stop=None) == (
+        "Dimatikan (--no-exchange-stop): posisi testnet tanpa pelindung bila program mati"
+    )
+
+
+def test_exchange_stop_tidak_ada_padahal_posisi_dipegang():
+    assert stop_text(use_stop=True, stop=None, held="-0.010") == (
+        "TIDAK ADA padahal posisi masih dipegang; periksa akun testnet"
+    )
+
+
+@pytest.mark.parametrize("held", ["0", "0.000", "-0", None])
+def test_exchange_stop_tanpa_posisi(held):
+    assert stop_text(use_stop=True, stop=None, held=held) == "Tidak ada posisi, jadi tidak ada order stop"
+
+
+@pytest.mark.parametrize(
+    ("placed", "fired", "suffix"),
+    [
+        (2, 1, ". Sesi jalan ini: 2 dipasang, 1 terpicu"),
+        (0, 1, ". Sesi jalan ini: 0 dipasang, 1 terpicu"),
+        (3, 0, ". Sesi jalan ini: 3 dipasang, 0 terpicu"),
+        (0, 0, ""),
+        ("rusak", None, ""),
+    ],
+)
+def test_exchange_stop_hitungan_sesi_jalan_ini(placed, fired, suffix):
+    text = stop_text(use_stop=True, stop=None, held="0", stops_placed=placed, stops_fired=fired)
+    assert text == "Tidak ada posisi, jadi tidak ada order stop" + suffix
+
+
+def test_exchange_stop_hitungan_ditambahkan_ke_teks_terpasang():
+    text = stop_text(use_stop=True, stop=guard(), stop_checked_ms=T0, stops_placed=1)
+    assert text.endswith(f", dipastikan {sv.wita(T0)}. Sesi jalan ini: 1 dipasang, 0 terpicu")
+
+
+def test_exchange_stop_testnet_tanpa_blok_dan_paper_biasa_kosong():
+    assert sv.exchange_fields(None, testnet=True)["exchange_stop"] == "-"
+    assert sv.exchange_fields(None)["exchange_stop"] == "-"
+
+
+def test_exchange_stop_bukan_dict_diperlakukan_tidak_ada():
+    assert stop_text(use_stop=True, stop="NEW", held="0.010").startswith("TIDAK ADA padahal posisi")
