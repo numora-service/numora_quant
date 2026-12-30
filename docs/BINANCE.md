@@ -306,3 +306,16 @@ Profile membacanya tanpa perubahan.
 - Arsip harian biasanya baru terbit keesokan harinya. Arsip yang belum terbit dilaporkan sebagai
   "arsip belum terbit" dan candle-nya dihitung sebagai gap; ambil sisanya lewat `--source rest`.
 - Timeframe di atas 1d belum didukung penulisnya.
+
+## Riwayat funding USD-M (diperiksa 30 Desember 2026)
+
+- [Get Funding Rate History](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#get-funding-rate-history):
+  `GET /fapi/v1/fundingRate` publik, parameter `symbol`, `startTime`, `endTime` (ms UTC, kedua batas termasuk),
+  `limit` (bawaan 100, maksimum 1000). Tanpa kedua batas waktu, dokumentasi menyebut 200 terakhir.
+  Urutan naik. Bobot IP dinyatakan sebagai kuota: sampai 200 baris berbagi 500 permintaan per 5 menit per IP
+  dengan `/fapi/v1/fundingInfo`; di atas 200 dibatasi 100 per 5 menit per IP. Pengunduh memakai 200 baris dan
+  jeda 0,8 detik antarhalaman, di samping pembatasan klien REST. Permintaan sampel dari sandbox ditolak HTTP 451.
+- [Arsip resmi bulanan](https://data.binance.vision/?prefix=data/futures/um/monthly/fundingRate/BTCUSDT/):
+  [ZIP April 2026](https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2026-04.zip)
+  dapat diakses. CSV berisi `calc_time`, `funding_interval_hours`, `last_funding_rate`, tanpa harga mark.
+  Pengunduh memeriksa SHA-256 terhadap berkas pendamping `.CHECKSUM`. Lihat [panduan funding](DATA_FUNDING.md).

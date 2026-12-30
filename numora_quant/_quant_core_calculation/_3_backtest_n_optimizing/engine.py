@@ -10,8 +10,8 @@ Aturan waktunya, supaya tidak ada yang melihat masa depan:
 4. Setiap order, termasuk penutup posisi, lewat `RiskEngine.evaluate` yang sama dengan yang nanti dipakai
    live engine. Biaya dan slippage diambil dari `RiskConfig`, jadi angkanya satu sumber.
 
-Yang tidak dimodelkan: pengisian sebagian, antrean order limit, likuidasi, dan funding yang sebenarnya
-(hanya tarif tetap lewat `funding_rate_8h`).
+Yang tidak dimodelkan: pengisian sebagian, antrean order limit, dan likuidasi.
+Funding historis memakai waktu dan tarif asli, tetapi harga nominalnya pendekatan dari candle.
 """
 
 from __future__ import annotations
@@ -76,11 +76,14 @@ class BacktestConfig:
         bar_ms: Panjang satu candle (milidetik). Kosong = ditebak dari selisih waktu buka terkecil.
         max_hold_bars: Posisi ditutup di harga buka setelah dipegang sebanyak ini candle. Kosong = tanpa batas.
         funding_rate_8h: Tarif funding tetap per 8 jam (0,0001 = 0,01%). Positif = LONG membayar. Bawaan 0:
-            funding TIDAK dihitung, karena data funding historis belum ada di store.
+            funding TIDAK dihitung bila tidak ada riwayat.
         close_at_end: Posisi yang masih terbuka di candle terakhir ditutup di harga tutupnya, dengan biaya.
         holdout: Rentang holdout yang dijaga.
         permit: Izin memakai holdout dari `TestTracker.open_holdout`.
         strategy_id: Nama strategi untuk jurnal.
+        funding_events: Pasangan (ms UTC, tarif desimal) terurut, menggantikan tarif tetap.
+            Hanya kejadian pada (masuk, keluar] yang dihitung, sebelum order pada waktu yang sama.
+        funding_sha256: Sidik berkas sumber dari read_funding, untuk reproduksi. Kosong bila deret dibuat sendiri.
     """
 
     filters: SymbolFilters
@@ -94,6 +97,8 @@ class BacktestConfig:
     holdout: HoldoutPolicy | None = PROJECT_HOLDOUT
     permit: HoldoutPermit | None = None
     strategy_id: str = ""
+    funding_events: tuple[tuple[int, float], ...] | None = None
+    funding_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.initial_equity) or self.initial_equity <= 0:
@@ -104,6 +109,11 @@ class BacktestConfig:
             raise ValueError("bar_ms harus lebih dari 0")
         if not math.isfinite(self.funding_rate_8h):
             raise ValueError("funding_rate_8h harus angka")
+        previous = -1
+        for stamp, rate in self.funding_events or ():
+            if not isinstance(stamp, int) or stamp <= previous or not math.isfinite(rate):
+                raise ValueError("Waktu funding harus naik dalam ms tanpa ganda dan tarif harus terhingga.")
+            previous = stamp
 
 
 @dataclass
@@ -226,6 +236,19 @@ def run_backtest(bars: pd.DataFrame, signals: pd.DataFrame, config: BacktestConf
     rejections: Counter[str] = Counter()
     entry_signals = 0
     ignored = 0
+    history = config.funding_events
+    cursor = 0
+
+    def settle(until: int, price: float) -> None:
+        """Proses sekali tiap kejadian sampai batas inklusif, tanpa memakai harga setelah kejadian."""
+        nonlocal cursor, cash
+        assert history is not None
+        while cursor < len(history) and history[cursor][0] <= until:
+            if pos is not None:
+                paid = pos.side * pos.qty * price * history[cursor][1]
+                pos.funding += paid
+                cash -= paid
+            cursor += 1
 
     def close_position(i: int, time_ms: int, ref: float, reason: str) -> None:
         nonlocal cash, pos
@@ -289,7 +312,11 @@ def run_backtest(bars: pd.DataFrame, signals: pd.DataFrame, config: BacktestConf
         price_open = opens[i]
 
         # Funding untuk posisi yang dibawa dari candle sebelumnya.
-        if pos is not None and config.funding_rate_8h != 0.0 and i > 0:
+        if history is not None:
+            if i and t_open > times[i - 1] + bar_ms:
+                settle(t_open - 1, closes[i - 1])  # sela tanpa candle: hanya harga tutup lalu yang diketahui
+            settle(t_open, price_open)
+        elif pos is not None and config.funding_rate_8h != 0.0 and i > 0:
             events = _funding_events(times[i - 1], t_open)
             if events > 0:
                 paid = events * config.funding_rate_8h * pos.qty * price_open * pos.side
@@ -343,6 +370,17 @@ def run_backtest(bars: pd.DataFrame, signals: pd.DataFrame, config: BacktestConf
                     else:
                         for reason in decision.reasons or ("UNKNOWN",):
                             rejections[reason] += 1
+
+        # Stop/target dicatat pada t_close. Bila sudah melewati stop atau target saat buka, posisi efektif
+        # keluar saat buka, jadi tidak menanggung funding sesudahnya.
+        if history is not None:
+            gap_exit = (
+                pos is not None
+                and i > pos.entry_index
+                and (pos.side * (price_open - pos.stop) <= 0 or pos.side * (price_open - pos.take_profit) >= 0)
+            )
+            if not gap_exit:
+                settle(t_close, price_open)
 
         # 2. Stop dan take profit di dalam candle ini. Stop didahulukan.
         if pos is not None:

@@ -159,6 +159,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     t.add_argument(
+        "--no-exchange-take-profit",
+        action="store_true",
+        help=(
+            "Jangan pasang order take profit di bursa. Bawaan: bila trade punya take profit, satu order "
+            "TAKE_PROFIT_MARKET dipasang di harga take profit akun paper setelah order stop aktif. Take profit yang "
+            "gagal dipasang hanya peringatan; order stop tetap terpasang. Mati bersama --no-exchange-stop"
+        ),
+    )
+    t.add_argument(
         "--reconcile-seconds",
         type=float,
         default=60.0,
@@ -856,6 +865,8 @@ def _paper_session(
         raise ValueError("--adopt-position hanya untuk --mode testnet bersama --resume")
     if args.no_exchange_stop and not testnet:
         raise ValueError("--no-exchange-stop hanya untuk --mode testnet")
+    if args.no_exchange_take_profit and not testnet:
+        raise ValueError("--no-exchange-take-profit hanya untuk --mode testnet")
     if not args.session or not args.session.strip():
         raise ValueError(f"--mode {args.mode} butuh --session NAMA")
     if args.heartbeat_seconds < 0:
@@ -911,6 +922,7 @@ def _paper_session(
             out=out,
             tick=config.filters.tick_size,
             use_stop=not args.no_exchange_stop,
+            use_take_profit=not args.no_exchange_stop and not args.no_exchange_take_profit,
         )
         mirrors.append(mirror)
     label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"
@@ -930,6 +942,7 @@ def _paper_session(
                 paper_side=paper_side,
                 paper_qty=paper_qty,
                 paper_stop=None if held is None else held["stop"],
+                paper_take_profit=None if held is None else held.get("take_profit"),
             )
         store.log("resume", int(clock() * 1000), **loaded)
         out(
@@ -1104,8 +1117,12 @@ def _paper_session(
             out(
                 f"PERHATIAN: posisi {mirror.held} {args.symbol} masih terbuka di akun testnet. Order stop di "
                 f"{guard['trigger']} (aktif pada pengecekan terakhir) tetap hidup di bursa selama program mati; "
-                "take profit dan sinyal keluar "
-                "strategi TIDAK jalan. Lanjutkan sesi dengan --resume, atau tutup sendiri di Binance Demo Trading."
+                + (
+                    f"take profit di {mirror.tp['trigger']} juga tetap hidup; sinyal keluar strategi TIDAK jalan. "
+                    if mirror.tp is not None and mirror.tp["status"] == "NEW"
+                    else "take profit dan sinyal keluar strategi TIDAK jalan. "
+                )
+                + "Lanjutkan sesi dengan --resume, atau tutup sendiri di Binance Demo Trading."
             )
         else:
             out(
@@ -1113,9 +1130,12 @@ def _paper_session(
                 "order stop yang dipastikan aktif di bursa. Lanjutkan sesi dengan --resume, atau tutup sendiri di "
                 "Binance Demo Trading."
             )
-    elif mirror is not None and mirror.stop is not None:
+    elif mirror is not None and (mirror.stop is not None or mirror.tp is not None):
+        guard = mirror.stop if mirror.stop is not None else mirror.tp
+        assert guard is not None
+        kind = "stop" if guard is mirror.stop else "take profit"
         out(
-            f"PERHATIAN: catatan sesi tidak memegang posisi, tetapi order stop {mirror.stop['client_id']} belum "
+            f"PERHATIAN: catatan sesi tidak memegang posisi, tetapi order {kind} {guard['client_id']} belum "
             "dipastikan batal dan mungkin masih ada di akun testnet. Lanjutkan sesi dengan --resume (order itu "
             "dibatalkan saat mulai), atau batalkan sendiri di Binance Demo Trading."
         )

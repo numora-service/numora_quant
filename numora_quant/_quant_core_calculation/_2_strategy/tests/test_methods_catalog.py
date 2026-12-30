@@ -12,7 +12,7 @@ from numora_quant._quant_core_calculation._2_strategy.strategies import STRATEGY
 
 REPO = Path(__file__).resolve().parents[4]
 BASE = mc.get_method("tsmom")
-PLANNED = mc.get_method("pbo")
+PLANNED = mc.get_method("carry_basis")
 
 
 def changed(spec: mc.MethodSpec = BASE, **fields: object) -> mc.MethodSpec:
@@ -66,13 +66,21 @@ def test_metode_tick_dan_opsi_berstatus_blocked_dan_tidak_menunjuk_kode():
         assert m.status == mc.STATUS_BLOCKED and m.blocker and not m.modules and not m.tests and not m.strategy
 
 
-def test_tier_1_hanya_berisi_metode_tersedia_atau_rencana():
-    assert {m.status for m in mc.METHODS if m.tier == 1} == {mc.STATUS_AVAILABLE, mc.STATUS_PLANNED}
-    assert [m.key for m in mc.METHODS if m.tier == 1 and m.status == mc.STATUS_PLANNED] == ["pbo"]
+def test_tier_1_dan_2_semuanya_tersedia():
+    assert {m.status for m in mc.METHODS if m.tier in (1, 2)} == {mc.STATUS_AVAILABLE}
+    assert [m.key for m in mc.METHODS if m.status == mc.STATUS_PLANNED] == ["carry_basis"]
 
 
-def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya():
-    assert "BELUM" in mc.get_method("garch").limits
+@pytest.mark.parametrize("key", ["garch", "pbo", "wasserstein_profile"])
+def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya(key):
+    assert "BELUM dinilai pada data asli" in mc.get_method(key).limits
+
+
+def test_carry_basis_punya_data_funding_tetapi_belum_ada_strategi():
+    m = mc.get_method("carry_basis")
+    assert m.status == mc.STATUS_PLANNED and not m.strategy and not m.modules
+    assert "Strategi carry belum ditulis" in m.blocker and "sudah ada" in m.data
+    assert "BELUM dijalankan ulang" in m.limits and m.doc == "docs/DATA_FUNDING.md"
 
 
 def test_meta_labeling_menyebut_catatan_uji_dan_hasilnya():
@@ -139,7 +147,7 @@ def test_tiap_status_selain_tersedia_wajib_punya_penghalang(status):
 # ---------------------------------------------------------------------- teks untuk layar
 def test_ringkasan_menjumlah_per_status():
     s = mc.summary_fields()
-    assert s == {"total": "17", "available": "9", "planned": "2", "needs_data": "3", "blocked": "3"}
+    assert s == {"total": "17", "available": "11", "planned": "1", "needs_data": "2", "blocked": "3"}
     assert sum(int(s[k]) for k in ("available", "planned", "needs_data", "blocked")) == int(s["total"])
 
 

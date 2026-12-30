@@ -41,6 +41,7 @@ from .live_profile import DEFAULT_VA_PERCENT, ProfileError, clean_base_cached, d
 from .trade_flow import DEFAULT_RATIO, MAX_CANDLES, MAX_ROWS_PER_CANDLE, FlowError, clean_minute, footprints
 
 MINUTE_MS = 60_000
+DAY_MS = 86_400_000
 WITA_OFFSET_SECONDS = 8 * 3600
 DEFAULT_MAX_BARS = 500
 MAX_BARS_LIMIT = 5000
@@ -841,6 +842,61 @@ def signature(directory: str | Path) -> str:
     return "|".join(str(_stamp(folder / name)) for name in names)
 
 
+def _session_ohlc(rows: list[Row], forming: Mapping[str, Any] | None) -> Row:
+    """Ringkasan OHLC sesi UTC berjalan dari seluruh candle utuh (SEBELUM dipotong `max_bars`).
+
+    `has_session_open` hanya True bila candle tepat pukul 00.00 UTC (= 08.00 WITA) ada di sumber.
+    Bila tidak ada (mis. sesi dimulai tengah hari), harga buka tidak ditebak.
+    """
+    items: list[tuple[int, float, float, float]] = []
+    combined: list[Mapping[str, Any]] = list(rows)
+    if forming is not None:
+        combined.append(forming)
+    for row in combined:
+        open_time = row.get("open_time")
+        if not isinstance(open_time, (int, float)) or isinstance(open_time, bool):
+            continue
+        o = _number(row.get("open"))
+        h = _number(row.get("high"))
+        lo = _number(row.get("low"))
+        if o is None or h is None or lo is None:
+            continue
+        items.append((int(open_time), o, h, lo))
+    if not items:
+        return {
+            "session_date": None,
+            "has_session_open": False,
+            "open_price": None,
+            "high_price": None,
+            "low_price": None,
+            "candle_count": 0,
+        }
+    items.sort(key=lambda item: item[0])
+    latest_ts = items[-1][0]
+    day_start = (latest_ts // DAY_MS) * DAY_MS
+    day_end = day_start + DAY_MS
+    day_items = [item for item in items if day_start <= item[0] < day_end]
+    session_date = datetime.fromtimestamp(latest_ts / 1000.0, tz=UTC).strftime("%Y-%m-%d")
+    has_open = bool(day_items) and day_items[0][0] == day_start
+    if not has_open:
+        return {
+            "session_date": session_date,
+            "has_session_open": False,
+            "open_price": None,
+            "high_price": None,
+            "low_price": None,
+            "candle_count": len(day_items),
+        }
+    return {
+        "session_date": session_date,
+        "has_session_open": True,
+        "open_price": day_items[0][1],
+        "high_price": max(item[2] for item in day_items),
+        "low_price": min(item[3] for item in day_items),
+        "candle_count": len(day_items),
+    }
+
+
 def load_view(
     directory: str | Path,
     *,
@@ -907,6 +963,8 @@ def load_view(
         price = float(bars[-1]["close"])
 
     forming = live.get("forming") if live and isinstance(live.get("forming"), dict) else None
+    minute = live.get("forming_base") if live and isinstance(live.get("forming_base"), dict) else None
+    cleaned_base: list[Row] | None = None
     chart_note = ""
     if source == SOURCE_BARS:
         closed, running, dropped = build_candles(bars, forming, tf_ms=tf_ms, chart_ms=chart_ms, equity_mark=equity_mark)
@@ -916,19 +974,18 @@ def load_view(
         # terakhir di dalamnya; baris lama tanpa catatan itu memakai candle strategi terakhir yang sudah tutup.
         base_rows = _cached(folder / "base.jsonl", _parse_lines, None) or []
         base_ms = base_minutes * MINUTE_MS
-        cleaned = clean_base_cached(base_rows)
-        minute = live.get("forming_base") if live and isinstance(live.get("forming_base"), dict) else None
+        cleaned_base = clean_base_cached(base_rows)
         closed, running, dropped = _base_candles(
-            cleaned, minute, base_ms=base_ms, chart_ms=chart_ms, max_bars=max_bars, equity_mark=equity_mark
+            cleaned_base, minute, base_ms=base_ms, chart_ms=chart_ms, max_bars=max_bars, equity_mark=equity_mark
         )
         steps = _equity_steps(bars, tf_ms)
         for candle in closed:
             if candle["equity"] is None:
                 candle["equity"] = _equity_at(steps, candle["open_time"] + chart_ms)
-        if running is not None and running["equity"] is None and cleaned:
+        if running is not None and running["equity"] is None and cleaned_base:
             # Candle berjalan tanpa nilai langsung (tidak ada candle dasar berjalan): pakai catatan sampai candle
             # dasar terakhir yang BENAR-BENAR ada, bukan sampai ujung candle chart yang belum tercapai.
-            running["equity"] = _equity_at(steps, int(cleaned[-1]["open_time"]) + base_ms)
+            running["equity"] = _equity_at(steps, int(cleaned_base[-1]["open_time"]) + base_ms)
         member = "candle dasar"
         if live and live.get("running") and "forming_base" not in live:
             chart_note = (
@@ -936,6 +993,10 @@ def load_view(
                 "ini: chart baru bertambah tiap candle dasar tutup. Jalankan ulang sesinya dengan --resume (sesi "
                 "demo: mulai demo baru)."
             )
+    if cleaned_base:
+        session_ohlc = _session_ohlc(cleaned_base, minute if minute is not None else forming)
+    else:
+        session_ohlc = _session_ohlc(bars, forming)
     if dropped:
         text = f"{dropped} candle chart dibuang karena {member} di dalamnya tidak lengkap."
         chart_note = f"{text} {chart_note}".strip()
@@ -994,6 +1055,7 @@ def load_view(
         "has_base": has_base,
         "candles": closed,
         "forming": running,
+        "session_ohlc": session_ohlc,
         "dropped_candles": dropped,
         "chart_note": chart_note,
         "profiles": profiles,

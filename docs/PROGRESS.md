@@ -339,7 +339,8 @@ Keputusan dan asumsi M4 (perlu dikonfirmasi pemilik):
 Belum ada atau belum terverifikasi:
 
 - Funding tidak dihitung (bawaan 0) karena data funding historis belum ada di store. Untuk posisi yang
-  dibawa berhari-hari, hasil backtest terlalu optimis atau terlalu pesimis sebesar funding itu.
+  dibawa berhari-hari, hasil backtest terlalu optimis atau terlalu pesimis sebesar funding itu. (Diperbarui 30 Des 2026 sore:
+  data funding dan `--funding historical` sudah ada; catatan sampai T000019 tetap tanpa funding.)
 - Drawdown dan batas rugi harian hanya diamati di tutup candle, bukan di dalam candle. Order selalu dianggap
   terisi penuh di harga buka dengan slippage tetap; tidak ada antrean, likuiditas, atau likuidasi.
 - Target terisi di harga target dikurangi slippage (dianggap order market saat tersentuh), bukan order limit.
@@ -1350,6 +1351,98 @@ dijalankan satu kali pada data 1 Jan 2020 sampai 30 Apr 2026. Holdout tidak dibu
   dibatalkan) untuk menjelaskan sebabnya. Itu bukan penilaian kinerja dan tidak menambah hitungan.
 - Tidak ada pengaturan yang diubah lalu dijalankan ulang.
 
+## Funding historis, Wasserstein pada profile, PBO (30 Des 2026 sore)
+
+Dasar: jawaban pemilik (ae) "lakukan semuanya". Cabang `feat/funding-tier2`, di atas PR #34.
+
+### Yang selesai
+
+- Riwayat funding BTCUSDT USD-M: `io/funding_store.py` (unduh dari arsip data.binance.vision atau REST, tanpa
+  kunci; simpan ke `_offline_data/BTCUSDT/futures/funding/funding.parquet`; baca dengan pemeriksaan waktu ganda,
+  mundur, dan lubang) dan `scripts/sync_funding.py` (menolak rentang holdout kecuali dibuka dan dicatat).
+- Diunduh dari sandbox lewat arsip Vision (REST ditolak 451 dari sandbox): 6.936 kejadian, 1 Jan 2020 00.00 UTC
+  sampai 30 Apr 2026 16.00 UTC, tidak ada lubang terdeteksi, kolom harga mark kosong (arsip tidak memuatnya).
+  Rata-rata 0,0111% per 8 jam (setahun sederhana 12,17%), 85,8% kejadian positif; per tahun: 2020 17,19%,
+  2021 30,61%, 2022 4,16%, 2023 7,87%, 2024 11,92%, 2025 5,13%, 2026 (sampai 30 Apr) 0,38%. Berkas 102 KB
+  ikut di-commit (SHA-256 `cc80a5da...f85858`) supaya sidik di catatan pengujian bisa dicocokkan.
+- Mesin backtest: `BacktestConfig.funding_events` (waktu dan tarif sebenarnya). CLI `--funding
+  {none,fixed,historical}`. Catatan menyimpan mode, jumlah kejadian, rentang, dan dua sidik SHA-256;
+  `--rearchive` menolak bila berkas funding hilang atau berubah. Tanpa funding, hasil mesin identik bit demi
+  bit dengan sebelumnya (diperiksa peninjau).
+- `methods/wasserstein_profile.py`: profile volume per sesi dinormalkan (harga ke 0 sampai 1, volume ke
+  jumlah 1), jarak Wasserstein-1, matriks jarak, sesi lampau paling mirip, dan ukuran "tidak biasa" dengan
+  persentil. Semua hanya memakai sesi sebelum tanggal sasaran.
+- `_3_backtest_n_optimizing/pbo.py`: PBO lewat CSCV (Bailey dkk., 2017), termasuk kemiringan penurunan.
+- Katalog: `pbo` dan `wasserstein_profile` menjadi TERSEDIA (keduanya menulis "BELUM dinilai pada data asli"),
+  `carry_basis` dari BUTUH DATA menjadi RENCANA, penghalang `hrp_markowitz` diperbarui (arsip kurva modal
+  sudah ada sejak PR #33). Jumlah: tersedia 11, rencana 1, butuh data 2, blocked 3.
+- Dokumen: `docs/DATA_FUNDING.md` (baru), `docs/METHOD_LIBRARY.md` (bagian "Tier 2 dan data funding"),
+  `docs/BACKTEST.md`, `docs/BINANCE.md`.
+
+### Yang TIDAK dilakukan
+
+- Tidak ada pengujian strategi. Wasserstein dan PBO tidak dijalankan pada data asli; strategi lama tidak
+  dijalankan ulang dengan funding. Hitungan tracker tetap 2.640 (19 catatan).
+- Strategi carry belum ditulis: butuh dua kaki (futures dan spot) yang belum didukung mesin backtest.
+- PBO untuk pengujian lama belum bisa dihitung: arsip hanya menyimpan kurva modal kombinasi terpilih.
+- Belum ada tampilan layar untuk Wasserstein, PBO, maupun funding.
+
+### Batasan yang perlu diketahui
+
+- Pembayaran funding di backtest = arah x jumlah unit x harga BUKA candle x tarif. Bursa memakai harga mark;
+  selisihnya kecil tetapi tidak nol. Saat jeda antarcandle dipakai harga tutup terakhir.
+- Pemeriksaan lubang funding bersifat heuristik (jarak melebihi median). Perubahan jadwal funding bisa memicu
+  peringatan palsu atau menyamarkan lubang pendek.
+- Unduhan ulang di mesin lain bisa menghasilkan berkas parquet dengan byte berbeda (versi pyarrow) walau isinya
+  sama; sidik deret kejadian (`funding_events_sha256`) tetap sama, sidik berkas bisa berbeda. Karena itu berkas
+  hasil unduhan ini yang di-commit.
+
+## Volatilitas ML di halaman Execution dan take profit di bursa (30 Des 2026 sore)
+
+Dasar: jawaban pemilik (ae) "lakukan semuanya" (sisa M7: tampilan ML), (t) take profit di bursa "yes", (p)
+posisi yatim tidak ditutup otomatis, (s) pemicu stop = harga stop paper apa adanya. Cabang
+`feat/execution-ml-tp`, di atas PR funding dan tier 2.
+
+### Yang selesai
+
+- `_4_execution_n_paper_trade/ml_view.py` (hitungan murni): membaca perkiraan volatilitas yang SUDAH tersimpan
+  (`forecasts.parquet` dari M5, lalu `result.parquet` dari tab ML) untuk SATU sesi berjalan. Tidak melatih ulang,
+  tidak memakai jaringan, menolak tanggal holdout. Status: Tersedia, Perkiraan usang, Belum ada berkas, Berkas
+  rusak, Rentang holdout, Awal session tidak ada.
+- Kartu "Indikator chart" kini punya dua sub-tab: "Profil harian" (isi lama, tidak diubah) dan "Volatilitas ML"
+  (tebakan range, "sudah X% dari tebakan", batas atas gerak 90%, rezim HMM bila tersimpan, berkas dan umurnya,
+  saklar "Garis batas gerak (bukan target)", lalu kegunaan, cara baca, batasan). Jumlah kartu tetap 6.
+- `session_view.load_view` mengisi `session_ohlc` (OHLC satu hari UTC utuh sebelum dipotong `max_bars`), supaya
+  harga buka 08.00 WITA tetap benar walau jendela chart pendek.
+- Take profit di bursa (testnet): `place_take_profit` (`TAKE_PROFIT_MARKET`, `closePosition=true`), dipasang
+  hanya sesudah order stop dipastikan aktif; pemicu dibulatkan menjauhi harga masuk. Bisa dimatikan dengan
+  `--no-exchange-take-profit`. Order stop tidak pernah dibatalkan karena alur take profit gagal.
+- Posisi yatim saat `--resume`: tidak ada order yang dikirim; cermin berhenti, file `KILL` ditulis, layar
+  menulis langkah manualnya (tutup sendiri di Binance Demo Trading, hapus `KILL`, `--resume --adopt-position`).
+- Pemicu stop di bursa memakai harga stop akun paper apa adanya (sudah begitu; kini tertulis sebagai keputusan).
+
+### Uji browser (sandbox, sesi `demo` dengan candle buatan)
+
+- Enam kartu: Sesi & koneksi, Akun & posisi, Risiko & tombol darurat, Setting chart, Indikator chart, Order flow.
+- Data asli: `result.parquet` terakhir berisi tebakan untuk sesi 27 Des 2026, jadi status "Perkiraan usang",
+  semua angka "-", dan saklar garis yang dinyalakan tidak menggambar apa pun. Garis Masuk dan Stop serta Volume
+  Profile dan TPO tetap tampil.
+- Jalur "Tersedia" diuji dengan satu berkas `forecasts.parquet` BUATAN (tebakan 4%, batas 5,8%) yang dihapus
+  sesudah uji: tebakan 4,00% (3.293,79), "sudah 87% dari tebakan (3,48% / 2.865,71)", batas 77.568,85 sampai
+  87.120,86, cocok dengan hitungan tangan dari harga buka sesi 82.344,86. Garis batas atas muncul dengan label
+  "Batas atas gerak ML (bukan target)"; garis posisi tidak terganggu.
+- Temuan: garis batas tidak memperlebar skala harga, jadi batas yang berada di luar rentang tampil tidak
+  terlihat sampai chart digeser (dicatat di `docs/LIVE_UI.md`).
+
+### Yang TIDAK dilakukan dan batasan
+
+- Tidak ada sesi testnet yang dijalankan dan tidak ada order yang dikirim ke Binance dari sandbox; alur take
+  profit hanya diuji dengan bursa tiruan. Urutan status nyata Binance saat pasangan order `closePosition`
+  dibatalkan belum terverifikasi.
+- Tidak ada pengujian strategi; hitungan tracker tetap 2.640 (19 catatan). Holdout tidak dibuka.
+- Perkiraan volatilitas tidak diperbarui otomatis; berkas harus dibuat ulang dari tab ML atau skrip M5.
+- Batas conformal tidak dipakai (gagal lulus penilaian M5).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1432,6 +1525,12 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Pembanding acak dan meta-labeling (30 Des 2026 siang): tiga pengujian strategi dijalankan (T000017,
   T000018, T000019) pada data 1 Jan 2020 sampai 30 Apr 2026. Hitungan naik dari 2.637 menjadi 2.640 (19
   catatan); keluarga `setup 1 jam` dari 7 menjadi 9, `pembanding acak` dari 1 menjadi 2. Holdout tidak dibuka.
+- Funding, Wasserstein, PBO (30 Des 2026 sore): tidak ada pengujian strategi; hitungan tetap 2.640 (19
+  catatan). Data funding yang diunduh berakhir 30 Apr 2026 16.00 UTC; `sync_funding.py` menolak rentang holdout.
+  Holdout tidak dibuka. Ringkasan funding per tahun adalah angka deskriptif, bukan hasil strategi.
+- Volatilitas ML di Execution dan take profit bursa (30 Des 2026 sore): tidak ada pengujian strategi dan tidak
+  ada sesi testnet; hitungan tetap 2.640. Tampilan ML menolak tanggal holdout. Satu berkas perkiraan buatan
+  dipakai untuk uji tampilan lalu dihapus; tidak ada angka darinya yang dipakai untuk menilai apa pun.
 
 ## Keputusan
 
@@ -1663,3 +1762,17 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    keluarga `setup 1 jam` (sekarang 9). Pertanyaan (ai): skor komposit menaruh `meta_tsmom` di peringkat 1
    walau 17 dari 21 jendela ujinya kosong; cukup peringatan (sekarang), atau strategi semacam itu diturunkan
    ke bawah / skornya dikali porsi jendela yang berdagang?
+20. Funding, Wasserstein, PBO (30 Des 2026 sore): pemilik review dan merge PR-nya sesudah PR #33 dan #34.
+   Di mesin sendiri: `git pull` (berkas funding ikut), lalu bila ingin memperbarui: `python
+   scripts/sync_funding.py`. Pertanyaan (aj): strategi lama (`tsmom`, `donchian_breakout`) dijalankan ulang
+   dengan `--funding historical`? Itu pengujian baru (menambah hitungan keluarga `setup 1 jam`, sekarang 9) dan
+   harus ditulis dulu di pra-registrasi. Pertanyaan (ak): return semua kombinasi grid diarsipkan supaya PBO bisa
+   dihitung untuk pengujian berikutnya? Pertanyaan (al): Wasserstein diberi tampilan di tab Research (sesi
+   paling mirip) atau cukup sebagai fungsi dulu?
+21. Volatilitas ML di Execution dan take profit bursa (30 Des 2026 sore): pemilik review dan merge PR-nya
+   paling akhir. Di mesin sendiri: `git pull`, `reflex run`, buka `/terminal/execution`, kartu "Indikator chart",
+   sub-tab "Volatilitas ML". Agar statusnya "Tersedia", perbarui perkiraan dulu di tab Machine Learning.
+   Pertanyaan (am): saat sesi berjalan, penutupan otomatis tetap ada di dua jalur (stop terlewati lalu
+   `stop_close` reduceOnly; take profit macet membuat cermin berhenti). Boleh, atau jalur itu juga harus
+   berhenti tanpa order seperti posisi yatim? Pertanyaan (an): garis batas ML perlu ikut memperlebar skala harga
+   supaya dua-duanya selalu terlihat?

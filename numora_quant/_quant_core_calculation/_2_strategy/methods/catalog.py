@@ -36,7 +36,7 @@ UNKNOWN_VERDICT = "Tidak diketahui"
 TIERS: dict[int, tuple[str, str]] = {
     1: ("Satu aset, candle yang sudah ada", "Cukup candle 1 menit BTCUSDT yang sudah tersimpan."),
     2: ("Satu aset, bentuk sesi dan rezim", "Data yang sama, tetapi hitungannya lebih berat atau lebih sulit dibaca."),
-    3: ("Butuh data publik tambahan", "Data funding dan sejenisnya tersedia gratis, tetapi belum ada di store."),
+    3: ("Butuh data publik tambahan", "Butuh data publik di luar candle, misalnya riwayat funding."),
     4: ("Banyak aset dan portofolio", "Butuh candle lebih dari satu aset, atau kurva modal beberapa strategi."),
     5: ("Tick, order book, dan opsi", "Butuh data yang tidak dimiliki proyek. Statusnya BLOCKED sampai data ada."),
 }
@@ -316,18 +316,26 @@ METHODS: tuple[MethodSpec, ...] = (
         name="Peluang overfitting backtest (PBO)",
         tier=1,
         category="Validasi",
-        status=STATUS_PLANNED,
+        status=STATUS_AVAILABLE,
         purpose=(
             "Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data "
-            "sesudahnya. Pelengkap walk-forward dan Deflated Sharpe."
+            "sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Dipanggil dari Python (`compute_pbo`); "
+            "belum ada tombol di layar."
         ),
-        reading="Belum ada keluaran. Nanti: angka 0 sampai 1, makin kecil makin baik.",
+        reading=(
+            "Angka 0 sampai 1, makin kecil makin baik. Sekitar 0,5 berarti memilih kombinasi terbaik di data latih "
+            "tidak lebih baik dari menebak; di atas 0,5 berarti pemilihan itu justru merugikan di data sesudahnya. "
+            "Kemiringan negatif berarti makin bagus di data latih, makin buruk sesudahnya."
+        ),
         limits=(
-            "Butuh return per periode dari SEMUA kombinasi yang dicoba. Tracker sekarang hanya menyimpan "
-            "ringkasan, bukan kurva modal tiap kombinasi."
+            "BELUM dinilai pada data asli proyek. Butuh return per periode dari SEMUA kombinasi yang dicoba; "
+            "arsip sekarang hanya menyimpan kurva modal kombinasi yang terpilih, sehingga angka PBO untuk pengujian "
+            "lama belum bisa dihitung. Membuang kombinasi yang kalah membuat angkanya terlalu bagus. PBO rendah "
+            "tidak berarti strategi layak setelah biaya."
         ),
-        data="Kurva modal tiap kombinasi parameter (belum diarsipkan).",
-        blocker="Kode belum ditulis, dan kurva modal per kombinasi belum disimpan.",
+        data="Return per periode tiap kombinasi parameter pada rentang yang sama (belum diarsipkan).",
+        modules=(f"{_ROOT}/_3_backtest_n_optimizing/pbo.py",),
+        tests=(f"{_ROOT}/_3_backtest_n_optimizing/tests/test_pbo.py",),
         references=(
             Reference(
                 "Bailey, Borwein, López de Prado, Zhu (2017), The probability of backtest overfitting, "
@@ -382,18 +390,27 @@ METHODS: tuple[MethodSpec, ...] = (
         name="Jarak Wasserstein pada profile",
         tier=2,
         category="Rezim",
-        status=STATUS_PLANNED,
+        status=STATUS_AVAILABLE,
         purpose=(
-            "Mengukur seberapa mirip bentuk Volume Profile atau TPO dua sesi: berapa banyak volume yang harus "
-            "'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang."
+            "Mengukur seberapa mirip bentuk Volume Profile dua sesi: berapa banyak volume yang harus 'dipindahkan' "
+            "dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang dan untuk menandai sesi "
+            "yang bentuknya tidak biasa. Dipanggil dari Python; belum ada tampilan di layar."
         ),
-        reading="Belum ada keluaran. Nanti: angka 0 berarti bentuk sama, makin besar makin berbeda.",
+        reading=(
+            "Angka 0 berarti bentuk sama, makin besar makin berbeda (satuannya bagian dari range sesi). Harga "
+            "dipetakan ke 0 sampai 1 (low sampai high sesi) dan volume dijumlahkan menjadi 1, sehingga tingkat harga, "
+            "lebar range, dan besar volume (termasuk beda akhir pekan dan hari kerja) tidak ikut terukur. "
+            "Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya."
+        ),
         limits=(
-            "Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama. Harus diuji sebagai hipotesis "
-            "tersendiri, dengan jumlah pengujian dicatat."
+            "BELUM dinilai pada data asli proyek. Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang "
+            "sama; ini bukan ramalan arah. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian "
+            "dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, bukan profile "
+            "dari data tick. TPO belum didukung."
         ),
-        data="Volume Profile atau TPO per sesi dari candle (sudah bisa dihitung).",
-        blocker="Kode belum ditulis.",
+        data="Candle 1 menit per sesi (sudah ada).",
+        modules=(f"{_ROOT}/_2_strategy/methods/wasserstein_profile.py",),
+        tests=(f"{_ROOT}/_2_strategy/tests/test_methods_wasserstein_profile.py",),
         references=(
             Reference(
                 "Peyré, Cuturi (2019), Computational Optimal Transport, Foundations and Trends in Machine Learning",
@@ -411,18 +428,29 @@ METHODS: tuple[MethodSpec, ...] = (
         name="Carry dan basis (funding)",
         tier=3,
         category="Sinyal",
-        status=STATUS_NEEDS_DATA,
+        status=STATUS_PLANNED,
         purpose=(
             "Memanfaatkan selisih harga futures perpetual terhadap spot dan pembayaran funding: posisi yang "
             "menerima funding, atau sinyal dari funding yang ekstrem."
         ),
-        reading="Belum ada keluaran.",
+        reading=(
+            "Belum ada keluaran strategi. Yang sudah ada: ringkasan riwayat funding per tahun (docs/DATA_FUNDING.md) "
+            "dan biaya funding sesuai riwayat di backtest (`--funding historical`)."
+        ),
         limits=(
             "Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua "
-            "kali biaya. Backtest sekarang hanya mengenal tarif funding tetap, bukan riwayat sebenarnya."
+            "kali biaya, dan mesin backtest belum mendukung dua kaki sekaligus. Pembayaran funding di backtest "
+            "memakai harga buka candle, bukan harga mark bursa. Strategi lama BELUM dijalankan ulang dengan funding "
+            "historis."
         ),
-        data="Riwayat funding rate dan premium index Binance (publik), ditambah candle spot (sudah ada).",
-        blocker="Riwayat funding rate dan premium index belum diunduh ke parquet store.",
+        data=(
+            "Riwayat funding rate BTCUSDT 1 Jan 2020 sampai 30 Apr 2026 (sudah ada) dan candle spot (sudah ada). "
+            "Premium index belum diunduh."
+        ),
+        blocker=(
+            "Strategi carry belum ditulis, mesin backtest belum mendukung dua kaki, dan premium index belum diunduh."
+        ),
+        doc="docs/DATA_FUNDING.md",
         references=(
             Reference(
                 "Koijen, Moskowitz, Pedersen, Vrugt (2018), Carry, Journal of Financial Economics 127(2)",
@@ -484,7 +512,10 @@ METHODS: tuple[MethodSpec, ...] = (
             "risiko. Keduanya tidak membuat strategi yang rugi menjadi untung."
         ),
         data="Return harian beberapa aset, atau kurva modal beberapa strategi pada rentang yang sama.",
-        blocker="Store hanya berisi BTCUSDT, dan kurva modal per catatan pengujian belum diarsipkan.",
+        blocker=(
+            "Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum "
+            "ditulis."
+        ),
         references=(
             Reference(
                 "López de Prado (2016), Building Diversified Portfolios that Outperform Out of Sample, "

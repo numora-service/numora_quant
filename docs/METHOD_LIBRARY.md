@@ -30,11 +30,11 @@ tinggi tier, makin banyak data atau aset yang dibutuhkan.
 | --- | --- | --- | --- |
 | 1 | Satu aset, candle yang sudah ada | Cukup candle 1 menit BTCUSDT yang sudah tersimpan. | 8 |
 | 2 | Satu aset, bentuk sesi dan rezim | Data yang sama, tetapi hitungannya lebih berat atau lebih sulit dibaca. | 3 |
-| 3 | Butuh data publik tambahan | Data funding dan sejenisnya tersedia gratis, tetapi belum ada di store. | 1 |
+| 3 | Butuh data publik tambahan | Butuh data publik di luar candle, misalnya riwayat funding. | 1 |
 | 4 | Banyak aset dan portofolio | Butuh candle lebih dari satu aset, atau kurva modal beberapa strategi. | 2 |
 | 5 | Tick, order book, dan opsi | Butuh data yang tidak dimiliki proyek. Statusnya BLOCKED sampai data ada. | 3 |
 
-Jumlah: 17 metode. Tersedia 9, rencana 2, butuh data 3, blocked 3.
+Jumlah: 17 metode. Tersedia 11, rencana 1, butuh data 2, blocked 3.
 
 ## Daftar metode
 
@@ -49,13 +49,13 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 | 1 | GARCH(1,1) (`garch`) | Volatilitas | TERSEDIA | - |
 | 1 | HAR (rata-rata harian, mingguan, bulanan) (`har`) | Volatilitas | TERSEDIA | - |
 | 1 | Deflated Sharpe Ratio (`deflated_sharpe`) | Validasi | TERSEDIA | - |
-| 1 | Peluang overfitting backtest (PBO) (`pbo`) | Validasi | RENCANA | Kode belum ditulis, dan kurva modal per kombinasi belum disimpan. |
+| 1 | Peluang overfitting backtest (PBO) (`pbo`) | Validasi | TERSEDIA | - |
 | 2 | Rezim volatilitas (HMM) (`hmm_regime`) | Rezim | TERSEDIA | - |
 | 2 | Batas atas range (conformal) (`conformal`) | Volatilitas | TERSEDIA | - |
-| 2 | Jarak Wasserstein pada profile (`wasserstein_profile`) | Rezim | RENCANA | Kode belum ditulis. |
-| 3 | Carry dan basis (funding) (`carry_basis`) | Sinyal | BUTUH DATA | Riwayat funding rate dan premium index belum diunduh ke parquet store. |
+| 2 | Jarak Wasserstein pada profile (`wasserstein_profile`) | Rezim | TERSEDIA | - |
+| 3 | Carry dan basis (funding) (`carry_basis`) | Sinyal | RENCANA | Strategi carry belum ditulis, mesin backtest belum mendukung dua kaki, dan premium index belum diunduh. |
 | 4 | Pairs trading dengan Kalman filter (`pairs_kalman`) | Sinyal | BUTUH DATA | Store hanya berisi BTCUSDT, dan mesin backtest belum mendukung dua aset sekaligus. |
-| 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | BUTUH DATA | Store hanya berisi BTCUSDT, dan kurva modal per catatan pengujian belum diarsipkan. |
+| 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | BUTUH DATA | Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum ditulis. |
 | 5 | VPIN (toksisitas aliran order) (`vpin`) | Aliran order | BLOCKED | Store hanya punya aggTrades 2 hari. Tetap BLOCKED sampai riwayat tick tersedia. |
 | 5 | Order book imbalance (`order_book_imbalance`) | Aliran order | BLOCKED | Proyek tidak punya riwayat order book. Tetap BLOCKED sampai data ada. |
 | 5 | Gamma exposure (`gamma_exposure`) | Aliran order | BLOCKED | Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada. |
@@ -150,12 +150,13 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 
 ### Peluang overfitting backtest (PBO)
 
-- Tier 1, kelompok Validasi, status RENCANA.
-- Kegunaan: Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data sesudahnya. Pelengkap walk-forward dan Deflated Sharpe.
-- Cara baca: Belum ada keluaran. Nanti: angka 0 sampai 1, makin kecil makin baik.
-- Batasan: Butuh return per periode dari SEMUA kombinasi yang dicoba. Tracker sekarang hanya menyimpan ringkasan, bukan kurva modal tiap kombinasi.
-- Data: Kurva modal tiap kombinasi parameter (belum diarsipkan).
-- Yang belum ada: Kode belum ditulis, dan kurva modal per kombinasi belum disimpan.
+- Tier 1, kelompok Validasi, status TERSEDIA.
+- Kegunaan: Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Dipanggil dari Python (`compute_pbo`); belum ada tombol di layar.
+- Cara baca: Angka 0 sampai 1, makin kecil makin baik. Sekitar 0,5 berarti memilih kombinasi terbaik di data latih tidak lebih baik dari menebak; di atas 0,5 berarti pemilihan itu justru merugikan di data sesudahnya. Kemiringan negatif berarti makin bagus di data latih, makin buruk sesudahnya.
+- Batasan: BELUM dinilai pada data asli proyek. Butuh return per periode dari SEMUA kombinasi yang dicoba; arsip sekarang hanya menyimpan kurva modal kombinasi yang terpilih, sehingga angka PBO untuk pengujian lama belum bisa dihitung. Membuang kombinasi yang kalah membuat angkanya terlalu bagus. PBO rendah tidak berarti strategi layak setelah biaya.
+- Data: Return per periode tiap kombinasi parameter pada rentang yang sama (belum diarsipkan).
+- Kode: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/pbo.py`
+- Tes: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/tests/test_pbo.py`
 - Rujukan: Bailey, Borwein, López de Prado, Zhu (2017), The probability of backtest overfitting, Journal of Computational Finance 20(4). <https://doi.org/10.21314/JCF.2016.322>
 
 ### Rezim volatilitas (HMM)
@@ -182,23 +183,25 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 
 ### Jarak Wasserstein pada profile
 
-- Tier 2, kelompok Rezim, status RENCANA.
-- Kegunaan: Mengukur seberapa mirip bentuk Volume Profile atau TPO dua sesi: berapa banyak volume yang harus 'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang.
-- Cara baca: Belum ada keluaran. Nanti: angka 0 berarti bentuk sama, makin besar makin berbeda.
-- Batasan: Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian dicatat.
-- Data: Volume Profile atau TPO per sesi dari candle (sudah bisa dihitung).
-- Yang belum ada: Kode belum ditulis.
+- Tier 2, kelompok Rezim, status TERSEDIA.
+- Kegunaan: Mengukur seberapa mirip bentuk Volume Profile dua sesi: berapa banyak volume yang harus 'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang dan untuk menandai sesi yang bentuknya tidak biasa. Dipanggil dari Python; belum ada tampilan di layar.
+- Cara baca: Angka 0 berarti bentuk sama, makin besar makin berbeda (satuannya bagian dari range sesi). Harga dipetakan ke 0 sampai 1 (low sampai high sesi) dan volume dijumlahkan menjadi 1, sehingga tingkat harga, lebar range, dan besar volume (termasuk beda akhir pekan dan hari kerja) tidak ikut terukur. Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya.
+- Batasan: BELUM dinilai pada data asli proyek. Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama; ini bukan ramalan arah. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, bukan profile dari data tick. TPO belum didukung.
+- Data: Candle 1 menit per sesi (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/wasserstein_profile.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_wasserstein_profile.py`
 - Rujukan: Peyré, Cuturi (2019), Computational Optimal Transport, Foundations and Trends in Machine Learning. <https://arxiv.org/abs/1803.00567>
 - Rujukan: Horvath, Issa, Muguruza (2021), Clustering Market Regimes using the Wasserstein Distance (pracetak). <https://arxiv.org/abs/2110.11848>
 
 ### Carry dan basis (funding)
 
-- Tier 3, kelompok Sinyal, status BUTUH DATA.
+- Tier 3, kelompok Sinyal, status RENCANA.
 - Kegunaan: Memanfaatkan selisih harga futures perpetual terhadap spot dan pembayaran funding: posisi yang menerima funding, atau sinyal dari funding yang ekstrem.
-- Cara baca: Belum ada keluaran.
-- Batasan: Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua kali biaya. Backtest sekarang hanya mengenal tarif funding tetap, bukan riwayat sebenarnya.
-- Data: Riwayat funding rate dan premium index Binance (publik), ditambah candle spot (sudah ada).
-- Yang belum ada: Riwayat funding rate dan premium index belum diunduh ke parquet store.
+- Cara baca: Belum ada keluaran strategi. Yang sudah ada: ringkasan riwayat funding per tahun (docs/DATA_FUNDING.md) dan biaya funding sesuai riwayat di backtest (`--funding historical`).
+- Batasan: Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua kali biaya, dan mesin backtest belum mendukung dua kaki sekaligus. Pembayaran funding di backtest memakai harga buka candle, bukan harga mark bursa. Strategi lama BELUM dijalankan ulang dengan funding historis.
+- Data: Riwayat funding rate BTCUSDT 1 Jan 2020 sampai 30 Apr 2026 (sudah ada) dan candle spot (sudah ada). Premium index belum diunduh.
+- Yang belum ada: Strategi carry belum ditulis, mesin backtest belum mendukung dua kaki, dan premium index belum diunduh.
+- Dokumen: `docs/DATA_FUNDING.md`
 - Rujukan: Koijen, Moskowitz, Pedersen, Vrugt (2018), Carry, Journal of Financial Economics 127(2). <https://research.cbs.dk/en/publications/carry-2/>
 - Rujukan: Ackerer, Hugonnier, Jermann (2024), Perpetual Futures Pricing, NBER Working Paper 32936. <https://www.nber.org/papers/w32936>
 - Rujukan: He, Manela, Ross, von Wachter (2022), Fundamentals of Perpetual Futures (pracetak). <https://arxiv.org/abs/2212.06888>
@@ -221,7 +224,7 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 - Cara baca: Belum ada keluaran.
 - Batasan: Markowitz sangat peka terhadap salah taksir dan sering menumpuk di satu aset. HRP hanya melihat risiko. Keduanya tidak membuat strategi yang rugi menjadi untung.
 - Data: Return harian beberapa aset, atau kurva modal beberapa strategi pada rentang yang sama.
-- Yang belum ada: Store hanya berisi BTCUSDT, dan kurva modal per catatan pengujian belum diarsipkan.
+- Yang belum ada: Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum ditulis.
 - Rujukan: López de Prado (2016), Building Diversified Portfolios that Outperform Out of Sample, Journal of Portfolio Management 42(4). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2708678>
 - Rujukan: Markowitz (1952), Portfolio Selection, Journal of Finance 7(1). <https://www.jstor.org/stable/2975974>
 
@@ -469,6 +472,75 @@ Arti untuk keputusan pemilik (jawaban 5, "uji keduanya, yang bagus aku pilih"):
 - Perbaikan yang masuk akal (ambang disetel ke porsi menang strategi dasar, atau label yang menimbang besar
   hasil dalam R) adalah rancangan baru. Tiap rancangan yang dijalankan menambah hitungan keluarga `setup 1 jam`
   (sekarang 9) dan memperberat koreksi. Belum dikerjakan; menunggu keputusan pemilik.
+
+## Tier 2 dan data funding (30 Des 2026 sore)
+
+Tiga hal ditambahkan sebagai kode dan tes. Tidak ada yang dijalankan sebagai pengujian pada data asli, jadi
+tidak ada angka kinerja di sini dan hitungan tracker tidak bertambah.
+
+### Jarak Wasserstein pada Volume Profile (`wasserstein_profile.py`)
+
+Kegunaan: menjawab "sesi lampau mana yang bentuk sebaran volumenya paling mirip sesi ini" dan "seberapa tidak
+biasa bentuk sesi ini".
+
+```python
+from numora_quant._quant_core_calculation._2_strategy.methods import wasserstein_profile as wp
+
+profiles = wp.session_profiles_from_candles(candles_1m)      # satu profile per sesi (hari UTC = 08.00 WITA)
+mirip = wp.nearest_sessions(profiles[:-1], profiles[-1], k=5)  # lima sesi lampau paling mirip
+aneh = wp.novelty(profiles[:-1], profiles[-1], window=20)      # jarak ke rata-rata 20 sesi sebelumnya
+```
+
+Cara baca: jarak 0 = bentuk sama; makin besar makin berbeda. Persentil 0,90 = lebih tidak biasa dari 90% sesi
+sebelumnya. Harga dipetakan ke 0 sampai 1 dan volume dijumlahkan menjadi 1, sehingga beda tingkat harga, lebar
+range, dan besar volume (termasuk akhir pekan terhadap hari kerja) tidak ikut terukur. Hanya sesi sebelum
+tanggal sasaran yang dipakai.
+
+Batasan: bukan ramalan arah. Volume candle disebar rata di antara low dan high candle (pendekatan, bukan data
+tick). Belum ada tampilan di layar. Memakainya sebagai sinyal adalah hipotesis baru yang harus ditulis dulu dan
+dicatat di tracker.
+
+### PBO (`pbo.py`)
+
+Kegunaan: menaksir peluang bahwa kombinasi parameter yang terbaik di data latih ternyata di bawah nilai tengah
+pada data sesudahnya.
+
+```python
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.pbo import compute_pbo
+
+hasil = compute_pbo(returns, n_blocks=8)   # returns: baris = periode, kolom = SEMUA kombinasi yang dicoba
+hasil.pbo, hasil.degradation_slope, hasil.n_combinations
+```
+
+Cara baca: 0 sampai 1, makin kecil makin baik; sekitar 0,5 = memilih yang terbaik di data latih tidak lebih
+baik dari menebak. Batasan: arsip per catatan hanya menyimpan kurva modal kombinasi yang terpilih, bukan semua
+kombinasi grid, jadi PBO untuk T000005, T000006, dan T000016 BELUM bisa dihitung. Menyimpan return semua
+kombinasi adalah pekerjaan tersendiri.
+
+### Riwayat funding dan biaya funding di backtest
+
+Rinciannya di [DATA_FUNDING.md](DATA_FUNDING.md). Store berisi 6.936 kejadian funding BTCUSDT (1 Jan 2020
+sampai 30 Apr 2026, tiap 8 jam, tanpa lubang yang terdeteksi). Angka deskriptif (bukan hasil strategi):
+
+| Tahun | Kejadian | Setahun (sederhana) | Bagian tarif positif |
+| --- | --- | --- | --- |
+| 2020 | 1.098 | 17,19% | 85,7% |
+| 2021 | 1.095 | 30,61% | 92,7% |
+| 2022 | 1.095 | 4,16% | 77,9% |
+| 2023 | 1.095 | 7,87% | 89,9% |
+| 2024 | 1.098 | 11,92% | 91,6% |
+| 2025 | 1.095 | 5,13% | 87,1% |
+| 2026 (sampai 30 Apr) | 360 | 0,38% | 55,8% |
+| Semua | 6.936 | 12,17% | 85,8% |
+
+Cara baca: "Setahun" = rata-rata tarif per 8 jam dikali jumlah kejadian setahun, tanpa bunga berbunga. Tarif
+positif berarti LONG membayar SHORT. Angka ini adalah biaya memegang LONG (atau penerimaan SHORT) sebelum biaya
+lain dan sebelum gerak harga; BUKAN perkiraan hasil strategi carry. Tarifnya turun tajam sejak 2025.
+
+`carry_basis` berstatus RENCANA: data funding sudah ada, strategi belum ditulis, mesin backtest belum
+mendukung dua kaki (futures dan spot sekaligus), dan premium index belum diunduh. Strategi yang sudah diuji
+(T000005 sampai T000019) BELUM dijalankan ulang dengan `--funding historical`; menjalankannya adalah pengujian
+baru yang menambah hitungan keluarga, jadi menunggu keputusan pemilik.
 
 ## Menambah metode
 
