@@ -144,6 +144,9 @@ itulah yang diperiksa mode `parity`.
 Catatan untuk `random_entry`: sinyalnya bergantung pada nomor baris, jadi berubah bila riwayat dipotong.
 Strategi itu hanya pembanding mesin; pakai `--max-history 0` bila memutarnya.
 
+Catatan untuk `tsmom`: strategi ini butuh paling sedikit `lookback + 2` candle riwayat. Engine menolak
+dijalankan bila `--max-history` lebih kecil dari itu (lihat `docs/METHOD_LIBRARY.md`).
+
 ## Folder sesi
 
 Tiap sesi paper punya folder `runtime/live/<nama sesi>/` di root repo. Folder `runtime/` tidak ikut di-commit.

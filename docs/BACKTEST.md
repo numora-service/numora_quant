@@ -247,6 +247,9 @@ angka juga tersimpan di `research/test_tracker.jsonl` (catatan `T000005` dan `T0
 | Checklist | gagal: signifikan, stabil (hanya 1 tahun); peringatan: trade sedikit | gagal: signifikan, stabil (3 dari 7 tahun positif) |
 | Kesimpulan | BELUM LAYAK | BELUM LAYAK |
 
+Pengujian ketiga (walk-forward `tsmom`, catatan `T000016`, 30 Des 2026) ditulis di `docs/METHOD_LIBRARY.md`:
+681 trade, biaya 2.464,76 USDT, hasil bersih +21,78%, p terkoreksi 1,0, putusan BELUM LAYAK.
+
 Catatan pengujian 1 (masuk acak):
 
 - Rugi, seperti yang diharapkan dari strategi tanpa keunggulan. Biaya per trade rata-rata 4,52 USDT; rugi

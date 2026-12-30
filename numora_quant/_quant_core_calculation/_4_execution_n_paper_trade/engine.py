@@ -180,6 +180,12 @@ class LiveEngine:
         self.spec = spec
         self.params = spec.params(params)
         self.config = config
+        needed = spec.history_needed(self.params)
+        if config.max_history is not None and config.max_history < needed:
+            raise ValueError(
+                f"Strategi '{spec.name}' dengan parameter ini butuh paling sedikit {needed} candle riwayat, "
+                f"tetapi max_history hanya {config.max_history}. Naikkan max_history atau pakai 0 (semua)."
+            )
         self.aggregator = BarAggregator(config.timeframe_minutes, config.base_minutes)
         self.broker = PaperBroker(config.initial_equity, config.risk.fee_rate, config.risk.slippage_rate)
         self.risk = RiskEngine(config.risk, {config.symbol: config.filters}, kill_file=kill_file)

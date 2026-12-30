@@ -846,12 +846,21 @@ def real():
 
 
 def test_tracker_asli_jumlah_catatan_dan_pengujian(real):
-    assert real["n_records"] == 15 and real["total_tests"] == 2636
+    # Tracker hanya ditambah di ujung: 15 catatan pertama dikunci, catatan sesudahnya boleh bertambah.
+    first = sv.read_records()[:15]
+    assert [item["id"] for item in first] == [f"T{number:06d}" for number in range(1, 16)]
+    assert sum(item["n_tests"] for item in first) == 2636
+    old = sv.build_catalog(STRATEGY_REGISTRY, first)
+    families_old = {item["family"]: item["tests"] for item in old["families"]}
+    assert families_old["setup 1 jam"] == 6 and families_old["pembanding acak"] == 1
+    assert real["n_records"] >= 15 and real["total_tests"] >= 2636
     families = {item["family"]: item["tests"] for item in real["families"]}
-    assert families["setup 1 jam"] == 6 and families["pembanding acak"] == 1
-    assert sum(families.values()) == 2636
+    assert sum(families.values()) == real["total_tests"]
     summary = sv.summary_fields(real)
-    assert summary["total_tests"] == "2.636" and summary["n_records"] == "15" and summary["with_result"] == "2"
+    assert summary["total_tests"] == sv.whole(real["total_tests"]) and summary["n_records"] == sv.whole(
+        real["n_records"]
+    )
+    assert int(summary["with_result"]) >= 2
 
 
 def test_tracker_asli_random_entry(real):
@@ -894,7 +903,10 @@ def test_tracker_asli_perbandingan_memperingatkan_metode_dan_rentang(real):
 
 def test_tracker_asli_tidak_ada_layak_dan_tidak_ada_catatan_holdout_yang_tampil(real):
     assert all(entry_["n_hidden"] == 0 for entry_ in real["entries"])
-    assert all(line["verdict"] == "BELUM LAYAK" for line in sv.list_rows(real))
+    # Strategi terdaftar yang belum punya catatan hasil (mis. tsmom) tampil "Belum ada hasil historis".
+    verdicts = {line["name"]: line["verdict"] for line in sv.list_rows(real)}
+    assert verdicts["random_entry"] == verdicts["donchian_breakout"] == "BELUM LAYAK"
+    assert all(verdict in ("BELUM LAYAK", sv.NO_RESULT) for verdict in verdicts.values())
 
 
 # ---------------------------------------------------------------------- rentang yang bersinggungan holdout
@@ -1123,3 +1135,369 @@ def test_bandingkan_batas_per_simbol_rusak_tidak_sama_dengan_kosong(bad):
     assert sv.compare(cat, "alpha", "beta")["warnings"] == [
         "Kondisi uji tidak lengkap: aturan risiko tidak diketahui pada salah satu catatan."
     ]
+
+
+# ---------------------------------------------------------------------- skor komposit dan peringkat
+# Catatan untung buatan untuk hitungan tangan:
+#   sharpe 1,2 / 2           = 0,6    x 30 = 18,0
+#   hasil 10% dalam 730 hari  -> (1,1 ** 0,5 - 1) x 100 = 4,880885% setahun; / drawdown 5 = 0,976177;
+#                               / 3 = 0,325392 x 25 = 8,134808
+#   3 dari 4 periode positif  = 0,75   x 20 = 15,0
+#   profit factor (1,5-1)/1   = 0,5    x 15 = 7,5
+#   1 - p terkoreksi 0,2      = 0,8    x 10 = 8,0
+#   total = 56,634808
+GOOD_METRICS: dict[str, Any] = {
+    "net_return_pct": 10.0,
+    "max_drawdown_pct": 5.0,
+    "n_days": 730,
+    "sharpe_annual": 1.2,
+    "profit_factor": 1.5,
+    "p_adjusted": 0.2,
+}
+
+
+def good(
+    rid: str, strategy: str = "alpha", n_trades: Any = 40, stability: Any = None, **metrics: Any
+) -> dict[str, Any]:
+    """Catatan hasil untung yang lengkap untuk skor. `metrics` menimpa `GOOD_METRICS` (nilai `...` = hapus)."""
+    merged = {**record(rid)["metrics"], **GOOD_METRICS, **metrics}
+    merged = {key: value for key, value in merged.items() if value is not ...}
+    return record(
+        rid,
+        strategy,
+        n_trades=n_trades,
+        metrics=merged,
+        stability={"n_periods": 4, "n_positive": 3} if stability is None else stability,
+    )
+
+
+def test_skor_hitungan_tangan_satu_catatan_untung():
+    item = good("T1")
+    parts = sv.score_parts(item)
+    yearly = (1.1**0.5 - 1.0) * 100.0
+    assert parts == pytest.approx(
+        {"sharpe": 0.6, "calmar": yearly / 5.0 / 3.0, "stability": 0.75, "profit_factor": 0.5, "significance": 0.8}
+    )
+    assert parts["calmar"] == pytest.approx(0.325392, abs=1e-6)
+    assert sv.composite_score(item) == pytest.approx(18.0 + 25 * yearly / 15.0 + 15.0 + 7.5 + 8.0)
+    assert sv.composite_score(item) == pytest.approx(56.634808, abs=1e-6)
+    assert sv.score_text(item) == (
+        "Sharpe tahunan 18,0 dari 30; hasil tahunan dibanding drawdown 8,1 dari 25; periode positif 15,0 dari 20; "
+        "profit factor 7,5 dari 15; signifikansi 8,0 dari 10"
+    )
+    assert sum(weight for _, weight, _ in sv.SCORE_PARTS) == 100
+    result = sv.detail(catalog(item), "alpha")["result"]
+    assert (result["score"], result["score_parts"], result["warning"]) == ("56,6", sv.score_text(item), "")
+    line = row(catalog(item))
+    assert (line["rank"], line["score"], line["warning"]) == ("1", "56,6", "")
+
+
+def test_skor_penyetahunan_memakai_n_days():
+    # Hasil 10% dalam 365 hari = 10% setahun; dalam 182,5 hari = 21% setahun.
+    one_year = sv.score_parts(good("T1", n_days=365, max_drawdown_pct=10.0))
+    half_year = sv.score_parts(good("T1", n_days=182.5, max_drawdown_pct=10.0))
+    assert one_year["calmar"] == pytest.approx(10.0 / 10.0 / 3.0)
+    assert half_year["calmar"] == pytest.approx(21.0 / 10.0 / 3.0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "key", "expected"),
+    [
+        ({"sharpe_annual": 9.0}, "sharpe", 1.0),
+        ({"sharpe_annual": -3.0}, "sharpe", 0.0),
+        ({"sharpe_annual": 2.0}, "sharpe", 1.0),
+        ({"max_drawdown_pct": 0.01}, "calmar", 1.0),
+        ({"profit_factor": 5.0}, "profit_factor", 1.0),
+        ({"profit_factor": 0.4}, "profit_factor", 0.0),
+        ({"profit_factor": 1.0}, "profit_factor", 0.0),
+        ({"p_adjusted": 1.0}, "significance", 0.0),
+        ({"p_adjusted": 0.0}, "significance", 1.0),
+    ],
+)
+def test_tiap_bagian_skor_dipotong_ke_nol_dan_satu(changes, key, expected):
+    assert sv.score_parts(good("T1", **changes))[key] == expected
+
+
+def test_skor_penuh_dan_stabilitas_penuh():
+    item = good(
+        "T1",
+        stability={"n_periods": 5, "n_positive": 5},
+        sharpe_annual=3.0,
+        max_drawdown_pct=0.5,
+        profit_factor=4.0,
+        p_adjusted=0.0,
+    )
+    assert sv.composite_score(item) == 100.0 and row(catalog(item))["score"] == "100,0"
+    assert sv.score_parts(good("T1", stability={"n_periods": 5, "n_positive": 0}))["stability"] == 0.0
+
+
+@pytest.mark.parametrize("key", list(GOOD_METRICS))
+@pytest.mark.parametrize("bad", [..., None, float("nan"), float("inf"), float("-inf"), True, "1.5"])
+def test_satu_bahan_skor_rusak_membuat_skor_kosong(key, bad):
+    item = good("T1", **{key: bad})
+    assert sv.score_parts(item) is None and sv.composite_score(item) is None and sv.score_text(item) == "-"
+    line = row(catalog(item))
+    assert line["score"] == "-" and line["rank"] == "-"
+    result = sv.detail(catalog(item), "alpha")["result"]
+    assert result["score"] == "-" and result["score_parts"] == "-"
+
+
+@pytest.mark.parametrize(
+    "stability",
+    [
+        "3 dari 4",
+        {"n_periods": 4},
+        {"n_positive": 3},
+        {"n_periods": "4", "n_positive": 3},
+        {"n_periods": 4, "n_positive": True},
+        {"n_periods": 4, "n_positive": 5},  # lebih banyak periode positif daripada periode
+        {"n_periods": 4, "n_positive": -1},
+        {"n_periods": 0, "n_positive": 0},
+        {"n_periods": -2, "n_positive": -1},
+    ],
+)
+def test_stabilitas_rusak_membuat_skor_kosong(stability):
+    item = good("T1", stability=stability)
+    assert sv.score_parts(item) is None and sv.composite_score(item) is None
+    item_without = good("T1")
+    del item_without["stability"]
+    assert sv.score_parts(item_without) is None
+
+
+@pytest.mark.parametrize("days", [0, -1, -365.0, 0.0])
+def test_n_days_nol_atau_negatif_membuat_skor_kosong(days):
+    assert sv.score_parts(good("T1", n_days=days)) is None
+
+
+def test_drawdown_negatif_membuat_skor_kosong():
+    assert sv.score_parts(good("T1", max_drawdown_pct=-1.0)) is None
+
+
+@pytest.mark.parametrize("net", [0.0, -0.001, -5.0, -99.99])
+def test_hasil_bersih_tidak_positif_diberi_skor_nol(net):
+    item = good("T1", net_return_pct=net, sharpe_annual=3.0, profit_factor=4.0, p_adjusted=0.0)
+    assert sv.score_parts(item) is not None  # bagiannya tetap ada; aturan rugi yang membuatnya nol
+    assert sv.composite_score(item) == 0.0 and sv.score_text(item) == sv.LOSS_SCORE
+    line = row(catalog(item))
+    assert line["score"] == "0,0" and line["rank"] == "1"
+    assert sv.detail(catalog(item), "alpha")["result"]["score_parts"] == sv.LOSS_SCORE
+
+
+@pytest.mark.parametrize("net", [-100.0, -100.5, -250.0])
+def test_hasil_bersih_minus_seratus_atau_lebih_membuat_skor_kosong(net):
+    assert sv.score_parts(good("T1", net_return_pct=net)) is None
+    assert sv.composite_score(good("T1", net_return_pct=net)) is None
+
+
+def test_drawdown_nol_pada_catatan_untung_dan_rugi():
+    profit = good("T1", max_drawdown_pct=0.0)
+    assert sv.score_parts(profit)["calmar"] == 1.0
+    assert sv.composite_score(profit) == pytest.approx(18.0 + 25.0 + 15.0 + 7.5 + 8.0)
+    flat = good("T1", max_drawdown_pct=0.0, net_return_pct=0.0)
+    assert sv.score_parts(flat)["calmar"] == 0.0 and sv.composite_score(flat) == 0.0
+    loss = good("T1", max_drawdown_pct=0.0, net_return_pct=-3.0)
+    assert sv.score_parts(loss)["calmar"] == 0.0 and sv.score_text(loss) == sv.LOSS_SCORE
+
+
+def test_untung_dengan_semua_bagian_nol_bukan_teks_rugi():
+    item = good(
+        "T1", sharpe_annual=-1.0, profit_factor=0.9, p_adjusted=1.0, stability={"n_periods": 2, "n_positive": 0}
+    )
+    item["metrics"]["max_drawdown_pct"] = 10.0**9  # calmar mendekati nol
+    assert sv.composite_score(item) == pytest.approx(0.0, abs=1e-6)
+    assert sv.score_text(item).startswith("Sharpe tahunan 0,0 dari 30")
+
+
+def test_penyetahunan_yang_meluap_membuat_skor_kosong():
+    assert sv.score_parts(good("T1", net_return_pct=1000.0, n_days=0.001)) is None
+
+
+@pytest.mark.parametrize(("trades", "few", "ranked"), [(29, True, False), (30, False, True), (0, True, False)])
+def test_batas_jumlah_trade_untuk_peringatan_dan_peringkat(trades, few, ranked):
+    item = good("T1", n_trades=trades)
+    assert sv.few_trades(item) is few
+    line = row(catalog(item))
+    assert line["warning"] == (sv.FEW_TRADES if few else "")
+    assert line["rank"] == ("1" if ranked else "-") and line["score"] == "56,6"
+    assert sv.detail(catalog(item), "alpha")["result"]["warning"] == line["warning"]
+    assert sv.FEW_TRADES == "Kurang dari 30 trade: angka belum bisa dipegang"
+
+
+@pytest.mark.parametrize("trades", [..., None, True, "40", float("nan")])
+def test_jumlah_trade_tidak_tercatat_tanpa_peringatan_dan_tanpa_peringkat(trades):
+    item = good("T1")
+    if trades is ...:
+        del item["n_trades"]
+    else:
+        item["n_trades"] = trades
+    assert sv.few_trades(item) is False
+    line = row(catalog(item))
+    assert (line["warning"], line["rank"], line["score"]) == ("", "-", "56,6")
+    assert sv.few_trades(None) is False
+
+
+def test_urutan_daftar_skor_tertinggi_seri_urut_nama_lalu_tanpa_peringkat_urut_nama():
+    names = ["zeta", "eta", "delta", "gamma", "beta", "alpha", "kappa", "iota", "theta"]
+    specs = {name: spec(name) for name in names}
+    rows = [
+        good("T1", "zeta", sharpe_annual=2.0),  # skor tertinggi
+        good("T2", "eta"),  # seri dengan delta, urut nama: delta lalu eta
+        good("T3", "delta"),
+        good("T4", "gamma", net_return_pct=-4.0),  # rugi: skor 0 tetapi tetap berperingkat
+        good("T5", "beta", n_trades=29),  # sedikit trade: tanpa peringkat
+        good("T6", "kappa", n_days=None),  # skor kosong: tanpa peringkat
+        good("T7", "iota", n_trades=None),  # trade tidak tercatat: tanpa peringkat
+        # alpha dan theta tanpa hasil
+        secret("T8", "theta", touches_holdout=True),
+    ]
+    lines = sv.list_rows(sv.build_catalog(specs, rows))
+    assert [(line["rank"], line["name"]) for line in lines] == [
+        ("1", "zeta"),
+        ("2", "delta"),
+        ("3", "eta"),
+        ("4", "gamma"),
+        ("-", "alpha"),
+        ("-", "beta"),
+        ("-", "iota"),
+        ("-", "kappa"),
+        ("-", "theta"),
+    ]
+    by_name = {line["name"]: line for line in lines}
+    assert by_name["alpha"]["score"] == "-" and by_name["alpha"]["verdict"] == sv.NO_RESULT
+    assert by_name["beta"]["warning"] == sv.FEW_TRADES and by_name["beta"]["score"] == "56,6"
+    assert by_name["gamma"]["score"] == "0,0" and by_name["kappa"]["score"] == "-"
+    assert by_name["theta"]["score"] == "-" and by_name["theta"]["warning"] == ""
+
+
+def test_kecerahan_menempel_ke_baris_yang_benar_setelah_diurutkan():
+    specs = {name: spec(name) for name in ("alpha", "beta", "gamma")}
+    rows = [
+        good("T1", "alpha", n_trades=5, net_return_pct=20.0),  # tanpa peringkat, ke bawah
+        good("T2", "beta", net_return_pct=2.0),
+        good("T3", "gamma", net_return_pct=-10.0),
+    ]
+    lines = sv.list_rows(sv.build_catalog(specs, rows))
+    assert [line["name"] for line in lines] == ["beta", "gamma", "alpha"]
+    shade = {line["name"]: (line["net"], line["net_opacity"]) for line in lines}
+    assert shade == {"alpha": ("+20,00%", "1.00"), "beta": ("+2,00%", "0.67"), "gamma": ("-10,00%", "0.45")}
+
+
+def test_catatan_yang_menyentuh_holdout_tidak_memberi_skor():
+    hidden = good("T2", sharpe_annual=3.0, n_trades=SECRET_TRADES)
+    hidden["touches_holdout"] = True
+    cat = catalog(record("T1"), hidden)
+    line = row(cat)
+    assert (line["evidence"], line["score"], line["rank"]) == ("T1 · Backtest", "-", "-")
+    assert sv.detail(cat, "alpha")["result"]["score"] == "-"
+    inside = good("T3")  # bertanda aman, tetapi rentangnya di dalam holdout
+    inside.update(data_start="2026-06-01 00:00", data_end="2026-07-01 00:00")
+    assert row(catalog(inside))["score"] == "-" and entry(catalog(inside))["n_hidden"] == 1
+
+
+def test_detail_tanpa_hasil_punya_isian_skor_kosong():
+    result = sv.detail(catalog(), "alpha")["result"]
+    assert (result["score"], result["score_parts"], result["warning"]) == ("-", "-", "")
+    assert sv.detail(catalog(), "tidak_ada")["result"]["score"] == "-"
+    assert sv.score_parts(None) is None and sv.composite_score(None) is None and sv.score_text(None) == "-"
+
+
+def test_skor_tidak_mengubah_catatan():
+    item = good("T1")
+    before = copy.deepcopy(item)
+    sv.score_parts(item), sv.composite_score(item), sv.score_text(item), sv.few_trades(item)
+    sv.list_rows(catalog(item))
+    assert item == before
+
+
+def test_tracker_asli_skor_dan_peringkat(real):
+    by_name = {line["name"]: line for line in sv.list_rows(real)}
+    # Keduanya rugi setelah biaya: skor 0, seri, urut nama (donchian tepat di atas random_entry).
+    # Strategi lain (mis. tsmom) boleh berada di atasnya; angkanya tidak dikunci di sini.
+    lines = sv.list_rows(real)
+    assert by_name["donchian_breakout"]["score"] == by_name["random_entry"]["score"] == "0,0"
+    donchian, random_ = int(by_name["donchian_breakout"]["rank"]), int(by_name["random_entry"]["rank"])
+    assert random_ == donchian + 1
+    ranks = [line["rank"] for line in lines]
+    numbered = [rank for rank in ranks if rank != "-"]
+    assert numbered == [str(place) for place in range(1, len(numbered) + 1)] and ranks[: len(numbered)] == numbered
+    assert by_name["donchian_breakout"]["warning"] == by_name["random_entry"]["warning"] == ""
+    assert sv.detail(real, "random_entry")["result"]["score_parts"] == sv.LOSS_SCORE
+
+
+def test_calmar_untuk_drawdown_kecil_tetap_dihitung_bukan_nilai_penuh():
+    # 0,3% setahun dengan drawdown 0,2% -> calmar 1,5 -> setengah dari CALMAR_FULL.
+    item = good("T1", net_return_pct=0.3, n_days=365, max_drawdown_pct=0.2)
+    assert sv.score_parts(item)["calmar"] == pytest.approx(0.5)
+
+
+def test_untung_dengan_skor_tepat_nol_tidak_ditulis_sebagai_rugi():
+    # Untung sangat kecil dalam rentang sangat panjang: hasil tahunan menjadi tepat 0 di float.
+    item = good(
+        "T1",
+        net_return_pct=1e-12,
+        n_days=1e9,
+        sharpe_annual=-1.0,
+        profit_factor=1.0,
+        p_adjusted=1.0,
+        stability={"n_periods": 2, "n_positive": 0},
+    )
+    assert sv.composite_score(item) == 0.0
+    assert sv.score_text(item) == (
+        "Sharpe tahunan 0,0 dari 30; hasil tahunan dibanding drawdown 0,0 dari 25; periode positif 0,0 dari 20; "
+        "profit factor 0,0 dari 15; signifikansi 0,0 dari 10"
+    )
+
+
+def test_urutan_tidak_bergantung_pada_urutan_entri_katalog():
+    # Katalog dari luar boleh tidak urut nama; list_rows tetap mengurutkan seri dan sisa menurut nama.
+    specs = {name: spec(name) for name in ("alpha", "beta", "gamma", "delta")}
+    rows = [good("T1", "alpha"), good("T2", "beta"), good("T3", "gamma", n_trades=3), good("T4", "delta", n_trades=1)]
+    cat = sv.build_catalog(specs, rows)
+    shuffled = {**cat, "entries": list(reversed(cat["entries"]))}
+    assert [(line["rank"], line["name"]) for line in sv.list_rows(shuffled)] == [
+        ("1", "alpha"),
+        ("2", "beta"),
+        ("-", "delta"),
+        ("-", "gamma"),
+    ]
+
+
+# ---------------------------------------------------------------- tindak lanjut tinjauan M9
+@pytest.mark.parametrize("p_adjusted", [-1.0, -1e-9, 1.0 + 1e-9, 1.7])
+def test_p_terkoreksi_di_luar_nol_sampai_satu_tanpa_skor(p_adjusted):
+    """p di luar 0 sampai 1 adalah catatan rusak. Dulu p = -1 MENAMBAH skor (bagian signifikansi penuh)."""
+    item = good("T1", p_adjusted=p_adjusted)
+    assert sv.score_parts(item) is None and sv.composite_score(item) is None and sv.score_text(item) == "-"
+    assert row(catalog(item))["score"] == "-" and row(catalog(item))["rank"] == "-"
+
+
+@pytest.mark.parametrize("p_adjusted", [0.0, 1.0])
+def test_p_terkoreksi_tepat_di_batas_tetap_diberi_skor(p_adjusted):
+    assert sv.score_parts(good("T1", p_adjusted=p_adjusted)) is not None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"touches_holdout": True},
+        {"touches_holdout": None},
+        {"kind": "holdout_open"},
+        {"data_start": "2026-05-01 00:00", "data_end": "2026-06-01 00:00"},
+    ],
+)
+def test_fungsi_skor_dipanggil_langsung_menolak_catatan_holdout_atau_bukan_hasil(changes):
+    """Bukan hanya `build_catalog`: fungsi publiknya sendiri tidak memberi skor pada catatan seperti ini."""
+    item = {**good("T1"), **changes}
+    assert sv.composite_score(good("T1")) is not None  # kontrol: catatan yang sama tanpa perubahan punya skor
+    assert sv.score_parts(item) is None and sv.composite_score(item) is None and sv.score_text(item) == "-"
+
+
+@pytest.mark.parametrize(("n_trades", "warned"), [(30.0, False), (29.5, False), (30.1, False), (29, True), (30, False)])
+def test_jumlah_trade_bukan_bilangan_bulat_tanpa_peringkat_dan_tanpa_peringatan(n_trades, warned):
+    """Peringkat dan peringatan memakai aturan yang sama dengan kolom Trade: hanya bilangan bulat yang sah."""
+    shown = row(catalog(good("T1", n_trades=n_trades)))
+    whole_number = isinstance(n_trades, int)
+    assert (shown["trades"] == "-") is (not whole_number)
+    assert sv.few_trades(good("T1", n_trades=n_trades)) is warned
+    assert (shown["warning"] != "") is warned
+    assert shown["rank"] == ("1" if whole_number and not warned else "-")

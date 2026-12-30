@@ -1,4 +1,4 @@
-# Halaman Strategy: daftar, detail, perbandingan (M8)
+# Halaman Strategy: daftar, detail, perbandingan (M8), metode (M9)
 
 Alamat: `http://localhost:3000/terminal/strategy_n_risk` (tab Strategy). Tab Risk di halaman yang sama belum
 diisi.
@@ -12,13 +12,14 @@ Membuka halaman tidak menjalankan pengujian, tidak membaca candle, dan tidak men
 angka adalah angka yang tersimpan saat pengujian dijalankan (`scripts/run_backtest.py`); tidak ada yang
 dihitung ulang. Angka masa lalu bukan janji hasil ke depan.
 
-## Tiga sub-tab
+## Empat sub-tab
 
 | Sub-tab | Isi | Kegunaan |
 | --- | --- | --- |
-| Daftar | Satu baris per strategi terdaftar, urut nama | Melihat strategi apa saja yang ada, sudah diuji berapa kali, dan putusan checklist-nya |
+| Daftar | Satu baris per strategi terdaftar, urut peringkat skor komposit | Melihat strategi apa saja yang ada, sudah diuji berapa kali, dan putusan checklist-nya |
 | Detail | Tiga kartu (Strategi, Kondisi uji, Hasil tersimpan), tabel checklist, lipatan walk-forward, riwayat catatan | Memeriksa satu strategi: diuji dengan data, biaya, dan aturan risiko apa, lalu hasilnya |
 | Bandingkan | Dua strategi pada baris yang sama | Melihat dua hasil berdampingan, dengan peringatan bila kondisi ujinya tidak sama |
+| Metode | Katalog Method Library: tabel metode per tier dan tiga kartu rincian metode terpilih | Melihat metode apa yang ada, untuk apa, cara membacanya, batasannya, dan statusnya. Lihat `docs/METHOD_LIBRARY.md` |
 
 Tombol bulat di kanan atas (Muat ulang) membaca lagi daftar strategi dan catatan pengujian. Halaman tidak
 memperbarui diri sendiri.
@@ -43,6 +44,39 @@ memperbarui diri sendiri.
   Terang bukan tanda layak.
 - `-` berarti tidak tercatat. Kosong tidak pernah ditulis sebagai nol.
 
+## Skor komposit dan peringkat
+
+Prompt induk meminta Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30.
+Rumus dan bobot di bawah adalah ASUMSI yang bisa diubah pemilik (`SCORE_PARTS` di `strategy_view.py`).
+
+Skor 0 sampai 100 dijumlah dari lima bagian. Tiap bagian dipotong ke 0 sampai 1 lalu dikali bobotnya:
+
+| Bagian | Bobot | Nilai penuh (1) bila | Nol bila |
+| --- | --- | --- | --- |
+| Sharpe tahunan | 30 | Sharpe 2,0 atau lebih | Sharpe 0 atau minus |
+| Hasil tahunan dibanding drawdown terdalam | 25 | hasil setahun 3 kali drawdown terdalam | hasil setahun nol atau minus |
+| Periode positif | 20 | semua periode kalender positif | tidak ada periode positif |
+| Profit factor | 15 | profit factor 2,0 atau lebih | profit factor 1,0 atau kurang |
+| Signifikansi | 10 | p terkoreksi keluarga 0 | p terkoreksi keluarga 1 |
+
+Aturan:
+
+1. Hasil bersih disetahunkan dari hasil bersih dan jumlah hari yang tercatat (bunga majemuk, 365 hari).
+2. Strategi yang hasil bersihnya nol atau minus setelah biaya mendapat skor 0, berapa pun nilai bagiannya.
+   Tanpa aturan ini strategi yang rugi masih mengumpulkan angka dari periode yang kebetulan positif.
+3. Tidak ada skor sebagian. Satu bahan tidak tercatat membuat skor ditulis `-`. Sama halnya bila p terkoreksi
+   di luar 0 sampai 1 (catatan rusak), atau jumlah trade bukan bilangan bulat (tanpa nomor peringkat).
+4. Peringkat 1 = skor tertinggi. Skor sama diurutkan menurut nama.
+5. Strategi dengan kurang dari 30 trade diberi peringatan "Kurang dari 30 trade: angka belum bisa dipegang"
+   dan TIDAK diberi nomor peringkat. Skornya tetap ditampilkan. Strategi tanpa nomor peringkat berada di
+   bawah, urut nama.
+6. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
+   tidak pernah diberi skor.
+
+Yang perlu diingat: peringkat hanya mengurutkan, tidak menyatakan layak. Peringkat 1 pun bisa BELUM LAYAK.
+Skor tidak masuk ke tracker dan tidak mengubah putusan checklist. Membandingkan skor dua strategi yang diuji
+dengan metode atau rentang data berbeda tidak setara; sub-tab Bandingkan menampilkan peringatannya.
+
 ## Aturan pemilihan bukti
 
 1. Hasil satu strategi adalah catatan TERAKHIR berjenis `backtest`, `walk_forward`, atau `replay`. Tidak ada
@@ -59,14 +93,15 @@ memperbarui diri sendiri.
 
 ## Sub-tab Bandingkan
 
-Tabel tidak memuat selisih, peringkat, atau pemenang. Di atas tabel muncul peringatan untuk tiap kondisi uji
+Tabel tidak memuat selisih, skor, peringkat, atau pemenang. Di atas tabel muncul peringatan untuk tiap kondisi uji
 yang berbeda atau tidak diketahui: metode pengujian, rentang data, simbol atau pasar, timeframe, modal awal,
 aturan risiko, dan tarif biaya. Selama ada peringatan, angka kedua kolom tidak sebanding: bedanya bisa berasal
 dari periode atau metode, bukan dari strateginya.
 
 ## Batasan
 
-- Saat ini hanya ada dua strategi acuan (`donchian_breakout`, `random_entry`) dan keduanya `BELUM LAYAK`.
+- Saat ini ada tiga strategi (`donchian_breakout`, `random_entry`, `tsmom`) dan ketiganya `BELUM LAYAK`.
+- Portofolio (gabungan beberapa strategi) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
 - Hanya ringkasan yang tersimpan di tracker. Kurva modal dan daftar trade tidak disimpan per nomor catatan,
   jadi tidak ada chart di halaman ini.
 - Catatan `replay` diperlakukan sama dengan backtest (diberi label Replay).
@@ -79,6 +114,7 @@ dari periode atau metode, bukan dari strateginya.
 | --- | --- |
 | Logika (murni, tanpa Reflex) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/strategy_view.py` |
 | Tes | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/tests/test_strategy_view.py` |
+| Katalog metode (murni) | `numora_quant/_quant_core_calculation/_2_strategy/methods/catalog.py` |
 | State | `numora_quant/_quant_core_visual/_2_strategy/_states.py` |
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/index.py` |
 

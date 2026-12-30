@@ -1,4 +1,4 @@
-"""Halaman Strategy & Risk: daftar, detail, dan perbandingan strategi (M8).
+"""Halaman Strategy & Risk: daftar, detail, perbandingan strategi (M8), dan Method Library (M9).
 
 Halaman ini penampil. Pengujian dijalankan `scripts/run_backtest.py` dan `scripts/run_live.py` di terminal dan
 dicatat di `research/test_tracker.jsonl`; halaman ini hanya membaca catatan itu. Lihat `docs/STRATEGY_UI.md`.
@@ -8,6 +8,7 @@ import reflex as rx
 
 from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_calculation._2_strategy.methods import catalog as mcat
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.checklist import FAIL, PASS, VERDICT_OK, WARN
 
@@ -138,6 +139,7 @@ def _picker(label: str, value, on_change) -> rx.Component:
 def _list_tab() -> rx.Component:
     def line(row) -> rx.Component:
         return rx.table.row(
+            rx.table.cell(row["rank"]),
             rx.table.cell(
                 rx.link(
                     row["name"],
@@ -149,11 +151,20 @@ def _list_tab() -> rx.Component:
                     on_click=Strategy_State.open_detail(row["name"]),
                 )
             ),
+            rx.table.cell(row["score"]),
             rx.table.cell(_verdict(row["verdict"])),
             rx.table.cell(row["n_tests"]),
             rx.table.cell(row["evidence"]),
             rx.table.cell(row["period"]),
-            rx.table.cell(row["trades"]),
+            rx.table.cell(
+                rx.flex(
+                    row["trades"],
+                    rx.cond(row["warning"] != "", rx.badge(row["warning"], color_scheme="amber", size="1")),
+                    spacing="2",
+                    align="center",
+                    wrap="wrap",
+                )
+            ),
             rx.table.cell(row["cost"]),
             rx.table.cell(_share(row["net"], row["net_opacity"])),
             rx.table.cell(row["drawdown"]),
@@ -170,7 +181,13 @@ def _list_tab() -> rx.Component:
             wrap="wrap",
         ),
         _note(
-            "Cara baca: satu baris = satu strategi terdaftar, urut nama (bukan peringkat). Putusan = hasil "
+            "Cara baca: satu baris = satu strategi terdaftar, urut peringkat. Peringkat mengurutkan menurut Skor, "
+            "tidak menyatakan layak: peringkat 1 pun bisa BELUM LAYAK. Skor (0 sampai 100) menggabungkan angka "
+            "yang sudah tersimpan: Sharpe tahunan (30), hasil tahunan dibanding drawdown terdalam (25), bagian "
+            "periode yang positif (20), profit factor (15), dan signifikansi setelah koreksi (10). Strategi yang "
+            "hasil bersihnya tidak positif setelah biaya mendapat skor 0; skor sama diurutkan menurut nama. "
+            "Strategi dengan kurang dari 30 trade diberi peringatan dan tidak "
+            "diberi nomor peringkat, karena urutannya lebih banyak ditentukan kebetulan. Putusan = hasil "
             "checklist yang tersimpan saat pengujian dijalankan; BELUM LAYAK berarti ada syarat yang gagal atau "
             "belum diperiksa. Pengujian = berapa kali strategi ini diuji (termasuk sesi paper). Bukti = nomor dan "
             "jenis catatan hasil historis terakhir. Rentang data dalam WITA, ujung kanan tidak ikut. Biaya = fee + "
@@ -180,7 +197,9 @@ def _list_tab() -> rx.Component:
         ),
         _table(
             [
+                "Peringkat",
                 "Strategi",
+                "Skor",
                 "Putusan",
                 "Pengujian",
                 "Bukti",
@@ -266,6 +285,10 @@ def _result_card() -> rx.Component:
         _row("Sharpe tahunan", r["sharpe"]),
         _row("Kill switch terpicu", r["kill_switch"], "Batas drawdown risk engine tercapai selama pengujian."),
         _row("Periode positif", r["stability"]),
+        rx.cond(r["warning"] != "", rx.callout(r["warning"], icon="triangle_alert", color_scheme="amber", size="1")),
+        _section("Skor komposit"),
+        _row("Skor (0 sampai 100)", r["score"], "Dipakai untuk mengurutkan Daftar. Bukan penentu layak."),
+        _block("Rincian skor", r["score_parts"]),
         _section("Signifikansi"),
         _row("p sebelum koreksi", r["p_value"], "Peluang hasil sebagus ini muncul bila strategi tidak punya edge."),
         _row("Pengujian sekeluarga saat diuji", r["family_tests"]),
@@ -447,6 +470,186 @@ def _compare_tab() -> rx.Component:
     )
 
 
+# ---------------------------------------------------------------------- metode (M9)
+def _method_status(text) -> rx.Component:
+    """Status metode di katalog. Tersedia tidak berarti menguntungkan."""
+    return rx.match(
+        text,
+        (mcat.STATUS_AVAILABLE, _badge(text, "green")),
+        (mcat.STATUS_NEEDS_DATA, _badge(text, "amber")),
+        (mcat.STATUS_BLOCKED, _badge(text, "orange")),
+        _badge(text, "gray"),
+    )
+
+
+def _method_verdict(text) -> rx.Component:
+    return rx.match(
+        text,
+        (VERDICT_OK, _badge(text, "green")),
+        (mcat.NOT_A_STRATEGY, rx.text(text, size="1", color_scheme="gray")),
+        (mcat.NOT_TESTED, _badge(text, "gray")),
+        _badge(text, "orange"),
+    )
+
+
+def _path_list(label: str, paths) -> rx.Component:
+    return rx.cond(
+        paths.length() > 0,
+        rx.box(
+            rx.text(label, size="1", color_scheme="gray"),
+            rx.foreach(paths, lambda path: rx.code(path, size="1", style={"overflow_wrap": "anywhere"})),
+            display="flex",
+            flex_direction="column",
+            gap="4px",
+            width="100%",
+        ),
+    )
+
+
+def _method_tab() -> rx.Component:
+    def tier(row) -> rx.Component:
+        return rx.text(
+            rx.text("Tier ", row["tier"], ": ", row["title"], as_="span", weight="medium"),
+            " (",
+            row["count"],
+            " metode). ",
+            row["note"],
+            size="1",
+            color_scheme="gray",
+        )
+
+    def line(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["tier"]),
+            rx.table.cell(
+                rx.link(
+                    row["name"],
+                    size="1",
+                    weight="medium",
+                    underline="hover",
+                    cursor="pointer",
+                    title="Tampilkan penjelasan metode ini di bawah tabel",
+                    on_click=Strategy_State.select_method(row["key"]),
+                )
+            ),
+            rx.table.cell(row["category"]),
+            rx.table.cell(_method_status(row["status"])),
+            rx.table.cell(_method_verdict(row["verdict"])),
+            rx.table.cell(rx.text(row["purpose"], size="1", style={"white_space": "normal", "min_width": "280px"})),
+            background=rx.cond(row["key"] == S.Method_Key, "rgba(255,255,255,0.06)", "transparent"),
+        )
+
+    def reference(row) -> rx.Component:
+        return rx.link(
+            row["text"],
+            href=row["url"],
+            is_external=True,
+            rel="noopener noreferrer",
+            size="1",
+            style={"overflow_wrap": "anywhere"},
+        )
+
+    m, d = S.Method_Summary, S.Method
+    return rx.vstack(
+        rx.flex(
+            _badge(rx.text("Metode di katalog: ", m["total"], as_="span"), "gray"),
+            _badge(rx.text("Tersedia: ", m["available"], as_="span"), "gray"),
+            _badge(rx.text("Rencana: ", m["planned"], as_="span"), "gray"),
+            _badge(rx.text("Butuh data: ", m["needs_data"], as_="span"), "gray"),
+            _badge(rx.text("Blocked: ", m["blocked"], as_="span"), "gray"),
+            spacing="2",
+            wrap="wrap",
+        ),
+        _note(
+            "Cara baca: satu baris = satu metode. Status menyatakan keadaan KODE, bukan mutu hasil: TERSEDIA = "
+            "kodenya ada di repo dan punya tes (tidak berarti menguntungkan dan tidak berarti sudah dinilai pada "
+            "data asli); RENCANA = data sudah ada, kode belum ditulis; BUTUH DATA = perlu data publik yang belum "
+            "diunduh; BLOCKED = perlu data tick, order book, atau opsi yang tidak dimiliki proyek. Putusan uji "
+            "hanya ada untuk metode yang berupa strategi dan berasal dari catatan pengujian, sama seperti di "
+            'sub-tab Daftar; "Bukan strategi" berarti metode itu alat bantu (label, validasi, tebakan '
+            "volatilitas) yang tidak menghasilkan trade sendiri. Klik nama metode untuk membaca kegunaan, cara "
+            "baca, dan batasannya di bawah tabel."
+        ),
+        rx.box(rx.foreach(S.Method_Tiers, tier), display="flex", flex_direction="column", gap="2px", width="100%"),
+        _table(
+            ["Tier", "Metode", "Kelompok", "Status", "Putusan uji", "Kegunaan"],
+            S.Method_Rows,
+            line,
+            "Katalog metode kosong.",
+            max_height="460px",
+        ),
+        rx.cond(
+            S.Method_Found,
+            rx.vstack(
+                rx.flex(
+                    rx.text(d["name"], size="2", weight="bold"),
+                    _method_status(d["status"]),
+                    rx.text(d["tier"], size="1", color_scheme="gray"),
+                    align="center",
+                    spacing="2",
+                    wrap="wrap",
+                ),
+                rx.cond(
+                    d["blocker"] != "",
+                    rx.callout(d["blocker"], icon="lock", color_scheme="amber", size="1", width="100%"),
+                ),
+                rx.box(
+                    _card(
+                        "Kegunaan dan cara baca",
+                        "book-open",
+                        _block("Untuk apa", d["purpose"]),
+                        _block("Cara membaca keluarannya", d["reading"]),
+                    ),
+                    _card(
+                        "Batasan dan data",
+                        "triangle-alert",
+                        _block("Batasan", d["limits"]),
+                        _block("Data yang dibutuhkan", d["data"]),
+                    ),
+                    _card(
+                        "Kode, uji, dan rujukan",
+                        "file-code",
+                        _row("Kelompok", d["category"]),
+                        _row("Nama strategi", d["strategy"], "Nama di registry strategi; dipakai di --strategy"),
+                        rx.flex(
+                            rx.text("Putusan uji", size="1", color_scheme="gray"),
+                            _method_verdict(d["verdict"]),
+                            justify="between",
+                            align="center",
+                            width="100%",
+                        ),
+                        _row("Dokumen", d["doc"]),
+                        _path_list("Letak kode", S.Method_Modules),
+                        _path_list("Letak tes", S.Method_Tests),
+                        rx.cond(
+                            S.Method_Refs.length() > 0,
+                            rx.box(
+                                rx.text("Rujukan utama", size="1", color_scheme="gray"),
+                                rx.foreach(S.Method_Refs, reference),
+                                display="flex",
+                                flex_direction="column",
+                                gap="4px",
+                                width="100%",
+                            ),
+                            _note("Rujukan: lihat dokumen di atas."),
+                        ),
+                    ),
+                    display="grid",
+                    grid_template_columns="repeat(auto-fit, minmax(300px, 1fr))",
+                    gap="12px",
+                    width="100%",
+                ),
+                spacing="3",
+                width="100%",
+                align="stretch",
+            ),
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
+    )
+
+
 # ---------------------------------------------------------------------- panel
 def _usage() -> rx.Component:
     def line(label: str, *content) -> rx.Component:
@@ -537,7 +740,13 @@ def _panel_strategy() -> rx.Component:
                 border_bottom=BORDER,
             ),
             rx.box(
-                rx.match(S.Sub_Tab, (SUB_TABS[1], _detail_tab()), (SUB_TABS[2], _compare_tab()), _list_tab()),
+                rx.match(
+                    S.Sub_Tab,
+                    (SUB_TABS[1], _detail_tab()),
+                    (SUB_TABS[2], _compare_tab()),
+                    (SUB_TABS[3], _method_tab()),
+                    _list_tab(),
+                ),
                 padding="12px",
             ),
             background=PANEL,

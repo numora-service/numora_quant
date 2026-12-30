@@ -27,6 +27,7 @@ SIGNAL_COLUMNS = ("side", "stop", "take_profit", "exit_long", "exit_short")
 BAR_COLUMNS = ("open_time", "open", "high", "low", "close", "volume")
 
 SignalFunction = Callable[[pd.DataFrame, Mapping[str, Any]], pd.DataFrame]
+HistoryFunction = Callable[[Mapping[str, Any]], int]
 
 
 class SignalError(ValueError):
@@ -88,6 +89,9 @@ class StrategySpec:
         defaults: Parameter bawaan.
         description: Penjelasan singkat untuk pemilik: apa idenya.
         note: Batasan atau peringatan.
+        min_history: Fungsi `(params) -> jumlah candle` paling sedikit yang harus dilihat strategi supaya
+            sinyal baris terakhir sama dengan sinyal pada riwayat penuh. Kosong = tidak ada syarat. Dipakai
+            engine live, yang hanya menyimpan sejumlah candle terakhir.
     """
 
     name: str
@@ -95,6 +99,13 @@ class StrategySpec:
     defaults: Mapping[str, Any] = field(default_factory=dict)
     description: str = ""
     note: str = ""
+    min_history: HistoryFunction | None = None
+
+    def history_needed(self, overrides: Mapping[str, Any] | None = None) -> int:
+        """Jumlah candle paling sedikit yang dibutuhkan strategi dengan parameter ini. 0 = tidak ada syarat."""
+        if self.min_history is None:
+            return 0
+        return int(self.min_history(self.params(overrides)))
 
     def params(self, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Parameter bawaan ditimpa `overrides`. Nama yang tidak dikenal ditolak (menangkap salah ketik)."""
