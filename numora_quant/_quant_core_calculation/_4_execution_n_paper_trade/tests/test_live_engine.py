@@ -669,3 +669,52 @@ def test_status_reports_position_and_counts():
     assert status["n_trades"] == 0 and status["live_bars"] == 3 and status["history_bars"] == 3
     assert status["entry_signals"] == 1 and status["strategy"] == "scripted" and status["timeframe_minutes"] == 60
     assert status["risk"]["trades_in_session"] == 1
+
+
+# ---------------------------------------------------------------- riwayat minimal strategi (tinjauan M9)
+TSMOM_PARAMS = {"lookback": 2, "atr_period": 2, "atr_mult": 2.0, "allow_short": True}
+
+
+def _rising_bars(n: int = 12) -> pd.DataFrame:
+    """Harga naik terus (momentum selalu positif); candle 3 turun sebentar sampai mengenai stop."""
+    close = 100.0 + np.arange(n, dtype=float)
+    low = close - 1.0
+    low[3] = 97.0
+    return pd.DataFrame(
+        {
+            "open_time": T0 + np.arange(n, dtype="int64") * HOUR,
+            "open": close,
+            "high": close + 1.0,
+            "low": low,
+            "close": close,
+            "volume": 1.0,
+        }
+    )
+
+
+def test_riwayat_terlalu_pendek_untuk_strategi_ditolak_saat_engine_dibuat():
+    """Dulu `max_history=3` dengan lookback 2 membuat TSMOM masuk lagi sesudah stop padahal tanda tidak berubah."""
+    spec = get_strategy("tsmom")
+    with pytest.raises(ValueError, match="butuh paling sedikit 4 candle riwayat"):
+        LiveEngine(spec, TSMOM_PARAMS, _config(max_history=3))
+    with pytest.raises(ValueError, match="butuh paling sedikit 86 candle riwayat"):
+        LiveEngine(spec, {}, _config(max_history=85))
+    LiveEngine(spec, {}, _config(max_history=86))
+    LiveEngine(spec, {"lookback": 6000}, _config(max_history=None))  # semua riwayat: selalu boleh
+
+
+@pytest.mark.parametrize("max_history", [4, 5, 50])
+def test_tsmom_dengan_riwayat_cukup_tidak_masuk_ulang_sesudah_stop(max_history):
+    bars = _rising_bars()
+    spec = get_strategy("tsmom")
+    whole = replay_bars(LiveEngine(spec, TSMOM_PARAMS, _config(max_history=None)), bars)
+    limited = replay_bars(LiveEngine(spec, TSMOM_PARAMS, _config(max_history=max_history)), bars)
+    assert whole.n_trades == 1 and whole.trades["exit_reason"].iloc[0] == "STOP"
+    _assert_same(limited, whole)
+
+
+def test_strategi_tanpa_syarat_riwayat_tidak_terpengaruh_penjaga():
+    bars = gappy_bars(40, seed=3)
+    spec = scripted_spec(random_signal_table(bars, seed=3))
+    assert spec.history_needed() == 0
+    LiveEngine(spec, {}, _config(max_history=2))
