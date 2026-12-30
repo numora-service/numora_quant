@@ -364,7 +364,11 @@ def _settings_card() -> rx.Component:
         _switch("Volume", "Show_Volume", "Batang volume di bawah candle."),
         _switch("Ekuitas", "Show_Equity", "Garis ekuitas akun tiruan di panel bawah."),
         _switch("Penanda trade", "Show_Markers", "Panah masuk, titik keluar, kotak order ditolak."),
-        _switch("Garis posisi", "Show_Lines", "Garis harga masuk, stop, dan take profit posisi terbuka."),
+        _switch(
+            "Garis posisi",
+            "Show_Lines",
+            "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label PnL.",
+        ),
         _section("Cara pakai"),
         _note(
             "Roda mouse tidak men-zoom chart supaya halaman tetap bisa digulir. Geser chart dengan menyeret; "
@@ -653,8 +657,12 @@ def _usage() -> rx.Component:
                 "Cara baca",
                 _note(
                     "Panah = masuk (ke atas LONG, ke bawah SHORT), titik = keluar, kotak = order ditolak. Garis "
-                    "putus-putus = stop atau take profit posisi terbuka. Candle paling kanan masih berjalan dan "
-                    "bisa berubah sampai tutup; engine tidak pernah mengambil keputusan darinya."
+                    "putus-putus = stop atau take profit posisi terbuka. Selama ada posisi: area merah = jarak "
+                    "dari harga masuk ke stop, area hijau = jarak dari harga masuk ke take profit (hanya bila "
+                    "strateginya memasang take profit). Label di garis masuk = untung rugi berjalan (hijau untung, "
+                    "merah rugi), sama dengan baris belum direalisasi di kartu Akun; label Stop dan Target = hasil "
+                    "bila posisi keluar tepat di harga itu, sebelum biaya keluar. Candle paling kanan masih "
+                    "berjalan dan bisa berubah sampai tutup; engine tidak pernah mengambil keputusan darinya."
                 ),
             ),
             line(

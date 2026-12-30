@@ -1706,6 +1706,46 @@ tercapai di 99,6% jalur, batas rugi beruntun 3 trade tercapai di 100,0% jalur, d
   stop terpasang, kode saat harga take profit terlewati, dan status order terpicu. Menunggu `orders.jsonl`.
 - Holdout tidak dibuka.
 
+## Execution: kotak posisi dan label PnL di chart (30 Des 2026 malam)
+
+Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
+
+### Permintaan pemilik (30 Des 2026, 23.18 WITA)
+
+- Stop loss dan take profit digambar sebagai area seperti alat posisi TradingView: merah dari harga masuk ke
+  stop, hijau dari harga masuk ke take profit.
+- PnL posisi terbuka (untung atau rugi) tampil di chart.
+
+### Yang selesai
+
+- **Hitungan (calculation).** `session_view._position_box` menghasilkan kunci view baru `position_box`: sisi,
+  awal candle masuk, harga masuk, stop, take profit, qty, PnL, dan tiga teks label. PnL = angka belum
+  direalisasi akun (ekuitas dikurangi kas, sama dengan kartu Akun); persennya terhadap harga masuk x qty. Teks
+  Stop dan Target = hasil bila keluar tepat di harga itu, sebelum biaya keluar. `chart_position` menyiapkan
+  kirimannya ke chart.
+- **Gambar (visual).** `assets/numora_live_chart.js` mendapat primitive ketiga: area di belakang candle
+  (kepekatan 0,16), tiga label berlatar pekat di depan. Label digeser bila menimpa teks keterangan pojok kiri
+  atas. Stop dan take profit ikut menentukan rentang sumbu harga. Kotak ikut saklar "Garis posisi".
+- Strategi tanpa take profit hanya mendapat area merah. Tidak ada take profit yang dikarang.
+- Teks "Cara baca" di halaman Execution dan `docs/LIVE_UI.md` diperbarui.
+
+### Uji browser (sandbox, tiga sesi `demo` dengan candle buatan)
+
+- LONG dengan stop dan take profit: 2 area, 3 label, 3 garis. SHORT dengan take profit: area merah di atas
+  garis masuk, hijau di bawahnya, area mulai di candle masuk. SHORT tanpa take profit: 1 area, 2 label.
+- Saklar "Garis posisi" dimatikan: kotak, label, dan garis hilang, sumbu harga kembali ke rentang candle.
+- Roda mouse di atas chart menggulir halaman dan tidak mengubah rentang chart.
+- Dua dari tiga sesi uji memakai `state.json` yang diubah tangan (arah dan take profit) hanya untuk melihat
+  tata letak; angka PnL-nya bukan hasil strategi. Folder sesi uji dihapus.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Tidak ada tes otomatis untuk gambar kanvas dan untuk kiriman `Execution_State`; keduanya hanya diuji lewat
+  browser. Hitungan dan teks label diuji otomatis.
+- Label PnL adalah PnL akun paper sesi, bukan PnL akun Binance Demo Trading.
+- Hasil lengkap sesi `tn2` belum dicatat; menunggu ringkasan akhir dan `orders.jsonl` dari pemilik.
+- Tidak ada backtest, tidak ada catatan tracker baru. Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1811,6 +1851,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan). Sesi uang simulasi dihitung sebagai satu pengujian strategi `donchian_breakout`. Holdout tidak dibuka.
 - Risk: kotak keterangan, Kesimpulan, tata letak (30 Des 2026 malam): tidak ada pengujian strategi; Monte Carlo
   bukan pengujian. Hitungan tetap 2.645. Holdout tidak dibuka.
+- Sesi testnet kedua (30 Des 2026 malam): pemilik menjalankan sesi `tn2` (`donchian_breakout` 5 menit) di
+  Binance Demo Trading (uang simulasi). Tracker mencatat T000025; hitungan naik dari 2.645 menjadi 2.646 (25
+  catatan). Holdout tidak dibuka.
+- Execution: kotak posisi dan label PnL (30 Des 2026 malam): perubahan tampilan saja, tidak ada pengujian
+  strategi. Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2089,3 +2134,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    tidak menutup posisi). Sesudah itu pemilik memilih arah berikutnya: (A) menuntaskan jalur testnet, (B)
    stream akun, (C) riset carry/basis dari data funding, (D) halaman Dashboard, (E) beres-beres. Masih terbuka:
    (au), (an), (af).
+28. Execution: kotak posisi (30 Des 2026 malam): pemilik me-merge PR ini, menarik `main`, lalu melihat chart
+   Execution saat `tn2` punya posisi. Sesudah `tn2` berhenti, pemilik mengirim ringkasan akhir dan isi
+   `runtime/live/tn2/orders.jsonl`; dari situ dicatat hasil `tn2` (penutupan posisi, pembatalan order stop,
+   kode -2022, dan selisih harga isi akibat order bursa yang telat sekitar 61 detik dari harga acuan paper).

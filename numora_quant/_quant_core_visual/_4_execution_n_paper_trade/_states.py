@@ -215,6 +215,8 @@ class Execution_State(rx.State):
             "tz_offset_seconds": sv.WITA_OFFSET_SECONDS,
             "markers": sv.chart_markers(view),
             "lines": base_lines + ml_lines,
+            # Kotak posisi ikut saklar "Garis posisi". None menghapus kotak yang lama.
+            "position": sv.chart_position(view) if self.Show_Lines else None,
             "max_bars": self._bars,
         }
         # Kiriman ekor hanya menambah dan menimpa. Bila yang berubah lebih dari ekornya (tab tertidur, candle
