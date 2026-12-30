@@ -72,10 +72,15 @@ Aturan:
    hati-hati: dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan. Strategi tanpa nomor
    peringkat (tanpa hasil, tanpa skor, atau jumlah trade tidak tercatat) berada di bawah, urut nama.
    Peringatan kedua, "Hanya X dari N jendela uji berdagang: angka tidak mewakili seluruh rentang", muncul
-   bila lebih dari separuh jendela uji walk-forward tidak berdagang. Peringkat dan skor tidak diubah. Contoh:
-   `meta_tsmom` (T000018) berdagang di 4 dari 21 jendela; skornya tinggi karena drawdown kecil, tetapi drawdown
-   itu kecil karena hampir tidak ada posisi. Jangan membaca peringkat 1 semacam itu sebagai "terbaik".
-6. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
+   bila lebih dari separuh jendela uji walk-forward tidak berdagang.
+6. Untuk walk-forward, skor dikali bagian jendela uji yang berdagang (`fold_coverage`; keputusan pemilik
+   30 Des 2026 sore: skor turun, bukan hanya peringatan). Berdagang di semua jendela = skor utuh; berdagang di
+   4 dari 21 jendela = skor tinggal 4/21. Alasannya: angka strategi semacam itu hanya mewakili sebagian kecil
+   rentang, dan drawdown yang kecil bisa berasal dari tidak adanya posisi. Contoh: `meta_tsmom` (T000018)
+   berdagang di 4 dari 21 jendela; skornya turun dari 47,8 ke 9,1 dan peringkatnya dari 1 ke 3, di bawah
+   `tsmom` (25,2) dan `random_entry` (14,0). Rincian skor di Detail menulis pengalinya ("dikali 4/21 jendela uji
+   yang berdagang"). Backtest tunggal (tanpa lipatan) tidak dikali apa pun.
+7. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
    tidak pernah diberi skor.
 
 Yang perlu diingat: peringkat hanya mengurutkan, tidak menyatakan layak. Peringkat 1 pun bisa BELUM LAYAK.

@@ -24,6 +24,10 @@ Aturan pemilihan bukti:
 Peringkat di Daftar memakai skor komposit 0 sampai 100 (`composite_score`), yang hanya menggabungkan angka
 yang sudah tersimpan di catatan. Skor mengurutkan, tidak memutuskan: layak atau tidak tetap ditentukan
 checklist. Strategi yang rugi setelah biaya mendapat skor 0.
+Untuk walk-forward, skor dikali bagian jendela uji yang berdagang (`fold_coverage`): strategi yang hanya
+berdagang di 4 dari 21 jendela uji mendapat 4/21 dari skornya, karena angkanya hanya mewakili sebagian kecil
+rentang dan drawdown yang kecil bisa berasal dari tidak adanya posisi (keputusan pemilik 30 Des 2026: skor
+turun, bukan hanya peringatan).
 Strategi dengan kurang dari `MIN_RANK_TRADES` trade tetap diberi nomor peringkat, tetapi dengan peringatan:
 dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan (keputusan pemilik 30 Des 2026: cukup
 peringatan).
@@ -86,6 +90,7 @@ SCORE_PARTS = (
     ("significance", 10, "signifikansi"),
 )
 LOSS_SCORE = "Hasil bersih tidak positif setelah biaya: skor 0"
+COVERAGE_SCORE = "dikali {traded}/{total} jendela uji yang berdagang"
 SHARPE_FULL = 2.0  # Sharpe tahunan setinggi ini atau lebih mendapat nilai penuh
 CALMAR_FULL = 3.0  # hasil tahunan dibagi drawdown terdalam setinggi ini atau lebih mendapat nilai penuh
 PROFIT_FACTOR_FULL = 2.0  # profit factor setinggi ini atau lebih mendapat nilai penuh; 1.0 ke bawah = nol
@@ -555,6 +560,9 @@ def composite_score(record: Mapping[str, Any] | None) -> float | None:
     Strategi yang hasil bersihnya nol atau minus setelah biaya mendapat skor 0, berapa pun nilai bagiannya.
     Tanpa aturan ini strategi yang rugi masih bisa mengumpulkan angka dari beberapa periode yang kebetulan
     positif, lalu berada di atas strategi yang ruginya lebih kecil.
+
+    Untuk walk-forward, jumlah itu dikali bagian jendela uji yang berdagang (`fold_coverage`). Strategi yang
+    diam di sebagian besar jendela tidak boleh menang peringkat hanya karena jarang memegang posisi.
     """
     parts = score_parts(record)
     if parts is None:
@@ -562,7 +570,9 @@ def composite_score(record: Mapping[str, Any] | None) -> float | None:
     net = number(_metric(record, "net_return_pct"))
     if net is None or net <= 0:
         return 0.0
-    return float(sum(weight * parts[key] for key, weight, _ in SCORE_PARTS))
+    base = float(sum(weight * parts[key] for key, weight, _ in SCORE_PARTS))
+    coverage = fold_coverage(record)
+    return base if coverage is None else base * coverage
 
 
 def score_text(record: Mapping[str, Any] | None) -> str:
@@ -572,7 +582,31 @@ def score_text(record: Mapping[str, Any] | None) -> str:
         return EMPTY
     if composite_score(record) == 0.0 and (number(_metric(record, "net_return_pct")) or 0.0) <= 0:
         return LOSS_SCORE
-    return "; ".join(f"{label} {num(weight * parts[key], 1)} dari {weight}" for key, weight, label in SCORE_PARTS)
+    text = "; ".join(f"{label} {num(weight * parts[key], 1)} dari {weight}" for key, weight, label in SCORE_PARTS)
+    counts = _fold_counts(record)
+    if counts is not None and counts[0] < counts[1]:
+        text += "; " + COVERAGE_SCORE.format(traded=counts[0], total=counts[1])
+    return text
+
+
+def pbo_text(record: Mapping[str, Any] | None) -> str:
+    """PBO yang tersimpan di catatan walk-forward, untuk Detail. "-" bila catatan tidak menyimpannya.
+
+    Catatan sebelum 30 Des 2026 sore tidak menyimpan return semua kombinasi grid, jadi PBO-nya kosong, bukan nol.
+    """
+    stored = record.get("pbo") if record is not None else None
+    if not isinstance(stored, Mapping):
+        return EMPTY
+    value = number(stored.get("value"))
+    if value is None:
+        reason = stored.get("reason")
+        return f"Tidak bisa dihitung: {reason}" if isinstance(reason, str) and reason else EMPTY
+    if not 0.0 <= value <= 1.0:
+        return EMPTY
+    return (
+        f"{num(value, 2)} dari {whole(stored.get('n_splits'))} pembagian "
+        f"({whole(stored.get('n_configs'))} kombinasi, {whole(stored.get('n_days_used'))} hari uji)"
+    )
 
 
 def _trade_count(record: Mapping[str, Any] | None) -> int | None:
@@ -587,13 +621,8 @@ def few_trades(record: Mapping[str, Any] | None) -> bool:
     return trades is not None and trades < MIN_RANK_TRADES
 
 
-def idle_folds(record: Mapping[str, Any] | None) -> tuple[int, int] | None:
-    """(jendela uji yang berdagang, jumlah jendela uji) bila lebih dari separuh jendela tidak berdagang.
-
-    Walk-forward bisa melewati jendela uji bila jendela latihnya tidak punya cukup trade. Hasil gabungannya lalu
-    hanya mewakili sebagian kecil rentang, dan drawdown yang kecil bisa berasal dari tidak adanya posisi.
-    `None` bila catatan bukan walk-forward, daftar lipatannya tidak terbaca, atau separuh lebih berdagang.
-    """
+def _fold_counts(record: Mapping[str, Any] | None) -> tuple[int, int] | None:
+    """(jendela uji yang berdagang, jumlah jendela uji), atau `None` bila bukan walk-forward atau tidak terbaca."""
     folds = record.get("folds") if record is not None else None
     if not isinstance(folds, list) or not folds:
         return None
@@ -603,12 +632,35 @@ def idle_folds(record: Mapping[str, Any] | None) -> tuple[int, int] | None:
         if isinstance(count, bool) or not isinstance(count, int):
             return None
         counts.append(count)
-    traded = sum(1 for count in counts if count > 0)
-    return (traded, len(counts)) if traded * 2 < len(counts) else None
+    return sum(1 for count in counts if count > 0), len(counts)
+
+
+def fold_coverage(record: Mapping[str, Any] | None) -> float | None:
+    """Bagian jendela uji yang berdagang (0 sampai 1). `None` bila bukan walk-forward atau lipatannya tidak terbaca.
+
+    Dipakai sebagai pengali skor komposit. Catatan tanpa daftar lipatan (backtest tunggal) tidak dikali apa pun.
+    """
+    counts = _fold_counts(record)
+    return None if counts is None else counts[0] / counts[1]
+
+
+def idle_folds(record: Mapping[str, Any] | None) -> tuple[int, int] | None:
+    """(jendela uji yang berdagang, jumlah jendela uji) bila lebih dari separuh jendela tidak berdagang.
+
+    Walk-forward bisa melewati jendela uji bila jendela latihnya tidak punya cukup trade. Hasil gabungannya lalu
+    hanya mewakili sebagian kecil rentang, dan drawdown yang kecil bisa berasal dari tidak adanya posisi.
+    `None` bila catatan bukan walk-forward, daftar lipatannya tidak terbaca, atau separuh lebih berdagang.
+    """
+    counts = _fold_counts(record)
+    return counts if counts is not None and counts[0] * 2 < counts[1] else None
 
 
 def record_warning(record: Mapping[str, Any] | None) -> str:
-    """Peringatan untuk baris Daftar dan Detail. Hanya peringatan: peringkat dan skor tidak diubah."""
+    """Peringatan untuk baris Daftar dan Detail.
+
+    Kurang dari `MIN_RANK_TRADES` trade hanya peringatan (peringkat dan skor tidak diubah). Jendela uji yang
+    kosong selain diperingatkan di sini juga sudah menurunkan skor lewat `composite_score`.
+    """
     notes = [FEW_TRADES] if few_trades(record) else []
     idle = idle_folds(record)
     if idle is not None:
@@ -705,7 +757,7 @@ def _result_fields(record: Mapping[str, Any] | None) -> Text:
         keys = (
             "id kind recorded family hypothesis params params_label symbol timeframe period equity costs risk "
             "trades total_cost net net_pnl gross_pnl drawdown win_rate profit_factor mean_r sharpe kill_switch "
-            "p_value family_tests p_adjusted all_tests p_adjusted_all stability walk score score_parts"
+            "p_value family_tests p_adjusted all_tests p_adjusted_all stability walk score score_parts pbo"
         ).split()
         out = dict.fromkeys(keys, EMPTY)
         out["verdict"] = NO_RESULT
@@ -758,6 +810,7 @@ def _result_fields(record: Mapping[str, Any] | None) -> Text:
         "walk": walked,
         "score": num(composite_score(record), 1),
         "score_parts": score_text(record),
+        "pbo": pbo_text(record),
         "warning": record_warning(record),
         "verdict": _text(record.get("verdict")),
     }

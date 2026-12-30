@@ -4,6 +4,12 @@ Data dibagi menjadi lipatan (fold). Di tiap lipatan, semua kombinasi parameter d
 yang terbaik dipilih, lalu hanya yang terpilih itu dijalankan di jendela UJI tepat sesudahnya. Hasil yang
 dilaporkan adalah gabungan semua jendela uji. Dengan begitu angka yang dilaporkan tidak pernah berasal dari
 data yang dipakai memilih parameter.
+
+Matriks return grid (`grid_returns=True`): selain kombinasi terpilih, SEMUA kombinasi ikut dijalankan di tiap
+jendela uji dan return hariannya disimpan. Ini bahan Probability of Backtest Overfitting (`pbo.py`), yang butuh
+return semua kombinasi di rentang waktu yang sama. Matriks itu diagnostik: tidak dipakai memilih parameter dan
+tidak mengubah hasil yang dilaporkan. Melaporkan hasil satu kolomnya sebagai hasil strategi berarti memilih
+setelah melihat data uji, dan harus dihitung sebagai pengujian sebanyak jumlah kombinasi.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from .engine import BacktestConfig, BacktestResult, run_backtest
 from .holdout import check_range
 from .metrics import summarize
 
+GRID_KEYS = ("fold", "time_ms")  # kolom kunci matriks return grid; sisanya satu kolom per kombinasi
 MONEY_COLUMNS = ("qty", "gross_pnl", "slippage_cost", "fees", "funding", "net_pnl", "equity_before", "risk_amount")
 
 OBJECTIVES: dict[str, Callable[[Mapping[str, Any]], float]] = {
@@ -107,6 +114,10 @@ class WalkForwardResult:
         folds: Satu baris per lipatan: batas waktu, parameter terpilih, nilai latih, dan hasil uji.
         n_configs: Jumlah kombinasi parameter yang dicoba di tiap lipatan.
         n_train_runs: Total backtest yang dijalankan di jendela latih.
+        grid_returns: Return harian SEMUA kombinasi di tiap jendela uji (`fold`, `time_ms` = awal hari UTC,
+            lalu satu kolom per kombinasi, lihat `grid_column`). Kosong bila tidak diminta.
+        grid_combos: Parameter lengkap tiap kombinasi, urut sama dengan kolom `grid_returns`.
+        n_grid_runs: Backtest tambahan di jendela uji untuk kombinasi yang tidak terpilih.
     """
 
     combined: BacktestResult
@@ -114,6 +125,33 @@ class WalkForwardResult:
     n_configs: int
     n_train_runs: int
     objective: str
+    grid_returns: pd.DataFrame | None = None
+    grid_combos: list[dict[str, Any]] | None = None
+    n_grid_runs: int = 0
+
+
+def grid_column(index: int) -> str:
+    """Nama kolom kombinasi ke-`index` di matriks return grid: `c000`, `c001`, dan seterusnya."""
+    return f"c{index:03d}"
+
+
+def window_daily_returns(result: BacktestResult, start_ms: int, end_ms: int) -> np.ndarray:
+    """Return harian (pecahan) satu backtest di jendela `[start_ms, end_ms)`, satu angka per hari UTC.
+
+    Hari dihitung dari `time_ms // DAY_MS`. Ekuitas tiap hari = ekuitas candle terakhir hari itu; hari tanpa
+    candle memakai ekuitas hari sebelumnya (return 0). Return hari pertama dihitung terhadap ekuitas awal.
+    Panjang keluaran hanya bergantung pada batas jendela, jadi semua kombinasi menghasilkan baris yang sejajar.
+    """
+    first, last = start_ms // DAY_MS, (end_ms - 1) // DAY_MS
+    levels = pd.Series(np.nan, index=np.arange(first, last + 1), dtype=float)
+    if len(result.equity):
+        days = result.equity["time_ms"].to_numpy(dtype="int64") // DAY_MS
+        closing = result.equity.groupby(days, sort=True)["equity"].last()
+        closing = closing[(closing.index >= first) & (closing.index <= last)]
+        levels.loc[closing.index] = closing.to_numpy(dtype=float)
+    filled = np.concatenate([[float(result.initial_equity)], levels.to_numpy(dtype=float)])
+    filled = pd.Series(filled).ffill().to_numpy(dtype=float)
+    return np.asarray(filled[1:] / filled[:-1] - 1.0, dtype=float)
 
 
 def _slice(frame: pd.DataFrame, times: np.ndarray, start_ms: int, end_ms: int) -> tuple[int, int]:
@@ -129,6 +167,7 @@ def walk_forward(
     *,
     objective: str = "net_return_pct",
     min_train_trades: int = 30,
+    grid_returns: bool = False,
 ) -> WalkForwardResult:
     """Jalankan walk-forward.
 
@@ -137,11 +176,18 @@ def walk_forward(
     hasil di jendela latih. Kombinasi dengan trade latih di bawah `min_train_trades` tidak boleh dipilih.
     Bila tidak ada yang memenuhi, lipatan itu tidak berdagang. Tiap jendela mulai dengan risk engine baru dan
     ekuitas awal yang sama; posisi tidak dibawa melewati batas jendela.
+
+    `grid_returns=True` menjalankan juga kombinasi yang tidak terpilih di tiap jendela uji dan menyimpan return
+    hariannya (lihat penjelasan di atas modul). Hasil gabungan, lipatan, dan parameter terpilih tidak berubah.
     """
     if objective not in OBJECTIVES:
         raise ValueError(f"objective tidak dikenal: {objective!r}. Pilihan: {', '.join(OBJECTIVES)}")
     if not folds:
         raise ValueError("Tidak ada lipatan: rentang data terlalu pendek untuk train_days + test_days.")
+    if grid_returns and config.permit is not None:
+        raise ValueError(
+            "grid_returns tidak dipakai saat holdout dibuka: hanya kombinasi terpilih yang boleh menyentuh holdout."
+        )
     score = OBJECTIVES[objective]
     combos = expand_grid(grid)
     times = bars["open_time"].to_numpy(dtype="int64")
@@ -157,6 +203,8 @@ def walk_forward(
     equity_out: list[pd.DataFrame] = []
     rejections: dict[str, int] = {}
     train_runs = 0
+    grid_runs = 0
+    grid_parts: list[pd.DataFrame] = []
     for fold in folds:
         a, b = _slice(bars, times, fold.train_start_ms, fold.train_end_ms)
         c, d = _slice(bars, times, fold.test_start_ms, fold.test_end_ms)
@@ -186,9 +234,24 @@ def walk_forward(
             "test_max_drawdown_pct": 0.0,
             "test_kill_switch": False,
         }
-        if best is not None and d - c >= 2:
+        tested: dict[int, BacktestResult] = {}
+        if d - c >= 2 and (best is not None or grid_returns):
             test_bars = bars.iloc[c:d].reset_index(drop=True)
-            result = run_backtest(test_bars, signal_tables[best[1]].iloc[c:d].reset_index(drop=True), config)
+            wanted = range(len(combos)) if grid_returns else (best[1],) if best is not None else ()
+            for index in wanted:
+                tested[index] = run_backtest(test_bars, signal_tables[index].iloc[c:d].reset_index(drop=True), config)
+            grid_runs += len(tested) - (1 if best is not None else 0)
+        if grid_returns and tested:
+            first_day = fold.test_start_ms // DAY_MS
+            columns: dict[str, Any] = {
+                grid_column(index): window_daily_returns(tested[index], fold.test_start_ms, fold.test_end_ms)
+                for index in range(len(combos))
+            }
+            n_days = len(columns[grid_column(0)])
+            keys = {"fold": fold.index, "time_ms": (first_day + np.arange(n_days, dtype="int64")) * DAY_MS}
+            grid_parts.append(pd.DataFrame({**keys, **columns}))
+        if best is not None and d - c >= 2:
+            result = tested[best[1]]
             summary = summarize(result)
             row.update(
                 test_trades=summary["n_trades"],
@@ -234,10 +297,18 @@ def walk_forward(
         bar_ms = config.bar_ms if config.bar_ms is not None else infer_bar_ms(bars)
         combined = BacktestResult.empty(config, folds[0].test_start_ms, folds[-1].test_end_ms, bar_ms)
         combined.trades.insert(0, "fold", pd.Series(dtype="int64"))
+    grid_frame: pd.DataFrame | None = None
+    if grid_returns:
+        names = [*GRID_KEYS, *(grid_column(index) for index in range(len(combos)))]
+        grid_frame = pd.concat(grid_parts, ignore_index=True) if grid_parts else pd.DataFrame(columns=names)
+        grid_frame = grid_frame.astype({"fold": "int64", "time_ms": "int64"})
     return WalkForwardResult(
         combined=combined,
         folds=pd.DataFrame(rows),
         n_configs=len(combos),
         n_train_runs=train_runs,
         objective=objective,
+        grid_returns=grid_frame,
+        grid_combos=[spec.params(combo) for combo in combos] if grid_returns else None,
+        n_grid_runs=grid_runs,
     )

@@ -37,6 +37,22 @@ def format_report(report: RunReport, *, title: str = "") -> str:
         lines.append(
             "                  Angka di bawah hanya dari jendela UJI (data yang tidak dipakai memilih parameter)."
         )
+    overfit = report.record.get("pbo")
+    if wf is not None and isinstance(overfit, dict):
+        if overfit.get("value") is None:
+            lines.append(f"PBO             : tidak bisa dihitung ({overfit.get('reason') or 'sebab tidak tercatat'})")
+        else:
+            lines.append(
+                f"PBO             : {_num(overfit['value'], 3)} dari {overfit['n_splits']} pembagian, "
+                f"{overfit['n_configs']} kombinasi, {overfit['n_days_used']:,} hari uji"
+            )
+            lines.append(
+                "                  Seberapa sering kombinasi terbaik di satu separuh waktu jatuh ke separuh bawah"
+            )
+            lines.append(
+                "                  di separuh lainnya. Dekat 0 = pilihan bertahan; 0,5 ke atas = pilihan tidak"
+            )
+            lines.append("                  lebih baik dari menebak. Diagnostik; tidak mengubah putusan checklist.")
     lines.append("")
     lines.append("Cara baca: 'return' adalah persen terhadap ekuitas. 'R' adalah hasil dibagi risiko yang")
     lines.append("dipertaruhkan: -1 R berarti rugi sebesar rencana saat stop kena. p kecil (di bawah 0,05)")

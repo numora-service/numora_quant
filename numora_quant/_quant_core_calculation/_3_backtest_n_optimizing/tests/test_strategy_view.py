@@ -937,6 +937,11 @@ def test_tracker_asli_pengujian_30_des_siang():
     assert by_name["meta_donchian"]["warning"] == f"{sv.FEW_TRADES}; {idle}"
     assert by_name["random_entry"]["warning"] == by_name["tsmom"]["warning"] == ""
     assert sv.detail(cat, "meta_tsmom")["result"]["warning"] == idle
+    # Keputusan pemilik 30 Des 2026 sore: jendela uji kosong menurunkan skor, bukan hanya peringatan.
+    ranked = [(line["rank"], line["name"], line["score"]) for line in sv.list_rows(cat) if line["rank"] != "-"]
+    assert ranked[:3] == [("1", "tsmom", "25,2"), ("2", "random_entry", "14,0"), ("3", "meta_tsmom", "9,1")]
+    assert sv.detail(cat, "meta_tsmom")["result"]["score_parts"].endswith("dikali 4/21 jendela uji yang berdagang")
+    assert sv.detail(cat, "tsmom")["result"]["pbo"] == "-"  # catatan lama tidak menyimpan return semua kombinasi
 
 
 @pytest.mark.parametrize(

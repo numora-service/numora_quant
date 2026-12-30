@@ -189,6 +189,8 @@ def _list_tab() -> rx.Component:
             "yang sudah tersimpan: Sharpe tahunan (30), hasil tahunan dibanding drawdown terdalam (25), bagian "
             "periode yang positif (20), profit factor (15), dan signifikansi setelah koreksi (10). Strategi yang "
             "hasil bersihnya tidak positif setelah biaya mendapat skor 0; skor sama diurutkan menurut nama. "
+            "Untuk walk-forward, skor dikali bagian jendela uji yang berdagang: berdagang di 4 dari 21 jendela "
+            "berarti skornya tinggal 4/21, karena angkanya hanya mewakili sebagian kecil rentang. "
             "Strategi dengan kurang dari 30 trade tetap diberi nomor peringkat tetapi "
             "ditandai peringatan, karena urutannya lebih banyak ditentukan kebetulan. Putusan = hasil "
             "checklist yang tersimpan saat pengujian dijalankan; BELUM LAYAK berarti ada syarat yang gagal atau "
@@ -298,6 +300,17 @@ def _result_card() -> rx.Component:
         _row("p terkoreksi (keluarga)", r["p_adjusted"], "p dikali jumlah pengujian sekeluarga. Batas 0,05."),
         _row("Semua pengujian saat diuji", r["all_tests"]),
         _row("p terkoreksi (semua)", r["p_adjusted_all"]),
+        _block(
+            "PBO (peluang parameter terpilih hanya kebetulan)",
+            r["pbo"],
+        ),
+        _note(
+            "PBO membagi rentang uji menjadi 8 blok waktu, lalu bertanya: bila kombinasi parameter terbaik dipilih "
+            "di separuh blok, seberapa sering ia jatuh ke separuh bawah di separuh lainnya. Dekat 0 = pilihan "
+            "bertahan; 0,5 ke atas = memilih parameter tidak lebih baik dari menebak. Batasan: grid kecil membuat "
+            "angkanya kasar, dan PBO rendah tidak berarti strategi untung. Kosong untuk catatan yang tidak "
+            "menyimpan return semua kombinasi."
+        ),
         _note(
             "p terkoreksi memakai jumlah pengujian SAAT catatan dibuat dan tidak dihitung ulang di sini. Makin "
             "banyak yang dicoba, makin mudah satu hasil tampak bagus karena kebetulan."

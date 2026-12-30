@@ -209,7 +209,8 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   membaca `STRATEGY_REGISTRY` dan test tracker. Tidak ada rumus di state, tidak ada pengujian yang dijalankan
   dari halaman, tidak ada pemilihan hasil terbaik, dan catatan yang menyentuh holdout tidak pernah ditampilkan.
   Daftar diurutkan dengan skor komposit (`composite_score`); strategi rugi mendapat skor 0, strategi dengan
-  kurang dari 30 trade diberi peringatan tetapi tetap diberi nomor peringkat. Catatan `replay` dipisah: bukan
+  kurang dari 30 trade diberi peringatan tetapi tetap diberi nomor peringkat, dan skor walk-forward dikali
+  bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
