@@ -1706,6 +1706,52 @@ tercapai di 99,6% jalur, batas rugi beruntun 3 trade tercapai di 100,0% jalur, d
   stop terpasang, kode saat harga take profit terlewati, dan status order terpicu. Menunggu `orders.jsonl`.
 - Holdout tidak dibuka.
 
+## Hasil sesi testnet `tn1`: tidak ada sinyal, tidak ada order (30 Des 2026 malam)
+
+Cabang `docs/tn1-result`, hanya dokumen. PR #41 sudah di-merge pemilik.
+
+### Hasil yang dikirim pemilik (30 Des 2026, 22.20 WITA)
+
+Sesi berhenti sendiri karena `--max-minutes 120` tercapai (sekitar 20.16 sampai 22.16 WITA).
+
+| Butir | Angka |
+| --- | --- |
+| Candle strategi diproses | 8 (15 menit), pemanasan 300 |
+| Trade tertutup | 0 |
+| Biaya | 0 USDT |
+| Hasil bersih | 0 USDT; ekuitas paper tetap 10.000 |
+| Order testnet | 0 dikirim, 0 terisi, 0 ditolak, 0 tidak diketahui nasibnya |
+| Order stop dan take profit bursa | 0 dipasang |
+| Posisi saat berhenti | catatan sesi 0, menurut bursa 0 |
+
+### Yang terbukti dan yang belum
+
+- Terbukti terhadap Binance Demo Trading: kunci diterima, pemeriksaan akun saat mulai, aturan simbol dari
+  bursa (step 0,0001), stream candle berjalan dua jam tanpa putus yang menghentikan sesi, dan pencocokan posisi
+  saat berhenti.
+- BELUM terbukti: semua hal yang menyangkut order. Tidak satu pun order dikirim, jadi step 0,0001, kode -2022,
+  kode harga take profit terlewati, dan status order terpicu masih belum terjawab.
+- Hasil 0 trade bukan bukti apa pun tentang strategi: tidak ada sinyal dalam 8 candle.
+
+### Seberapa sering sinyal muncul (deskriptif, bukan pengujian)
+
+Dihitung dari candle 15 menit futures 1 Mei 2025 sampai 30 Apr 2026 (35.040 candle; holdout tidak disentuh):
+candle yang tutup di luar channel 20 candle sebelumnya, tanpa untung rugi dan tanpa aturan risiko.
+
+| Lama sesi | Bagian jendela tanpa satu pun sinyal |
+| --- | --- |
+| 2 jam | 54,3% |
+| 4 jam | 29,1% |
+| 8 jam | 6,9% |
+| 12 jam | 1,5% |
+
+Rata-rata 9,3 candle bersinyal per hari. Jadi sesi 2 jam lebih sering kosong daripada tidak; sesi 8 jam atau
+lebih hampir selalu mendapat sinyal. Sinyal belum tentu menjadi order: aturan risiko masih bisa menolaknya.
+
+### Yang TIDAK dilakukan
+
+- Tidak ada perubahan kode. Tidak ada pengujian strategi; hitungan tetap 2.645. Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1811,6 +1857,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan). Sesi uang simulasi dihitung sebagai satu pengujian strategi `donchian_breakout`. Holdout tidak dibuka.
 - Risk: kotak keterangan, Kesimpulan, tata letak (30 Des 2026 malam): tidak ada pengujian strategi; Monte Carlo
   bukan pengujian. Hitungan tetap 2.645. Holdout tidak dibuka.
+- Hasil sesi `tn1` (30 Des 2026 malam): 0 order, 0 trade. Hitungan sinyal Donchian 15 menit memakai data 1 Mei
+  2025 sampai 30 Apr 2026 dan hanya menghitung kemunculan sinyal; bukan pengujian. Hitungan tetap 2.645. Holdout
+  tidak dibuka.
 
 ## Keputusan
 
@@ -2089,3 +2138,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    tidak menutup posisi). Sesudah itu pemilik memilih arah berikutnya: (A) menuntaskan jalur testnet, (B)
    stream akun, (C) riset carry/basis dari data funding, (D) halaman Dashboard, (E) beres-beres. Masih terbuka:
    (au), (an), (af).
+27. Hasil sesi `tn1` (30 Des 2026 malam): pipa order belum teruji karena tidak ada sinyal. Pemilik menjalankan
+   sesi yang lebih panjang (8 jam atau lebih) di Mac. Melanjutkan `tn1` dengan `--resume` tidak menambah hitungan
+   pengujian, tetapi sinyal yang muncul selama sesi mati hanya tercatat di akun paper dan tidak dikirim ke
+   bursa; bila jedanya panjang, sesi baru (`tn2`, +1 pengujian) lebih bersih. Sesudah itu kirim ringkasan layar
+   dan `orders.jsonl`.

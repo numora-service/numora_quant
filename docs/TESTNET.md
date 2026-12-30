@@ -69,6 +69,11 @@ python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_brea
     --max-minutes 120 --hypothesis "Uji pipa order testnet; tidak ada harapan untung"
 ```
 
+- Lama sesi: `--max-minutes 120` sering berakhir tanpa satu pun order. Pada candle 15 menit 1 Mei 2025 sampai
+  30 Apr 2026, 54,3% jendela 2 jam tidak memuat sinyal `donchian_breakout`; untuk 8 jam 6,9% dan untuk 12 jam
+  1,5% (hitungan kemunculan sinyal, bukan pengujian). Untuk menguji pipa order pakai `--max-minutes 480` atau
+  lebih. Sesi `tn1` (30 Des 2026, 2 jam) berakhir dengan 0 order. Di Mac, awali perintah dengan `caffeinate -i`
+  supaya komputer tidak tidur selama sesi.
 - `--market` tidak perlu diisi: mode ini selalu memakai `futures_testnet`, jadi candle dan order berasal dari
   tempat yang sama.
 - `--step`, `--min-qty`, `--min-notional` tidak perlu diisi: diambil dari `exchangeInfo` bursa testnet. Bila
