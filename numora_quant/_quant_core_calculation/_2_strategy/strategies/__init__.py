@@ -3,7 +3,7 @@
 Strategi = fungsi murni `(candle, parameter) -> tabel sinyal`. Penjelasan kolom ada di `base.py`.
 """
 
-from . import reference, tsmom  # noqa: F401  (mengisi STRATEGY_REGISTRY)
+from . import meta_filter, reference, tsmom  # noqa: F401  (mengisi STRATEGY_REGISTRY)
 from .base import (
     BAR_COLUMNS,
     SIGNAL_COLUMNS,

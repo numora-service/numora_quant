@@ -1,0 +1,19 @@
+{
+  "id": "T000017",
+  "strategy": "random_entry",
+  "kind": "walk_forward",
+  "n_trades": 687,
+  "initial_equity": 10000.0,
+  "final_equity": 10293.672921311274,
+  "total_cost": 3541.6251654025555,
+  "net_return_pct": 2.936729213112743,
+  "touches_holdout": false,
+  "data_start": "2020-12-31 00:00",
+  "data_end": "2026-03-05 00:00",
+  "schema_version": 2,
+  "sha256": {
+    "trades.parquet": "cdc535adf1750aa9aa3e268fd6ab2077f4308f60f5ec5954c2ff4af07759f835",
+    "equity.parquet": "27ac7e9587fe40438c15d3403aab72c78bd22eb2ff44649810dace22d0fd7de3"
+  },
+  "created_at": "2026-12-30T05:53:00+00:00"
+}

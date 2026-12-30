@@ -76,6 +76,7 @@ MAX_DEPTH = 3  # kedalaman daftar nilai parameter yang masih ditulis
 MIN_OPACITY = 0.45  # teks persentase paling rendah; yang paling tinggi 1.0
 MIN_RANK_TRADES = 30  # di bawah ini strategi diberi peringatan dan tidak diberi nomor peringkat
 FEW_TRADES = f"Kurang dari {MIN_RANK_TRADES} trade: angka belum bisa dipegang"
+IDLE_FOLDS = "Hanya {traded} dari {total} jendela uji berdagang: angka tidak mewakili seluruh rentang"
 # Skor komposit: (kunci, bobot, nama di layar). Jumlah bobot 100. Tiap bagian bernilai 0 sampai 1.
 SCORE_PARTS = (
     ("sharpe", 30, "Sharpe tahunan"),
@@ -579,6 +580,35 @@ def few_trades(record: Mapping[str, Any] | None) -> bool:
     return trades is not None and trades < MIN_RANK_TRADES
 
 
+def idle_folds(record: Mapping[str, Any] | None) -> tuple[int, int] | None:
+    """(jendela uji yang berdagang, jumlah jendela uji) bila lebih dari separuh jendela tidak berdagang.
+
+    Walk-forward bisa melewati jendela uji bila jendela latihnya tidak punya cukup trade. Hasil gabungannya lalu
+    hanya mewakili sebagian kecil rentang, dan drawdown yang kecil bisa berasal dari tidak adanya posisi.
+    `None` bila catatan bukan walk-forward, daftar lipatannya tidak terbaca, atau separuh lebih berdagang.
+    """
+    folds = record.get("folds") if record is not None else None
+    if not isinstance(folds, list) or not folds:
+        return None
+    counts: list[int] = []
+    for fold in folds:
+        count = fold.get("test_trades") if isinstance(fold, Mapping) else None
+        if isinstance(count, bool) or not isinstance(count, int):
+            return None
+        counts.append(count)
+    traded = sum(1 for count in counts if count > 0)
+    return (traded, len(counts)) if traded * 2 < len(counts) else None
+
+
+def record_warning(record: Mapping[str, Any] | None) -> str:
+    """Peringatan untuk baris Daftar dan Detail. Hanya peringatan: peringkat dan skor tidak diubah."""
+    notes = [FEW_TRADES] if few_trades(record) else []
+    idle = idle_folds(record)
+    if idle is not None:
+        notes.append(IDLE_FOLDS.format(traded=idle[0], total=idle[1]))
+    return "; ".join(notes)
+
+
 def _ranked(entries: list[Any]) -> list[tuple[Any, float | None, int | None]]:
     """Urutan Daftar: berperingkat dulu (skor tertinggi di atas, seri urut nama), sisanya urut nama.
 
@@ -646,7 +676,7 @@ def list_rows(catalog: Mapping[str, Any]) -> list[Text]:
                 "rank": whole(place),
                 "name": str(entry["name"]),
                 "score": num(score, 1),
-                "warning": FEW_TRADES if few_trades(record) else "",
+                "warning": record_warning(record),
                 "verdict": verdict,
                 "n_tests": whole(entry["n_tests"]),
                 "evidence": evidence,
@@ -721,7 +751,7 @@ def _result_fields(record: Mapping[str, Any] | None) -> Text:
         "walk": walked,
         "score": num(composite_score(record), 1),
         "score_parts": score_text(record),
-        "warning": FEW_TRADES if few_trades(record) else "",
+        "warning": record_warning(record),
         "verdict": _text(record.get("verdict")),
     }
 

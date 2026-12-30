@@ -1,0 +1,19 @@
+{
+  "id": "T000018",
+  "strategy": "meta_tsmom",
+  "kind": "walk_forward",
+  "n_trades": 43,
+  "initial_equity": 10000.0,
+  "final_equity": 10556.990337034817,
+  "total_cost": 78.51533527545784,
+  "net_return_pct": 5.569903370348173,
+  "touches_holdout": false,
+  "data_start": "2020-12-31 00:00",
+  "data_end": "2026-03-05 00:00",
+  "schema_version": 2,
+  "sha256": {
+    "trades.parquet": "ea493f56a8ccbd9e88d8ebbb17154c8cc5a3fe8a1c430e190273cf18efda7b9a",
+    "equity.parquet": "19640371aeb70ce1d341843099fa9ce7ef4617ba879b2dffe53fb4df936830ea"
+  },
+  "created_at": "2026-12-30T05:53:52+00:00"
+}

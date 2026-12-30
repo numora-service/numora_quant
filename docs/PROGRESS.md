@@ -17,7 +17,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi jawaban pemilik: arsip per catatan, tab Ri
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada. Tambahan 30 Des siang (PR jawaban pemilik): kurang dari 30 trade cukup peringatan (tetap berperingkat), replay dipisah dari hasil historis, Detail menampilkan kurva modal dari arsip, tab Risk berisi Monte Carlo urutan trade |
-| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 selesai di PR #32 (menunggu merge): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Satu walk-forward TSMOM dijalankan (T000016): BELUM LAYAK. GARCH dan meta-labeling belum dinilai pada data asli. Tier 2 sampai 5 baru dikatalogkan |
+| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 di `main` (PR #32): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Walk-forward TSMOM (T000016): BELUM LAYAK. Sesudah jawaban pemilik 30 Des: arsip per catatan, Monte Carlo, tab Risk; pembanding acak (T000017) dan meta-labeling di atas `tsmom` dan `donchian_breakout` (T000018, T000019), semuanya BELUM LAYAK. GARCH ditunda pemilik. Tier berikutnya: lihat bagian per PR di bawah |
 
 ## Yang sudah ada (jangan ditulis ulang)
 
@@ -1297,6 +1297,59 @@ Peninjau terpisah membaca diff PR ini. Yang ditemukan dan diperbaiki sebelum PR 
 - Portofolio belum ditulis. PBO butuh kurva modal SEMUA kombinasi parameter; arsip hanya menyimpan hasil akhir.
 - Belum dijalankan di mesin pemilik.
 
+## Pembanding acak walk-forward dan meta-labeling (30 Des 2026 siang)
+
+Dasar: jawaban pemilik (ac) "uji keduanya yang bagus aku pilih" dan (v) "pilih yang terbaik". Hipotesis
+ditulis dan di-commit lebih dulu: `research/preregistration/2026-12-30.md` (commit `96ca9d6`). Tiap perintah
+dijalankan satu kali pada data 1 Jan 2020 sampai 30 Apr 2026. Holdout tidak dibuka. Funding tidak dihitung.
+
+### Yang selesai
+
+- Strategi `meta_tsmom` dan `meta_donchian` (`strategies/meta_filter.py`) dan modelnya
+  (`methods/meta_model.py`): regresi logistik L2, 10 fitur dari candle sampai saat sinyal, dilatih ulang tiap
+  720 candle hanya dari trade yang sudah selesai, aktif setelah 100 label. Model hanya boleh membatalkan
+  sinyal masuk. Ditinjau rekan sebelum dijalankan: tanpa kebocoran; satu temuan (label dengan stop terlalu
+  dekat) diperbaiki. 22 tes.
+- Tiga pengujian baru, semuanya BELUM LAYAK:
+
+| Catatan | Strategi | Keluarga (n) | Trade | Biaya (USDT) | Hasil bersih | p | p terkoreksi | Jendela uji berdagang |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T000017 | `random_entry` | pembanding acak (2) | 687 | 3.541,63 | +2,94% | 0,4033 | 0,8066 | 21 dari 21 |
+| T000018 | `meta_tsmom` | setup 1 jam (8) | 43 | 78,52 | +5,57% | 0,2121 | 1,0 | 4 dari 21 |
+| T000019 | `meta_donchian` | setup 1 jam (9) | 15 | 32,09 | −0,51% | 0,5772 | 1,0 | 4 dari 21 |
+
+- Arsip ketiganya ada di `research/runs/`. Katalog metode, `docs/METHOD_LIBRARY.md` (bagian "Hasil uji 30 Des
+  2026 siang", dengan tabel banding lima catatan), dan tes katalog diperbarui.
+
+### Arti hasilnya
+
+- Meta-labeling dalam bentuk yang diuji tidak membantu. Sesudah model aktif ia membatalkan hampir semua
+  sinyal (contoh `tsmom` lookback 720: 662 dari 773), sehingga jendela latih punya kurang dari 30 trade dan 17
+  dari 21 jendela uji tidak berdagang. Sebabnya: strategi ikut tren hanya menang 23% sampai 35% trade, jadi
+  peluang "untung" jarang melewati ambang 0,5, padahal hasilnya datang dari sedikit trade besar.
+- +5,57% pada `meta_tsmom` bukan hasil saringan: 37 dari 43 trade terjadi sebelum model aktif (penolakan
+  pertama 18 Jun 2021), jadi itu `tsmom` biasa selama enam bulan pertama.
+- Pembanding acak pada rentang yang sama: +2,94%, tidak beda dari nol. Perkiraan saya "negatif sebesar biaya"
+  tidak tepat tandanya, tetapi selisihnya di dalam rentang kebetulan (t = 0,24). Mesin tidak dicurigai.
+- Tidak ada yang bisa dipilih pemilik dari dua meta-labeling ini.
+
+### Temuan tambahan: peringkat
+
+- Dengan skor komposit sekarang, `meta_tsmom` menjadi peringkat 1 (skor 47,8) di atas `tsmom` (25,2), padahal
+  ia hanya berdagang di 4 dari 21 jendela uji. Skor memberi nilai untuk drawdown kecil, dan drawdown kecil di
+  sini berasal dari tidak adanya posisi. Skor tidak saya ubah (pemilik: "sementara sesuai"). Yang ditambahkan
+  hanya peringatan di Daftar dan Detail: "Hanya 4 dari 21 jendela uji berdagang: angka tidak mewakili seluruh
+  rentang" (`strategy_view.idle_folds`, `record_warning`). Pertanyaan untuk pemilik ada di butir 19.
+
+### Catatan kejujuran
+
+- T000018 dan T000019 tercatat `git_dirty = true`: saat keduanya dijalankan, keluaran T000017 (tracker dan
+  arsip) belum di-commit. Kode strategi dan mesin sama dengan commit `96ca9d6`.
+- `random_entry` memakai `--min-train-trades 1`; alasannya ditulis di pra-registrasi sebelum dijalankan.
+- Sesudah hasil keluar saya menjalankan diagnostik hitungan sinyal (berapa yang diteruskan, diterima,
+  dibatalkan) untuk menjelaskan sebabnya. Itu bukan penilaian kinerja dan tidak menambah hitungan.
+- Tidak ada pengaturan yang diubah lalu dijalankan ulang.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1376,6 +1429,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   T000016) dijalankan ulang hanya untuk membuat arsip; hasilnya cocok persis dengan catatan dan tracker tidak
   ditambah (tetap 16 catatan, 2.637). Monte Carlo mengacak trade yang sudah tercatat dan tidak dihitung
   sebagai pengujian; ia tidak boleh dipakai untuk memilih strategi atau parameter. Holdout tidak dibuka.
+- Pembanding acak dan meta-labeling (30 Des 2026 siang): tiga pengujian strategi dijalankan (T000017,
+  T000018, T000019) pada data 1 Jan 2020 sampai 30 Apr 2026. Hitungan naik dari 2.637 menjadi 2.640 (19
+  catatan); keluarga `setup 1 jam` dari 7 menjadi 9, `pembanding acak` dari 1 menjadi 2. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1600,3 +1656,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    sudah sesuai, atau penolakan ringan cukup dicatat lalu lanjut; (r) konfirmasi tafsir "ditentukan oleh risk
    management" = order stop di bursa tetap aktif sebagai bawaan; (af) replay perlu tampilan angka sendiri atau
    cukup di Riwayat; (ag) portofolio (gabungan strategi) dikerjakan atau menunggu ada strategi yang layak.
+19. Pembanding acak dan meta-labeling (30 Des 2026 siang): tiga pengujian selesai, semuanya BELUM LAYAK
+   (T000017, T000018, T000019). Pemilik: review dan merge PR-nya sesudah PR arsip. Pertanyaan (ah):
+   meta-labeling dihentikan di sini, atau dicoba satu rancangan baru (ambang mengikuti porsi menang strategi
+   dasar, atau label yang menimbang besar hasil)? Rancangan baru = pengujian baru yang menambah hitungan
+   keluarga `setup 1 jam` (sekarang 9). Pertanyaan (ai): skor komposit menaruh `meta_tsmom` di peringkat 1
+   walau 17 dari 21 jendela ujinya kosong; cukup peringatan (sekarang), atau strategi semacam itu diturunkan
+   ke bawah / skornya dikali porsi jendela yang berdagang?

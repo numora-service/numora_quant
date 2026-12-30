@@ -1,0 +1,19 @@
+{
+  "id": "T000019",
+  "strategy": "meta_donchian",
+  "kind": "walk_forward",
+  "n_trades": 15,
+  "initial_equity": 10000.0,
+  "final_equity": 9948.699199898536,
+  "total_cost": 32.0868058665318,
+  "net_return_pct": -0.5130080010146365,
+  "touches_holdout": false,
+  "data_start": "2020-12-31 00:00",
+  "data_end": "2026-03-05 00:00",
+  "schema_version": 2,
+  "sha256": {
+    "trades.parquet": "e49e98caa725d8538a2261691af6ffab59739fb089c589bdd6956d7b9bb8b951",
+    "equity.parquet": "7fe9a1be81c1a7695d7823ac146e959a08ba7fd6d2c44717e77a3939a25a6d0c"
+  },
+  "created_at": "2026-12-30T05:54:29+00:00"
+}

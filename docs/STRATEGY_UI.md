@@ -71,6 +71,10 @@ Aturan:
    dan TETAP diberi nomor peringkat (keputusan pemilik 30 Des 2026: cukup peringatan). Baca nomornya dengan
    hati-hati: dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan. Strategi tanpa nomor
    peringkat (tanpa hasil, tanpa skor, atau jumlah trade tidak tercatat) berada di bawah, urut nama.
+   Peringatan kedua, "Hanya X dari N jendela uji berdagang: angka tidak mewakili seluruh rentang", muncul
+   bila lebih dari separuh jendela uji walk-forward tidak berdagang. Peringkat dan skor tidak diubah. Contoh:
+   `meta_tsmom` (T000018) berdagang di 4 dari 21 jendela; skornya tinggi karena drawdown kecil, tetapi drawdown
+   itu kecil karena hampir tidak ada posisi. Jangan membaca peringkat 1 semacam itu sebagai "terbaik".
 6. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
    tidak pernah diberi skor.
 

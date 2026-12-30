@@ -891,18 +891,73 @@ def test_tracker_asli_jumlah_catatan_dan_pengujian(real):
     assert int(summary["with_result"]) >= 2
 
 
-def test_tracker_asli_random_entry(real):
-    item = entry(real, "random_entry")
+@pytest.fixture(scope="module")
+def first16():
+    """Tracker sampai T000016 (sebelum pengujian 30 Des 2026 siang): angka lama tetap dikunci."""
+    return sv.build_catalog(STRATEGY_REGISTRY, sv.read_records()[:16])
+
+
+def test_tracker_asli_random_entry(real, first16):
+    item = entry(first16, "random_entry")
     assert item["n_tests"] == 1 and item["n_results"] == 1 and item["n_hidden"] == 0
     assert [line["id"] for line in item["history"]] == ["T000005", "T000012", "T000013"]
-    line = row(real, "random_entry")
+    line = row(first16, "random_entry")
     assert line["evidence"] == "T000005 · Backtest" and line["trades"] == "72" and line["cost"] == "325,21"
     assert line["net"] == "-5,77%" and line["verdict"] == "BELUM LAYAK"
     assert line["period"] == "2024-01-01 08:00 sampai sebelum 2026-05-01 08:00 WITA"
-    fields = sv.detail(real, "random_entry")["result"]
+    fields = sv.detail(first16, "random_entry")["result"]
     assert fields["costs"] == "fee 0,050% dan slippage 0,020% per sisi; funding tidak dihitung"
     assert fields["symbol"] == "BTCUSDT (futures)" and fields["timeframe"] == "60 menit"
     assert fields["family_tests"] == "1" and fields["all_tests"] == "2.629"
+    # Sesudah T000017 (walk-forward pada rentang yang sama dengan strategi lain) catatan terbaru yang tampil.
+    item = entry(real, "random_entry")
+    assert [line["id"] for line in item["history"]][:4] == ["T000005", "T000012", "T000013", "T000017"]
+    assert item["n_tests"] >= 2 and item["n_results"] >= 2
+
+
+def test_tracker_asli_pengujian_30_des_siang():
+    cat = sv.build_catalog(STRATEGY_REGISTRY, sv.read_records()[:19])
+    assert cat["n_records"] == 19 and cat["total_tests"] == 2640
+    families = {item["family"]: item["tests"] for item in cat["families"]}
+    assert families["setup 1 jam"] == 9 and families["pembanding acak"] == 2
+    by_name = {line["name"]: line for line in sv.list_rows(cat)}
+    shown = {
+        name: (line["evidence"], line["trades"], line["cost"], line["net"], line["verdict"])
+        for name, line in by_name.items()
+        if name in ("random_entry", "meta_tsmom", "meta_donchian")
+    }
+    assert shown == {
+        "random_entry": ("T000017 · Walk-forward", "687", "3.541,63", "+2,94%", "BELUM LAYAK"),
+        "meta_tsmom": ("T000018 · Walk-forward", "43", "78,52", "+5,57%", "BELUM LAYAK"),
+        "meta_donchian": ("T000019 · Walk-forward", "15", "32,09", "-0,51%", "BELUM LAYAK"),
+    }
+    # Saringan membuat 17 dari 21 jendela uji tidak berdagang: harus terlihat sebagai peringatan.
+    idle = sv.IDLE_FOLDS.format(traded=4, total=21)
+    assert by_name["meta_tsmom"]["warning"] == idle
+    assert by_name["meta_donchian"]["warning"] == f"{sv.FEW_TRADES}; {idle}"
+    assert by_name["random_entry"]["warning"] == by_name["tsmom"]["warning"] == ""
+    assert sv.detail(cat, "meta_tsmom")["result"]["warning"] == idle
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ([5, 0, 0, 0], (1, 4)),
+        ([5, 3, 0, 0], None),  # tepat separuh berdagang: belum diperingatkan
+        ([0, 0], (0, 2)),
+        ([1, 2, 3], None),
+        ([], None),
+        ([1, None], None),  # lipatan tidak terbaca: tidak menebak
+        ([True, 0, 0], None),
+    ],
+)
+def test_peringatan_jendela_uji_yang_tidak_berdagang(counts, expected):
+    item = {"folds": [{"test_trades": count} for count in counts]}
+    assert sv.idle_folds(item) == expected
+    assert sv.idle_folds(None) is None and sv.idle_folds({"folds": "rusak"}) is None
+    assert sv.idle_folds({"folds": ["rusak", {"test_trades": 0}]}) is None
+    text = sv.record_warning({**item, "n_trades": 100})
+    assert text == ("" if expected is None else sv.IDLE_FOLDS.format(traded=expected[0], total=expected[1]))
 
 
 def test_tracker_asli_donchian_breakout(real):
@@ -923,10 +978,12 @@ def test_tracker_asli_donchian_breakout(real):
     assert fields["family_tests"] == "6" and fields["all_tests"] == "2.630" and fields["verdict"] == "BELUM LAYAK"
 
 
-def test_tracker_asli_perbandingan_memperingatkan_metode_dan_rentang(real):
-    result = sv.compare(real, "donchian_breakout", "random_entry")
+def test_tracker_asli_perbandingan_memperingatkan_metode_dan_rentang(real, first16):
+    result = sv.compare(first16, "donchian_breakout", "random_entry")
     assert result["ok"] is True
     assert result["warnings"] == ["Kondisi uji berbeda: metode pengujian.", "Kondisi uji berbeda: rentang data."]
+    # T000017 memakai metode dan rentang yang sama dengan T000006: peringatan itu hilang.
+    assert sv.compare(real, "donchian_breakout", "random_entry")["warnings"] == []
 
 
 def test_tracker_asli_tidak_ada_layak_dan_tidak_ada_catatan_holdout_yang_tampil(real):
@@ -1438,7 +1495,8 @@ def test_skor_tidak_mengubah_catatan():
     assert item == before
 
 
-def test_tracker_asli_skor_dan_peringkat(real):
+def test_tracker_asli_skor_dan_peringkat(first16):
+    real = first16
     by_name = {line["name"]: line for line in sv.list_rows(real)}
     # Keduanya rugi setelah biaya: skor 0, seri, urut nama (donchian tepat di atas random_entry).
     # Strategi lain (mis. tsmom) boleh berada di atasnya; angkanya tidak dikunci di sini.
