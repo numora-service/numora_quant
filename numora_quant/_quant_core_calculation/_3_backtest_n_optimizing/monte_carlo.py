@@ -129,40 +129,86 @@ def default_block(n_trades: int) -> int:
     return int(min(max(1, round(n_trades ** (1.0 / 3.0))), max(n_trades, 1)))
 
 
-_CHUNK_PATHS = 2_000  # jalur per potongan hitung, supaya larik sementara tetap kecil
+RANK_RTOL = 1e-9  # toleransi relatif nilai kembar di `actual_rank`
+RANK_ATOL = 1e-12  # toleransi mutlak (satuan persen atau trade) untuk nilai sekitar 0
+CHUNK_CELLS = 1_000_000  # sel (jalur x trade) per potongan hitung; membatasi larik sementara sekitar 60 MB
 
 
-def _path_stats(steps: np.ndarray, equity: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Dari matriks return (jalur x trade) isi `equity` (jalur x trade+1) dan kembalikan hasil akhir %,
-    drawdown terdalam %, dan rugi beruntun terpanjang per jalur.
+class _PathState:
+    """Keadaan berjalan per jalur di antara potongan: puncak modal, drawdown terdalam, rugi beruntun."""
 
-    Drawdown dihitung seperti `metrics.max_drawdown`: (puncak - modal) / puncak, puncak termasuk modal awal.
+    def __init__(self, n_paths: int) -> None:
+        self.peak = np.ones(n_paths, dtype=float)
+        self.max_dd = np.zeros(n_paths, dtype=float)
+        self.streak = np.zeros(n_paths, dtype=np.int64)
+        self.best = np.zeros(n_paths, dtype=np.int64)
+
+
+def _process(steps: np.ndarray, equity: np.ndarray, state: _PathState, rows: slice, t0: int) -> None:
+    """Olah satu potongan: `steps` = return jalur `rows` untuk trade t0..t0+k-1 (bentuk jalur x k).
+
+    Kurva diisi di `equity[rows, t0 + 1 : t0 + k + 1]` dengan perkalian berurutan yang dimulai dari
+    `equity[rows, t0]`, jadi angkanya persis sama dengan satu cumprod penuh. Drawdown dihitung seperti
+    `metrics.max_drawdown`: (puncak - modal) / puncak, puncak termasuk modal awal.
     """
-    paths, horizon = steps.shape
-    equity[:, 0] = 1.0
-    np.cumprod(1.0 + steps, axis=1, out=equity[:, 1:])
-    peak = np.maximum.accumulate(equity, axis=1)
-    max_dd = np.max((peak - equity) / peak, axis=1) * 100.0
-    # Rugi beruntun: jumlah rugi kumulatif dikurangi nilainya pada trade tidak rugi terakhir.
+    k = steps.shape[1]
+    block = equity[rows, t0 : t0 + k + 1]
+    block[:, 1:] = 1.0 + steps
+    np.cumprod(block, axis=1, out=block)
+    curve = block[:, 1:]
+    peak = np.maximum(np.maximum.accumulate(curve, axis=1), state.peak[rows, None])
+    dd = np.max((peak - curve) / peak, axis=1)
+    state.peak[rows] = peak[:, -1]
+    np.maximum(state.max_dd[rows], dd, out=dd)
+    state.max_dd[rows] = dd
+    # Rugi beruntun: jumlah rugi kumulatif dikurangi nilainya pada trade tidak rugi terakhir; rentetan yang
+    # belum putus sejak potongan sebelumnya ditambah sisa rentetan potongan itu.
     loss = steps < 0
     count = np.cumsum(loss, axis=1, dtype=np.int64)
     reset = np.maximum.accumulate(np.where(loss, 0, count), axis=1)
-    streak = (count - reset).max(axis=1)
+    run = count - reset
+    unbroken = np.cumsum(~loss, axis=1) == 0
+    run += unbroken * state.streak[rows, None]
+    state.streak[rows] = run[:, -1]
+    state.best[rows] = np.maximum(state.best[rows], run.max(axis=1))
+
+
+def _simulate_paths(
+    r: np.ndarray, n_paths: int, horizon: int, block: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Tarik indeks dan hitung kurva serta statistik per potongan berukuran kira-kira `CHUNK_CELLS` sel.
+
+    Awal blok ditarik dalam urutan aliran acak yang sama seperti satu tarikan penuh berbentuk
+    (jumlah blok, n_paths): blok demi blok, jalur demi jalur. Memotong tarikan tidak mengubah angka, jadi
+    hasil untuk seed yang sama tidak bergantung pada ukuran potongan. `iid` = blok sepanjang 1.
+    """
+    n = int(r.size)
+    equity = np.empty((n_paths, horizon + 1), dtype=float)
+    equity[:, 0] = 1.0
+    state = _PathState(n_paths)
+    n_blocks = -(-horizon // block)
+    offsets = np.arange(block)
+    if n_paths * block <= CHUNK_CELLS:
+        group = max(1, CHUNK_CELLS // (n_paths * block))  # baris blok per potongan, semua jalur
+        for b0 in range(0, n_blocks, group):
+            g = min(group, n_blocks - b0)
+            starts = rng.integers(0, n, size=(g, n_paths)).T
+            t0 = b0 * block
+            k = min(g * block, horizon - t0)
+            index = ((starts[:, :, None] + offsets) % n).reshape(n_paths, g * block)[:, :k]
+            _process(r[index], equity, state, slice(0, n_paths), t0)
+    else:
+        piece = max(1, CHUNK_CELLS // block)  # jalur per potongan, satu baris blok
+        for b in range(n_blocks):
+            t0 = b * block
+            k = min(block, horizon - t0)
+            for p0 in range(0, n_paths, piece):
+                p1 = min(p0 + piece, n_paths)
+                starts = rng.integers(0, n, size=p1 - p0)
+                index = (starts[:, None] + offsets[:k]) % n
+                _process(r[index], equity, state, slice(p0, p1), t0)
     final = (equity[:, -1] - 1.0) * 100.0
-    return final, max_dd, streak.astype(np.int64)
-
-
-def _all_stats(r: np.ndarray, index: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Hitung kurva dan statistik semua jalur per potongan `_CHUNK_PATHS` jalur (hemat memori)."""
-    paths, horizon = index.shape
-    equity = np.empty((paths, horizon + 1), dtype=float)
-    final = np.empty(paths, dtype=float)
-    max_dd = np.empty(paths, dtype=float)
-    streak = np.empty(paths, dtype=np.int64)
-    for lo in range(0, paths, _CHUNK_PATHS):
-        hi = min(lo + _CHUNK_PATHS, paths)
-        final[lo:hi], max_dd[lo:hi], streak[lo:hi] = _path_stats(r[index[lo:hi]], equity[lo:hi])
-    return equity, final, max_dd, streak
+    return equity, final, state.max_dd * 100.0, state.best
 
 
 def simulate(
@@ -193,19 +239,14 @@ def simulate(
         )
     if method not in ("iid", "block"):
         raise ValueError("method harus 'iid' atau 'block'.")
-    rng = np.random.default_rng(seed)
     if method == "iid":
         used_block = 1
-        index = rng.integers(0, n, size=(h, n_paths)).T
     else:
         used_block = default_block(n) if block is None else block
         if isinstance(used_block, bool) or not isinstance(used_block, int) or not 1 <= used_block <= n:
             raise ValueError(f"block harus bilangan bulat antara 1 dan jumlah trade ({n}).")
-        n_blocks = -(-h // used_block)
-        starts = rng.integers(0, n, size=(n_blocks, n_paths)).T  # (jalur, blok)
-        offsets = np.arange(used_block)
-        index = ((starts[:, :, None] + offsets) % n).reshape(n_paths, n_blocks * used_block)[:, :h]
-    equity, final, max_dd, streak = _all_stats(r, index)
+    rng = np.random.default_rng(seed)
+    equity, final, max_dd, streak = _simulate_paths(r, n_paths, h, used_block, rng)
     return MonteCarloResult(
         equity=equity,
         final_return_pct=final,
@@ -225,7 +266,12 @@ def actual_path(returns: Iterable[float] | np.ndarray) -> dict[str, float]:
     Hasilnya bisa langsung dipakai sebagai `actual` di `summary`.
     """
     r = _clean_returns(returns)
-    _, final, max_dd, streak = _all_stats(r, np.arange(r.size)[None, :])
+    equity = np.empty((1, r.size + 1), dtype=float)
+    equity[:, 0] = 1.0
+    state = _PathState(1)
+    _process(r[None, :], equity, state, slice(0, 1), 0)
+    final = (equity[:, -1] - 1.0) * 100.0
+    max_dd, streak = state.max_dd * 100.0, state.best
     return {
         "final_return_pct": float(final[0]),
         "max_drawdown_pct": float(max_dd[0]),
@@ -234,9 +280,15 @@ def actual_path(returns: Iterable[float] | np.ndarray) -> dict[str, float]:
 
 
 def _percentile_rank(values: np.ndarray, x: float) -> float:
-    """Persentil letak x di antara jalur (0-100); nilai kembar dihitung setengah."""
-    less = np.count_nonzero(values < x)
-    equal = np.count_nonzero(values == x)
+    """Persentil letak x di antara jalur (0-100); nilai kembar dihitung setengah.
+
+    Kembar memakai toleransi relatif 1e-9 (plus 1e-12 mutlak untuk nilai sekitar 0), karena hasil yang sama
+    secara matematis (mis. semua rotasi trade punya hasil akhir sama) bisa beda di digit terakhir akibat
+    urutan perkalian. Nilai kembar tidak ikut dihitung sebagai "lebih kecil".
+    """
+    equal_mask = np.isclose(values, x, rtol=RANK_RTOL, atol=RANK_ATOL)
+    less = np.count_nonzero((values < x) & ~equal_mask)
+    equal = np.count_nonzero(equal_mask)
     return float((less + 0.5 * equal) / values.size * 100.0)
 
 

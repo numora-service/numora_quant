@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 import time
+import tracemalloc
 
 import numpy as np
 import pandas as pd
@@ -169,9 +170,9 @@ def test_same_seed_same_paths_and_different_seed_differs(method):
 
 
 @pytest.mark.parametrize("method", ["iid", "block"])
-def test_prefix_does_not_depend_on_later_trades(method):
-    # Tanpa look-ahead: trade ke-k sebuah jalur dan kurva sampai k tidak berubah bila horizon diperpanjang,
-    # jadi pita fan di nomor trade k hanya memakai trade 1..k.
+def test_path_prefix_unchanged_when_horizon_extended(method):
+    # Trade ke-1..k tiap jalur (diambil acak dari SELURUH daftar trade) dan kurva sampai k tidak berubah bila
+    # horizon diperpanjang, jadi pita fan di nomor trade k hanya bergantung pada langkah jalur 1..k.
     r = np.random.default_rng(8).normal(0.0, 0.02, 50)
     short = mc.simulate(r, n_paths=300, seed=9, method=method, block=5, horizon=20)
     long = mc.simulate(r, n_paths=300, seed=9, method=method, block=5, horizon=45)
@@ -302,3 +303,109 @@ def test_speed_10k_paths_700_trades():
         mc.fan(res)
         elapsed = time.perf_counter() - start
         assert elapsed < 5.0, f"{method}: {elapsed:.2f} detik"
+
+
+# --- peringkat nilai kembar, potongan memori, regresi seed -----------------
+
+
+def test_actual_rank_full_rotation_ties_with_rounding():
+    # block = n: semua jalur rotasi deret asli, jadi hasil akhirnya sama secara matematis. Urutan perkalian
+    # membuat digit terakhir berbeda; peringkat tetap harus tepat di tengah (50).
+    r = np.random.default_rng(681).normal(0.0005, 0.01, 681)
+    res = mc.simulate(r, n_paths=400, seed=0, method="block", block=681)
+    assert np.unique(res.final_return_pct).size > 1  # memang ada beda pembulatan
+    s = mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=5, actual=mc.actual_path(r))
+    assert s["actual_rank"]["final_return_pct"] == pytest.approx(50.0)
+
+
+def test_percentile_rank_tolerance_and_strict_less():
+    values = np.array([1.0, 2.0, 2.0 * (1 + 1e-12), 2.0 * (1 - 1e-12), 3.0, 0.0])
+    # Tiga kembar untuk x = 2 (2 dan dua tetangga pembulatan); yang lebih kecil hanya 1.0 dan 0.0.
+    assert mc._percentile_rank(values, 2.0) == pytest.approx((2 + 0.5 * 3) / 6 * 100)
+    assert mc._percentile_rank(values, 0.0) == pytest.approx(0.5 / 6 * 100)
+    assert mc._percentile_rank(values, 2.1) == pytest.approx(5 / 6 * 100)
+
+
+def reference_simulate(r, n_paths, seed, block, horizon):
+    """Cara lama (satu tarikan penuh, tanpa potongan) sebagai pembanding regresi."""
+    r = np.asarray(r, dtype=float)
+    n = r.size
+    rng = np.random.default_rng(seed)
+    n_blocks = -(-horizon // block)
+    starts = rng.integers(0, n, size=(n_blocks, n_paths)).T
+    index = ((starts[:, :, None] + np.arange(block)) % n).reshape(n_paths, n_blocks * block)[:, :horizon]
+    steps = r[index]
+    equity = np.empty((n_paths, horizon + 1))
+    equity[:, 0] = 1.0
+    np.cumprod(1.0 + steps, axis=1, out=equity[:, 1:])
+    peak = np.maximum.accumulate(equity, axis=1)
+    max_dd = np.max((peak - equity) / peak, axis=1) * 100.0
+    streak = np.array([longest_losing_streak(row) for row in steps])
+    return equity, (equity[:, -1] - 1.0) * 100.0, max_dd, streak
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 64, 1_000, 10_000_000])
+@pytest.mark.parametrize(
+    "method,block,horizon", [("iid", None, 37), ("block", 5, 37), ("block", 4, 83), ("block", 57, 57)]
+)
+def test_chunking_does_not_change_results(monkeypatch, chunk, method, block, horizon):
+    r = np.random.default_rng(42).normal(0.0, 0.02, 57)
+    monkeypatch.setattr(mc, "CHUNK_CELLS", chunk)
+    res = mc.simulate(r, n_paths=23, seed=5, method=method, block=block, horizon=horizon)
+    ref = reference_simulate(r, 23, 5, res.block, horizon)
+    np.testing.assert_array_equal(res.equity, ref[0])
+    np.testing.assert_array_equal(res.final_return_pct, ref[1])
+    np.testing.assert_array_equal(res.max_drawdown_pct, ref[2])
+    np.testing.assert_array_equal(res.longest_losing_streak, ref[3])
+
+
+@pytest.mark.parametrize(
+    "kwargs,final,dd,streak,eq17",
+    [
+        (
+            {"method": "iid"},
+            [27.202771247480605, 3.879715952244678, -1.7261116780568186],
+            [4.986144777936621, 6.772658621217416, 16.876639304840246],
+            [3, 3, 5],
+            1.0387971595224468,
+        ),
+        (
+            {"method": "block"},
+            [37.42504536595605, -0.8326552602674342, 0.8966584531252098],
+            [4.6135163902211875, 7.1065286696688625, 13.791932765070092],
+            [3, 5, 7],
+            0.9916734473973257,
+        ),
+        (
+            {"method": "block", "block": 5, "horizon": 83},
+            [34.37710180182953, 1.4501453233350725, -2.0015354152714493],
+            [8.068200090104373, 9.08635086932286, 17.626706562463607],
+            [4, 6, 5],
+            1.0145014532333507,
+        ),
+    ],
+)
+def test_seed_regression_fixed_values(kwargs, final, dd, streak, eq17):
+    # Angka dicatat dari versi sebelum pemotongan per sel; seed yang sama harus memberi angka yang sama.
+    r = np.random.default_rng(42).normal(0.001, 0.02, 57)
+    res = mc.simulate(r, n_paths=40, seed=123, **kwargs)
+    rows = [0, 17, 39]
+    np.testing.assert_allclose(res.final_return_pct[rows], final, rtol=1e-13)
+    np.testing.assert_allclose(res.max_drawdown_pct[rows], dd, rtol=1e-13)
+    assert res.longest_losing_streak[rows].tolist() == streak
+    assert res.equity[17, -1] == pytest.approx(eq17, rel=1e-14)
+
+
+@pytest.mark.parametrize("shape", [(5_000, 200), (100, 10_000)])
+def test_temporary_memory_bounded_by_chunk(shape):
+    # Memori sementara (di luar kurva hasil) dibatasi ukuran potongan, bukan oleh bentuk n_paths x horizon.
+    n_paths, horizon = shape
+    r = np.random.default_rng(0).normal(0.0, 0.01, 500)
+    tracemalloc.start()
+    try:
+        res = mc.simulate(r, n_paths=n_paths, seed=0, method="iid", horizon=horizon)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    extra = peak - res.equity.nbytes
+    assert extra < 12 * 8 * mc.CHUNK_CELLS + 64 * n_paths  # sekitar 100 MB batas atas longgar
