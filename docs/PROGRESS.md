@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 3: order stop di bursa).
+Pembaruan terakhir: 30 Des 2026 (sesi M9 tier 1: Method Library, dan pelengkap M8: skor komposit).
 
 ## Status milestone
 
@@ -16,8 +16,8 @@ Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 3: order stop di bursa).
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
-| M8 | Strategy List, Detail, perbandingan | Selesai di PR #30; dibawa ke `main` lewat PR susulan (lihat catatan merge 30 Des di bagian M8). Halaman penampil: hanya membaca daftar strategi dan test tracker. Dua strategi acuan, keduanya BELUM LAYAK |
-| M9 | Method Library tier 1, lalu tier berikutnya | Belum |
+| M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada (butuh kurva modal per catatan) |
+| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 selesai di PR M9 (menunggu merge): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Satu walk-forward TSMOM dijalankan (T000016): BELUM LAYAK. GARCH dan meta-labeling belum dinilai pada data asli. Tier 2 sampai 5 baru dikatalogkan |
 
 ## Yang sudah ada (jangan ditulis ulang)
 
@@ -1110,6 +1110,98 @@ Tidak ada kode yang hilang: cabang `feat/m6-exchange-stop` memuat order stop dan
 `chore/land-stop-m8-on-main` membawa keduanya ke `main` tanpa perubahan kode. Pelajaran untuk PR bertumpuk:
 setelah PR bawah di-merge, pastikan base PR berikutnya sudah `main` sebelum menekan merge.
 
+## M9 tier 1: Method Library, dan pelengkap M8 (30 Des 2026)
+
+Permintaan pemilik (30 Des, "lanjut kerjakan ya, pertanyaannya aku jawab pas sudah selesai semua"). Cabang
+`feat/m9-method-library-tier1` dari `main`, satu PR ke `main` (tidak ditumpuk, supaya tidak terulang salah
+base). Panduan: `docs/METHOD_LIBRARY.md` dan `docs/STRATEGY_UI.md`.
+
+Celah M8 yang ditutup di sini: prompt induk butir 8 meminta Strategy List "ranking pakai skor komposit,
+peringatan jumlah trade < 30". PR #30 tidak memuat keduanya (waktu itu sengaja ditulis "tanpa peringkat").
+Itu kekeliruan membaca permintaan, bukan keputusan pemilik.
+
+Yang selesai:
+
+- Skor komposit (`strategy_view.py`: `score_parts`, `composite_score`, `score_text`, `few_trades`): 0 sampai
+  100 dari Sharpe tahunan (30), hasil tahunan dibanding drawdown (25), periode positif (20), profit factor
+  (15), signifikansi setelah koreksi (10). Hasil bersih tidak positif = skor 0. Tanpa skor sebagian. Daftar
+  urut peringkat; kurang dari 30 trade = peringatan dan tanpa nomor peringkat. Kartu Hasil tersimpan di Detail
+  menampilkan skor dan rinciannya. Bandingkan tetap tanpa skor dan tanpa pemenang.
+- Katalog metode (`_2_strategy/methods/catalog.py`): 17 metode di 5 tier dengan kegunaan, cara baca, batasan,
+  kebutuhan data, status, letak kode dan tes, dan rujukan. Tersedia 9, rencana 2, butuh data 3, blocked 3.
+  `validate_catalog` menolak isi yang saling bertentangan.
+- Sub-tab Metode di halaman Strategy: ringkasan, penjelasan tier, tabel metode dengan panduan baca, dan tiga
+  kartu rincian metode yang diklik. Template navigasi tidak disentuh.
+- Strategi `tsmom` (`_2_strategy/strategies/tsmom.py`): ikut tanda return N candle, stop ATR, keluar saat tanda
+  berbalik, tidak masuk ulang sesudah stop sampai tanda berubah.
+- `methods/triple_barrier.py` (`triple_barrier`, `meta_labels`, `label_spans`) dan `methods/purged_cv.py`
+  (`purged_kfold`, `overlap_count`). Aturan isi label sama dengan mesin backtest.
+- `methods/garch.py`: GARCH(1,1) dengan taksiran kemungkinan maksimum, filter, forecast, dan walk-forward
+  tanpa look-ahead. Menutup "baseline wajib (naive, HAR, GARCH)" dari sisi kode; belum dipasang ke penilaian M5.
+
+Pengujian yang dijalankan (satu, hipotesis ditulis dulu, tercatat `T000016`):
+
+| Strategi | Bukti | Trade | Biaya (USDT) | Hasil bersih | Drawdown | p | p terkoreksi | Putusan |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tsmom` 60 menit | T000016, walk-forward 21 lipatan, 6 kombinasi | 681 | 2.464,76 | +21,78% (1.890 hari) | 17,62% | 0,1826 | 1,0000 | BELUM LAYAK |
+
+Hipotesis gagal sesuai perkiraan: hasil bersih positif tetapi tidak bisa dibedakan dari kebetulan. Funding
+tidak dihitung. Ini bukan bukti strategi menguntungkan. Rincian per tahun dan batasannya di
+`docs/METHOD_LIBRARY.md`.
+
+Isi Daftar sekarang (16 catatan, 2.637 pengujian): `tsmom` peringkat 1 skor 25,2; `donchian_breakout` peringkat
+2 skor 0,0; `random_entry` peringkat 3 skor 0,0. Ketiganya BELUM LAYAK. Skor ketiganya tidak setara
+sepenuhnya: `random_entry` diuji dengan backtest biasa pada rentang lain.
+
+Keputusan dan asumsi (semua bisa diubah pemilik):
+
+- Definisi tier 1 sampai 5 (prompt induk tidak mendefinisikannya): lihat `docs/METHOD_LIBRARY.md`.
+- Bobot dan rumus skor komposit, aturan "rugi = skor 0", dan "kurang dari 30 trade tanpa nomor peringkat".
+- TSMOM memakai keluarga `setup 1 jam` (keluarga itu kini 7 pengujian), grid 3 lookback x 2 jarak stop.
+- Deflated Sharpe yang sudah ada sejak M4 dikatalogkan sebagai metode tier 1; PBO sebagai rencana.
+- HAR di katalog adalah HAR pada range harian (M5), bukan realized volatility 5 menit.
+- Status TERSEDIA berarti kode dan tes ada, bukan "sudah dinilai".
+
+Tinjauan rekan (hanya baca) dan tindak lanjutnya, semuanya sebelum PR dibuka:
+
+- Riwayat pendek di engine live: dengan `max_history` kurang dari `lookback + 2`, TSMOM masuk lagi tepat
+  sesudah stop. Sekarang `StrategySpec.min_history` dan `history_needed` ada, dan `LiveEngine` menolak riwayat
+  yang kurang. Bawaan 5000 tidak terkena; walk-forward tidak terkena (sinyal dihitung pada riwayat penuh).
+- TSMOM menerima close nol atau negatif dan parameter tidak sah (pembagian nol terbaca sebagai sinyal). Sekarang
+  ditolak dengan pesan jelas.
+- Skor: p terkoreksi negatif dulu MENAMBAH skor; jumlah trade pecahan dulu tetap dapat nomor peringkat;
+  `composite_score` yang dipanggil langsung dulu memberi skor pada catatan holdout. Ketiganya ditutup.
+- Teks Deflated Sharpe diperbaiki: patokannya Sharpe terbaik yang wajar dari jumlah pengujian keluarga (7 untuk
+  T000016), bukan nol dan bukan seluruh tracker.
+- Durasi T000016 adalah 1.890 hari kalender (45.360 candle); 1.889 di tracker adalah jumlah return harian.
+- Tracker gagal dibaca: putusan uji metode ditulis "Tidak diketahui", bukan "Belum pernah diuji".
+- Perubahan TSMOM di atas dibuat SESUDAH T000016 dijalankan. Sinyal aturan lama dan kode sekarang dibandingkan
+  pada data yang sama (55.488 candle, 6 kombinasi): sama persis. Tidak ada backtest ulang, hitungan tetap.
+
+Pemeriksaan:
+
+- `ruff check .` dan `ruff format --check .` bersih (149 berkas); `mypy` bersih (180 berkas).
+- `pytest` Python 3.14: 2.491 lulus, 1 dilewati, cakupan 90,59%. Python 3.12: 2.491 lulus, 1 dilewati.
+- Tes baru: katalog metode 71, `tsmom` 48, GARCH 28, triple barrier dan purged k-fold 40, skor komposit dan
+  peringkat 110 (`test_strategy_view.py` dari 188 menjadi 298), penjaga riwayat engine 5. Cakupan
+  `strategy_view.py`, `tsmom.py`, dan `catalog.py` 100%.
+- Uji mutasi oleh rekan penulis tes, pada keadaan SEBELUM tindak lanjut tinjauan: bagian skor 44 mutasi, 43
+  tertangkap, 1 lolos yang setara; `tsmom.py` 28 mutasi, 28 tertangkap. Tidak diulang sesudah tindak lanjut.
+- Browser (sebelum tindak lanjut tinjauan): Daftar dengan peringkat dan skor, kartu skor di Detail, sub-tab
+  Metode dengan 17 baris, klik VPIN dan TSMOM. Sesudah tindak lanjut hanya dicek impor modul halaman, lint,
+  mypy, dan tes; halaman tidak dibuka ulang.
+- 15 baris lama test tracker tidak berubah; hanya bertambah satu baris (T000016).
+
+Batasan:
+
+- GARCH, triple barrier, meta-label, dan purged k-fold hanya dites dengan data buatan. Belum ada model ML yang
+  dilatih dengan label ini, dan GARCH belum dibandingkan dengan model M5.
+- Hipotesis TSMOM tidak di-commit terpisah sebelum dijalankan (di M4 di-commit dulu). Yang ada: hipotesis
+  tersimpan di catatan `T000016` oleh perintah yang sama, dan hanya satu perintah TSMOM yang pernah dijalankan.
+- Tier 2 sampai 5 belum punya kode baru. Carry/basis butuh riwayat funding; pairs dan HRP butuh aset kedua.
+- Portofolio belum ada. State halaman tetap tanpa tes otomatis; diuji lewat browser.
+- Rujukan diverifikasi dengan membuka halamannya (30 Des 2026), tetapi isi makalah tidak dibaca seluruhnya.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1182,6 +1274,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan sebelumnya ditulis sebelum catatan itu masuk.
 - M8 (30 Des 2026): tidak ada pengujian strategi; halaman Strategy hanya membaca tracker. Hitungan tetap
   2.636 (15 catatan). Holdout tidak dibuka; catatan yang menyentuh holdout tidak ditampilkan halaman.
+- M9 tier 1 (30 Des 2026): satu pengujian strategi dijalankan, walk-forward `tsmom` (T000016), pada data 1 Jan
+  2020 sampai 30 Apr 2026. Hitungan naik dari 2.636 menjadi 2.637 (16 catatan); keluarga `setup 1 jam` dari 6
+  menjadi 7. Holdout tidak dibuka. GARCH dan meta-labeling tidak dijalankan pada data asli.
 
 ## Keputusan
 
@@ -1388,3 +1483,13 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    supaya ada perbandingan yang setara (menambah hitungan pengujian); (w) arsip trade dan kurva modal mau
    disimpan per nomor catatan atau tidak, supaya Detail bisa menampilkan chart; (x) berikutnya M9 (Method
    Library), tab Risk dan Monte Carlo, atau sisa M7 (tampilan ML).
+17. M9 tier 1 (30 Des 2026): pemilik review dan merge PR M9 (satu PR ke `main`, memuat juga skor komposit).
+   Di mesin sendiri: `git pull`, `reflex run`, buka `/terminal/strategy_n_risk`, lihat kolom Peringkat dan
+   Skor di Daftar, lalu sub-tab Metode. Pertanyaan: (y) bobot dan rumus skor komposit sudah sesuai atau mau
+   diubah; (z) strategi dengan kurang dari 30 trade tanpa nomor peringkat sudah sesuai, atau cukup peringatan;
+   (aa) definisi tier 1 sampai 5 sudah sesuai dengan yang dimaksud; (ab) GARCH dimasukkan sebagai pembanding
+   di penilaian model volatilitas (menambah catatan pengujian) atau tidak; (ac) meta-labeling dinilai pada
+   data asli di atas `tsmom` atau `donchian_breakout` (pengujian baru) atau tidak; (ad) arsip kurva modal per
+   catatan dibuat dulu supaya portofolio, PBO, dan chart di Detail bisa dikerjakan; (ae) berikutnya tier 2
+   (Wasserstein pada profile), tier 3 (unduh riwayat funding untuk carry/basis), tab Risk dan Monte Carlo,
+   atau sisa M7 (tampilan ML).

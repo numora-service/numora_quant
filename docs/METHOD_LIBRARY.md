@@ -1,0 +1,400 @@
+# Method Library (M9)
+
+Daftar metode yang dipakai atau direncanakan di Numora Quant: untuk apa, cara membaca keluarannya, batasannya,
+data yang dibutuhkan, dan statusnya. Sumbernya satu: `numora_quant/_quant_core_calculation/_2_strategy/methods/catalog.py`.
+Layar (sub-tab Metode di `http://localhost:3000/terminal/strategy_n_risk`) dan dokumen ini memakai teks yang sama.
+
+Tidak ada metode di sini yang diklaim menguntungkan. Hasil uji strategi ada di `research/test_tracker.jsonl`
+dan di sub-tab Daftar dan Detail.
+
+## Arti status
+
+| Status | Arti |
+| --- | --- |
+| TERSEDIA | Kodenya ada di repo dan punya tes. Tidak berarti menguntungkan, dan tidak berarti sudah dinilai pada data asli |
+| RENCANA | Data sudah ada, kodenya belum ditulis |
+| BUTUH DATA | Perlu data publik yang belum ada di parquet store |
+| BLOCKED | Perlu data tick, order book, atau opsi. Tetap BLOCKED sampai datanya ada |
+
+Putusan uji (LAYAK atau BELUM LAYAK) hanya ada untuk metode yang berupa strategi, dan berasal dari checklist
+di test tracker. Metode lain adalah alat bantu (label, validasi, tebakan volatilitas) yang tidak menghasilkan
+trade sendiri. Bila test tracker gagal dibaca, putusan uji ditulis "Tidak diketahui", bukan "Belum pernah
+diuji".
+
+## Arti tier
+
+Pembagian tier adalah ASUMSI proyek (prompt induk menyebut "Tier 1 sampai 5" tanpa mendefinisikannya). Makin
+tinggi tier, makin banyak data atau aset yang dibutuhkan.
+
+| Tier | Isi | Keterangan | Jumlah metode |
+| --- | --- | --- | --- |
+| 1 | Satu aset, candle yang sudah ada | Cukup candle 1 menit BTCUSDT yang sudah tersimpan. | 8 |
+| 2 | Satu aset, bentuk sesi dan rezim | Data yang sama, tetapi hitungannya lebih berat atau lebih sulit dibaca. | 3 |
+| 3 | Butuh data publik tambahan | Data funding dan sejenisnya tersedia gratis, tetapi belum ada di store. | 1 |
+| 4 | Banyak aset dan portofolio | Butuh candle lebih dari satu aset, atau kurva modal beberapa strategi. | 2 |
+| 5 | Tick, order book, dan opsi | Butuh data yang tidak dimiliki proyek. Statusnya BLOCKED sampai data ada. | 3 |
+
+Jumlah: 17 metode. Tersedia 9, rencana 2, butuh data 3, blocked 3.
+
+## Daftar metode
+
+Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, bukan mutu hasil.
+
+| Tier | Metode | Kelompok | Status | Yang belum ada |
+| --- | --- | --- | --- | --- |
+| 1 | Time series momentum (TSMOM) (`tsmom`) | Sinyal | TERSEDIA | - |
+| 1 | Triple barrier (label tiga batas) (`triple_barrier`) | Label | TERSEDIA | - |
+| 1 | Meta-labeling (`meta_labeling`) | Label | TERSEDIA | - |
+| 1 | Purged k-fold dengan embargo (`purged_cv`) | Validasi | TERSEDIA | - |
+| 1 | GARCH(1,1) (`garch`) | Volatilitas | TERSEDIA | - |
+| 1 | HAR (rata-rata harian, mingguan, bulanan) (`har`) | Volatilitas | TERSEDIA | - |
+| 1 | Deflated Sharpe Ratio (`deflated_sharpe`) | Validasi | TERSEDIA | - |
+| 1 | Peluang overfitting backtest (PBO) (`pbo`) | Validasi | RENCANA | Kode belum ditulis, dan kurva modal per kombinasi belum disimpan. |
+| 2 | Rezim volatilitas (HMM) (`hmm_regime`) | Rezim | TERSEDIA | - |
+| 2 | Batas atas range (conformal) (`conformal`) | Volatilitas | TERSEDIA | - |
+| 2 | Jarak Wasserstein pada profile (`wasserstein_profile`) | Rezim | RENCANA | Kode belum ditulis. |
+| 3 | Carry dan basis (funding) (`carry_basis`) | Sinyal | BUTUH DATA | Riwayat funding rate dan premium index belum diunduh ke parquet store. |
+| 4 | Pairs trading dengan Kalman filter (`pairs_kalman`) | Sinyal | BUTUH DATA | Store hanya berisi BTCUSDT, dan mesin backtest belum mendukung dua aset sekaligus. |
+| 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | BUTUH DATA | Store hanya berisi BTCUSDT, dan kurva modal per catatan pengujian belum diarsipkan. |
+| 5 | VPIN (toksisitas aliran order) (`vpin`) | Aliran order | BLOCKED | Store hanya punya aggTrades 2 hari. Tetap BLOCKED sampai riwayat tick tersedia. |
+| 5 | Order book imbalance (`order_book_imbalance`) | Aliran order | BLOCKED | Proyek tidak punya riwayat order book. Tetap BLOCKED sampai data ada. |
+| 5 | Gamma exposure (`gamma_exposure`) | Aliran order | BLOCKED | Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada. |
+
+## Rincian tiap metode
+
+### Time series momentum (TSMOM)
+
+- Tier 1, kelompok Sinyal, status TERSEDIA.
+- Kegunaan: Aturan ikut tren paling sederhana: LONG bila return N candle terakhir positif, SHORT bila negatif. Dipakai sebagai strategi acuan ikut tren; strategi tren lain harus lebih baik dari ini.
+- Cara baca: Lihat hasil walk-forward di sub-tab Detail: jumlah trade, biaya, hasil bersih, dan putusan checklist. Satu sinyal berarti tanda momentum baru saja berubah.
+- Batasan: Saat harga bolak-balik di sekitar titik awal, sinyal sering berganti dan tiap pergantian membayar biaya. Versi ini memakai stop ATR dan satu aset, jadi tidak sama dengan makalah aslinya (banyak aset, tanpa stop, diseimbangkan tiap bulan). Bukti di literatur juga diperdebatkan.
+- Data: Candle futures BTCUSDT (sudah ada).
+- Nama strategi: `tsmom` (dipakai di `--strategy`).
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/strategies/tsmom.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_strategy_tsmom.py`
+- Rujukan: Moskowitz, Ooi, Pedersen (2012), Time series momentum, Journal of Financial Economics 104(2). <https://w4.stern.nyu.edu/facdir/lpederse/papers/TimeSeriesMomentum.pdf>
+- Rujukan: Kritik: Huang, Li, Wang, Zhou (2020), Time series momentum: Is it there?, Journal of Financial Economics 135(3). <https://ink.library.smu.edu.sg/lkcsb_research/6521/>
+
+### Triple barrier (label tiga batas)
+
+- Tier 1, kelompok Label, status TERSEDIA.
+- Kegunaan: Memberi jawaban untuk tiap sinyal: target tercapai dulu (1), stop tersentuh dulu (-1), atau waktu habis (0). Jawaban ini bahan latihan model ML, pengganti label 'naik atau turun N candle lagi'.
+- Cara baca: Kolom label berisi 1, -1, atau 0; kolom ret berisi hasil searah sinyal sebelum biaya. Baris dengan resolved False belum diketahui hasilnya dan tidak boleh dipakai melatih.
+- Batasan: Label memakai data masa depan, jadi hanya untuk melatih dan menilai, tidak boleh menjadi fitur. Label yang rentangnya tumpang tindih saling membocorkan jawaban; bagi datanya dengan purged k-fold. Hasil belum dipotong biaya.
+- Data: Candle (sudah ada) dan daftar sinyal dari strategi apa pun.
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/triple_barrier.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_triple_barrier.py`
+- Rujukan: López de Prado (2018), Advances in Financial Machine Learning, Wiley, bab 3 bagian 3.4. <https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086>
+
+### Meta-labeling
+
+- Tier 1, kelompok Label, status TERSEDIA.
+- Kegunaan: Model kedua yang tidak menebak arah. Arah tetap dari strategi; model kedua hanya menjawab 'sinyal ini diambil atau dilewati'. Tujuannya membuang sinyal yang cenderung gagal.
+- Cara baca: meta_labels memberi 1 bila sinyal berakhir di target dan 0 bila tidak. Itu jawaban untuk dilatih; peluang dari model yang dilatih dibaca sebagai 'seberapa yakin sinyal ini berhasil'.
+- Batasan: Yang tersedia baru pembuat label dan pembagi data. Model keduanya BELUM dilatih atau dinilai pada data asli, jadi belum ada bukti ia membantu. Strategi dasar yang rugi tidak otomatis menjadi untung.
+- Data: Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/triple_barrier.py`
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/purged_cv.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_triple_barrier.py`
+- Rujukan: López de Prado (2018), Advances in Financial Machine Learning, Wiley, bab 3 bagian 3.6 dan 3.7. <https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086>
+- Rujukan: Joubert (2022), Meta-Labeling: Theory and Framework, Journal of Financial Data Science 4(3). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4032018>
+
+### Purged k-fold dengan embargo
+
+- Tier 1, kelompok Validasi, status TERSEDIA.
+- Kegunaan: Membagi data latih dan uji untuk model ML tanpa kebocoran: baris latih yang rentang labelnya bersinggungan dengan baris uji dibuang, lalu ada jeda (embargo) sesudah blok uji.
+- Cara baca: Hasilnya pasangan nomor baris latih dan uji. overlap_count harus 0: tidak ada label latih yang berbagi candle dengan label uji.
+- Batasan: Ini pembagi data untuk memilih model, bukan simulasi trading: data latih bisa berasal dari masa sesudah blok uji. Penilaian akhir tetap harus walk-forward. Makin panjang label, makin banyak baris terbuang.
+- Data: Rentang tiap label (dari label_spans).
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/purged_cv.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_purged_cv.py`
+- Rujukan: López de Prado (2018), Advances in Financial Machine Learning, Wiley, bab 7 bagian 7.4. <https://www.wiley.com/en-us/Advances+in+Financial+Machine+Learning-p-9781119482086>
+
+### GARCH(1,1)
+
+- Tier 1, kelompok Volatilitas, status TERSEDIA.
+- Kegunaan: Menebak besar gerak harga periode berikutnya dari gerak terakhir dan tebakan sebelumnya. Dipakai sebagai pembanding wajib: model volatilitas lain harus lebih baik dari ini pada data yang sama.
+- Cara baca: Keluarannya varians; akarnya adalah volatilitas per periode dalam satuan return (0,03 berarti 3%). alpha + beta mendekati 1 berarti volatilitas tinggi bertahan lama.
+- Batasan: Hanya menebak besar gerak, bukan arah. Baru bereaksi SESUDAH gerak besar terjadi dan menganggap return normal, padahal kripto sering bergerak ekstrem. BELUM dinilai pada data asli proyek dan belum masuk perbandingan di tab ML.
+- Data: Deret return dari candle (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/garch.py`
+- Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_garch.py`
+- Rujukan: Bollerslev (1986), Generalized autoregressive conditional heteroskedasticity, Journal of Econometrics 31(3). <https://econpapers.repec.org/article/eeeeconom/v_3a31_3ay_3a1986_3ai_3a3_3ap_3a307-327.htm>
+- Rujukan: Hansen, Lunde (2005), A forecast comparison of volatility models: does anything beat a GARCH(1,1)?, Journal of Applied Econometrics 20(7). <https://onlinelibrary.wiley.com/doi/10.1002/jae.800>
+
+### HAR (rata-rata harian, mingguan, bulanan)
+
+- Tier 1, kelompok Volatilitas, status TERSEDIA.
+- Kegunaan: Menebak range sesi berikutnya dari rata-rata range 1, 5, dan 22 sesi terakhir. Pembanding wajib yang sudah dipakai di penilaian M5.
+- Cara baca: Keluarannya tebakan log range sesi berikutnya. Hasil penilaiannya ada di docs/ML.md.
+- Batasan: Versi proyek ini memakai range harian (high dibagi low), BUKAN realized volatility dari return 5 menit seperti makalah aslinya. Hanya menebak besar gerak, bukan arah.
+- Data: Sesi harian dari candle (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_1_data_n_research/analytics/ml/baselines.py`
+- Tes: `numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_ml_models.py`
+- Dokumen: `docs/ML.md`
+- Rujukan: Corsi (2009), A Simple Approximate Long-Memory Model of Realized Volatility, Journal of Financial Econometrics 7(2). <https://academic.oup.com/jfec/article/7/2/174/856522>
+
+### Deflated Sharpe Ratio
+
+- Tier 1, kelompok Validasi, status TERSEDIA.
+- Kegunaan: Menjawab: seberapa besar peluang Sharpe strategi ini melebihi Sharpe terbaik yang wajar muncul karena kebetulan dari sekian percobaan dalam satu keluarga pengujian. Dengan satu percobaan, patokannya nol. Sudah dihitung di tiap laporan backtest.
+- Cara baca: Angka 0 sampai 1. Di atas 0,95 baru meyakinkan. Makin banyak pengujian dalam keluarga yang sama, makin tinggi patokannya dan makin sulit angka ini tinggi.
+- Batasan: Yang dihitung adalah jumlah pengujian keluarga itu, bukan seluruh tracker; percobaan yang tidak dicatat membuat angkanya terlalu bagus. Putusan checklist memakai koreksi Bonferroni, bukan angka ini.
+- Data: Return harian hasil backtest dan jumlah pengujian keluarganya di tracker (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/stats.py`
+- Tes: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/tests/test_bars_stats_metrics.py`
+- Rujukan: Bailey, López de Prado (2014), The Deflated Sharpe Ratio, Journal of Portfolio Management 40(5). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2460551>
+
+### Peluang overfitting backtest (PBO)
+
+- Tier 1, kelompok Validasi, status RENCANA.
+- Kegunaan: Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data sesudahnya. Pelengkap walk-forward dan Deflated Sharpe.
+- Cara baca: Belum ada keluaran. Nanti: angka 0 sampai 1, makin kecil makin baik.
+- Batasan: Butuh return per periode dari SEMUA kombinasi yang dicoba. Tracker sekarang hanya menyimpan ringkasan, bukan kurva modal tiap kombinasi.
+- Data: Kurva modal tiap kombinasi parameter (belum diarsipkan).
+- Yang belum ada: Kode belum ditulis, dan kurva modal per kombinasi belum disimpan.
+- Rujukan: Bailey, Borwein, López de Prado, Zhu (2017), The probability of backtest overfitting, Journal of Computational Finance 20(4). <https://doi.org/10.21314/JCF.2016.322>
+
+### Rezim volatilitas (HMM)
+
+- Tier 2, kelompok Rezim, status TERSEDIA.
+- Kegunaan: Mengelompokkan sesi menjadi rezim tenang dan ramai dari range yang sudah dinormalkan terhadap nama hari. Dipakai sebagai konteks, misalnya memperlebar stop saat rezim ramai.
+- Cara baca: Peluang tiap rezim untuk sesi berikutnya. Hasil penilaiannya ada di docs/ML.md.
+- Batasan: Rezim menggambarkan besar gerak, bukan arah. Tanpa normalisasi nama hari, model hanya memisahkan akhir pekan dari hari kerja. Rezim baru terlihat jelas sesudah beberapa sesi berjalan.
+- Data: Sesi harian dari candle (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_1_data_n_research/analytics/ml/hmm.py`
+- Tes: `numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_ml_models.py`
+- Dokumen: `docs/ML.md`
+
+### Batas atas range (conformal)
+
+- Tier 2, kelompok Volatilitas, status TERSEDIA.
+- Kegunaan: Mengubah tebakan range menjadi batas atas dengan tingkat keyakinan tertentu, tanpa menganggap bentuk sebaran tertentu. Berguna untuk jarak stop dan target area harga.
+- Cara baca: Batas 90% berarti: dari pengalaman, range sesi berada di bawah batas ini kira-kira 9 dari 10 kali. Cakupan yang benar-benar terjadi ada di docs/ML.md.
+- Batasan: Cakupan bisa meleset saat pasar berubah cepat. Hanya besar gerak, bukan arah.
+- Data: Tebakan range dan range yang terjadi (sudah ada).
+- Kode: `numora_quant/_quant_core_calculation/_1_data_n_research/analytics/ml/conformal.py`
+- Tes: `numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_ml_models.py`
+- Dokumen: `docs/ML.md`
+
+### Jarak Wasserstein pada profile
+
+- Tier 2, kelompok Rezim, status RENCANA.
+- Kegunaan: Mengukur seberapa mirip bentuk Volume Profile atau TPO dua sesi: berapa banyak volume yang harus 'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang.
+- Cara baca: Belum ada keluaran. Nanti: angka 0 berarti bentuk sama, makin besar makin berbeda.
+- Batasan: Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian dicatat.
+- Data: Volume Profile atau TPO per sesi dari candle (sudah bisa dihitung).
+- Yang belum ada: Kode belum ditulis.
+- Rujukan: Peyré, Cuturi (2019), Computational Optimal Transport, Foundations and Trends in Machine Learning. <https://arxiv.org/abs/1803.00567>
+- Rujukan: Horvath, Issa, Muguruza (2021), Clustering Market Regimes using the Wasserstein Distance (pracetak). <https://arxiv.org/abs/2110.11848>
+
+### Carry dan basis (funding)
+
+- Tier 3, kelompok Sinyal, status BUTUH DATA.
+- Kegunaan: Memanfaatkan selisih harga futures perpetual terhadap spot dan pembayaran funding: posisi yang menerima funding, atau sinyal dari funding yang ekstrem.
+- Cara baca: Belum ada keluaran.
+- Batasan: Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua kali biaya. Backtest sekarang hanya mengenal tarif funding tetap, bukan riwayat sebenarnya.
+- Data: Riwayat funding rate dan premium index Binance (publik), ditambah candle spot (sudah ada).
+- Yang belum ada: Riwayat funding rate dan premium index belum diunduh ke parquet store.
+- Rujukan: Koijen, Moskowitz, Pedersen, Vrugt (2018), Carry, Journal of Financial Economics 127(2). <https://research.cbs.dk/en/publications/carry-2/>
+- Rujukan: Ackerer, Hugonnier, Jermann (2024), Perpetual Futures Pricing, NBER Working Paper 32936. <https://www.nber.org/papers/w32936>
+- Rujukan: He, Manela, Ross, von Wachter (2022), Fundamentals of Perpetual Futures (pracetak). <https://arxiv.org/abs/2212.06888>
+
+### Pairs trading dengan Kalman filter
+
+- Tier 4, kelompok Sinyal, status BUTUH DATA.
+- Kegunaan: Memperdagangkan selisih dua aset yang biasanya bergerak bersama: masuk saat selisih melebar, keluar saat kembali. Kalman filter memperbarui perbandingan kedua aset dari waktu ke waktu.
+- Cara baca: Belum ada keluaran.
+- Batasan: Hubungan dua aset bisa putus selamanya; saat itu selisih tidak kembali. Dua aset berarti dua kali biaya, dan mesin backtest sekarang hanya memegang satu posisi di satu aset.
+- Data: Candle minimal dua aset pada rentang yang sama.
+- Yang belum ada: Store hanya berisi BTCUSDT, dan mesin backtest belum mendukung dua aset sekaligus.
+- Rujukan: Gatev, Goetzmann, Rouwenhorst (2006), Pairs Trading: Performance of a Relative-Value Arbitrage Rule, Review of Financial Studies 19(3). <https://doi.org/10.1093/rfs/hhj020>
+- Rujukan: Elliott, Van Der Hoek, Malcolm (2005), Pairs trading, Quantitative Finance 5(3). <https://www.tandfonline.com/doi/full/10.1080/14697680500149370>
+
+### HRP dan Markowitz (bobot portofolio)
+
+- Tier 4, kelompok Portofolio, status BUTUH DATA.
+- Kegunaan: Membagi modal ke beberapa aset atau beberapa strategi. Markowitz mencari bobot dari perkiraan hasil dan risiko; HRP mengelompokkan yang mirip lalu membagi risiko, tanpa perkiraan hasil.
+- Cara baca: Belum ada keluaran.
+- Batasan: Markowitz sangat peka terhadap salah taksir dan sering menumpuk di satu aset. HRP hanya melihat risiko. Keduanya tidak membuat strategi yang rugi menjadi untung.
+- Data: Return harian beberapa aset, atau kurva modal beberapa strategi pada rentang yang sama.
+- Yang belum ada: Store hanya berisi BTCUSDT, dan kurva modal per catatan pengujian belum diarsipkan.
+- Rujukan: López de Prado (2016), Building Diversified Portfolios that Outperform Out of Sample, Journal of Portfolio Management 42(4). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2708678>
+- Rujukan: Markowitz (1952), Portfolio Selection, Journal of Finance 7(1). <https://www.jstor.org/stable/2975974>
+
+### VPIN (toksisitas aliran order)
+
+- Tier 5, kelompok Aliran order, status BLOCKED.
+- Kegunaan: Mengukur seberapa berat sebelah volume beli dan jual dalam ember volume yang sama besar, sebagai tanda pasar sedang berisiko bagi penyedia likuiditas.
+- Cara baca: Belum ada keluaran.
+- Batasan: Dikritik: nilainya banyak mengikuti ramainya perdagangan itu sendiri, dan daya ramalnya diperdebatkan.
+- Data: Riwayat trade (aggTrades) bertahun-tahun.
+- Yang belum ada: Store hanya punya aggTrades 2 hari. Tetap BLOCKED sampai riwayat tick tersedia.
+- Rujukan: Easley, López de Prado, O'Hara (2012), Flow Toxicity and Liquidity in a High-frequency World, Review of Financial Studies 25(5). <https://academic.oup.com/rfs/article-abstract/25/5/1457/1569929>
+- Rujukan: Kritik: Andersen, Bondarenko (2014), VPIN and the Flash Crash, Journal of Financial Markets 17. <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1881731>
+
+### Order book imbalance
+
+- Tier 5, kelompok Aliran order, status BLOCKED.
+- Kegunaan: Membandingkan perubahan antrean beli dan jual di harga terbaik untuk menjelaskan gerak harga dalam hitungan detik.
+- Cara baca: Belum ada keluaran.
+- Batasan: Hubungannya berlaku pada selang sangat pendek; belum tentu tersisa sesudah biaya dan jeda eksekusi.
+- Data: Riwayat order book (antrean bid dan ask).
+- Yang belum ada: Proyek tidak punya riwayat order book. Tetap BLOCKED sampai data ada.
+- Rujukan: Cont, Kukanov, Stoikov (2014), The Price Impact of Order Book Events, Journal of Financial Econometrics 12(1). <https://academic.oup.com/jfec/article-abstract/12/1/47/816163>
+
+### Gamma exposure
+
+- Tier 5, kelompok Aliran order, status BLOCKED.
+- Kegunaan: Menaksir apakah lindung nilai penjual opsi cenderung meredam atau memperbesar gerak harga di tiap tingkat harga.
+- Cara baca: Belum ada keluaran.
+- Batasan: Posisi dealer yang sebenarnya tidak terlihat; angkanya selalu taksiran dari data opsi.
+- Data: Data opsi (open interest dan greeks per strike).
+- Yang belum ada: Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada.
+- Rujukan: Baltussen, Da, Lammers, Martens (2021), Hedging Demand and Market Intraday Momentum, Journal of Financial Economics 142(1). <https://pure.eur.nl/en/publications/hedging-demand-and-market-intraday-momentum/>
+- Rujukan: Barbon, Buraschi (2020), Gamma Fragility (kertas kerja). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3725454>
+## Yang dibuat di M9 tier 1
+
+### Strategi `tsmom`
+
+Aturan saat candle t tutup (`_2_strategy/strategies/tsmom.py`):
+
+1. Momentum = close t dibagi close `lookback` candle sebelumnya, dikurangi 1.
+2. LONG saat momentum berubah menjadi positif, SHORT saat berubah menjadi negatif.
+3. LONG ditutup saat momentum tidak lagi positif; SHORT ditutup saat tidak lagi negatif.
+4. Stop = close t dikurangi (LONG) atau ditambah (SHORT) `atr_mult` x ATR.
+5. Setelah terkena stop, tidak masuk lagi sampai tanda momentum berubah.
+
+Parameter bawaan: `lookback` 84, `atr_period` 14, `atr_mult` 3, `allow_short` True. Order terisi di harga buka
+candle berikutnya (aturan mesin backtest). Bedanya dengan makalah asli ditulis di docstring modul.
+
+Penjaga masukan: close yang nol, negatif, kosong, atau tak terhingga ditolak (pembagian dengannya memberi
+momentum palsu), begitu juga `atr_period` di bawah 1 dan `atr_mult` yang tidak terhingga atau tidak positif.
+
+Riwayat minimal: sinyal candle t memakai tanda momentum t dan t-1, jadi strategi harus melihat paling sedikit
+`lookback + 2` candle. Engine live hanya menyimpan `--max-history` candle terakhir (bawaan 5000); bila angka itu
+kurang dari yang dibutuhkan (`StrategySpec.history_needed`), engine menolak dijalankan. Tanpa penjaga ini tanda
+sebelumnya selalu terbaca "belum ada" dan strategi masuk lagi di tiap candle, termasuk tepat sesudah stop.
+
+### Label dan validasi untuk ML
+
+- `methods/triple_barrier.py`: `triple_barrier` (label 1, -1, 0 dan hasil tiap sinyal), `meta_labels` (1 bila
+  target tercapai), `label_spans` (rentang tiap label). Aturan isinya sama dengan mesin backtest: masuk di
+  harga buka t+1, stop menang bila stop dan target tersentuh di candle yang sama, gap melewati stop terisi di
+  harga buka, gap melewati target terisi di harga target. Tanpa biaya.
+- `methods/purged_cv.py`: `purged_kfold` (pembagi latih dan uji dengan purging dan embargo) dan
+  `overlap_count` (harus 0).
+- Labeler lama `labelers/_examples/triple_barrier.py` tidak diubah.
+
+Cara pakai singkat:
+
+```python
+from numora_quant._quant_core_calculation._2_strategy.methods.triple_barrier import (
+    triple_barrier, meta_labels, label_spans,
+)
+from numora_quant._quant_core_calculation._2_strategy.methods.purged_cv import purged_kfold
+
+labels = triple_barrier(bars, signals["side"], width=atr, profit_mult=2.0, stop_mult=1.0, max_bars=48)
+y = meta_labels(labels)                    # 1 = sinyal berakhir di target
+start, end = label_spans(labels)           # rentang candle tiap label
+folds = purged_kfold(start, end, n_splits=5, embargo=48)
+```
+
+### GARCH(1,1)
+
+`methods/garch.py`: `fit_garch` (menaksir omega, alpha, beta), `garch_filter` (varians tiap baris dari data
+sebelumnya), `garch_forecast` (beberapa langkah ke depan), `walk_forward_garch` (taksir ulang berkala; baris t
+hanya memakai data sampai t). Rata-rata return dianggap nol, sebaran normal.
+
+```python
+from numora_quant._quant_core_calculation._2_strategy.methods.garch import walk_forward_garch
+
+variance = walk_forward_garch(daily_returns, train=730, refit_every=30)
+volatility = variance ** 0.5               # satuan sama dengan return
+```
+
+Catatan jujur: pada data tanpa pola volatilitas, alpha bisa keluar 0 dan beta tidak bermakna. GARCH belum
+dimasukkan ke penilaian model volatilitas (M5), jadi belum ada angka perbandingannya dengan HAR-X dan LightGBM.
+
+## Hasil uji TSMOM (satu kali, 30 Des 2026)
+
+Hipotesis ditulis di argumen `--hypothesis` sebelum perintah dijalankan dan tersimpan di catatan `T000016`.
+Grid ditetapkan sebelum melihat hasil. Hanya satu pengujian TSMOM yang dijalankan; tidak ada percobaan lain
+yang dibuang.
+
+- Perintah: `tsmom`, 60 menit, 1 Jan 2020 sampai 30 Apr 2026, walk-forward latih 365 hari dan uji 90 hari, grid
+  `lookback` 168, 336, 720 dan `atr_mult` 3, 5 (6 kombinasi), `atr_period` 14, pemilihan menurut return bersih,
+  minimal 30 trade di jendela latih.
+- Keluarga: `setup 1 jam` (sama dengan Donchian, supaya koreksinya menghitung semua setup 1 jam yang pernah
+  dicoba). Jumlah pengujian keluarga ini menjadi 7; seluruh tracker 2.637.
+- Hipotesis: rata-rata return bersih per trade di atas nol setelah biaya. Lulus bila p terkoreksi di bawah
+  0,05, minimal 30 trade, dan minimal 2/3 periode positif. Perkiraan sebelum diuji: gagal.
+- Holdout (1 Mei sampai 25 Des 2026) tidak disentuh.
+
+Cara baca: angka hanya dari jendela UJI. p terkoreksi di bawah 0,05 baru disebut signifikan.
+
+| | Walk-forward TSMOM 60 menit |
+| --- | --- |
+| Catatan tracker | T000016 |
+| Rentang yang dinilai (UTC) | 31 Des 2020 sampai 4 Mar 2026 (21 jendela uji 90 hari) |
+| Candle 60 menit | 45.360 |
+| Jumlah trade | 681 |
+| Ekuitas awal ke akhir | 10.000 ke 12.178,43 (+21,78% dalam 1.890 hari kalender; tracker mencatat 1.889 return harian) |
+| Untung rugi kotor (sebelum biaya) | 4.643,19 |
+| Biaya total | 2.464,76 (fee 1.760,55; slippage 704,22; funding tidak dihitung) |
+| Untung rugi bersih | 2.178,43 |
+| Trade menang | 24,8% |
+| Rata-rata per trade | 0,033% ekuitas; 0,066 R (median −0,076%) |
+| Profit factor | 1,20 |
+| Drawdown terdalam | 17,62% |
+| Rugi beruntun terpanjang | 13 trade |
+| Sharpe harian disetahunkan | 0,47 |
+| Uji t return per trade | t = 0,91; p = 0,1826 |
+| p terkoreksi | 1,0 (dikali 7 pengujian keluarga) |
+| Deflated Sharpe Ratio | 0,373 (di atas 0,95 baru meyakinkan) |
+| Sinyal masuk | 875 sampai ke risk engine, 194 ditolak (180 batas rugi beruntun, 13 kill switch, 1 di bawah minimum qty) |
+| Kill switch | Aktif 19 Agu 2025 03.59 UTC di satu jendela uji (jendela itu −10,31%) |
+| Putusan checklist | BELUM LAYAK |
+
+Per tahun (waktu masuk trade, UTC):
+
+| Tahun | Trade | Bersih (USDT) | Biaya (USDT) |
+| --- | --- | --- | --- |
+| 2021 | 96 | 1.289,61 | 159,12 |
+| 2022 | 164 | −1.097,41 | 430,33 |
+| 2023 | 51 | 1.137,14 | 227,37 |
+| 2024 | 146 | 614,00 | 539,73 |
+| 2025 | 199 | −70,25 | 1.004,87 |
+| 2026 (sampai 4 Mar) | 25 | 305,34 | 103,36 |
+
+Arti hasil ini:
+
+- Hipotesis GAGAL, sesuai perkiraan. Hasil bersihnya positif, tetapi p = 0,18 sebelum koreksi dan 1,0 sesudah
+  koreksi: hasil sebesar ini masih mudah muncul karena kebetulan. Ini BUKAN bukti strategi ini menguntungkan.
+- Butir checklist: tanpa look-ahead lulus, biaya realistis lulus, trade cukup lulus (681), stabil lintas periode
+  lulus tipis (4 dari 6 tahun positif, tepat di batas 2/3), signifikan setelah koreksi GAGAL.
+- Hasilnya bertumpu pada sedikit trade besar: hanya 1 dari 4 trade yang menang dan median trade rugi. Dua jendela
+  uji (Des 2022 dan Des 2023) menyumbang hasil terbesar; 12 dari 21 jendela uji rugi.
+- Funding tidak dihitung, padahal posisi terbuka 56% waktu. Hasil sebenarnya akan berbeda, dan untuk posisi
+  LONG saat funding positif akan lebih rendah.
+- Sejak 2024 biaya membesar (1.004,87 USDT di 2025) dan hasil bersih mengecil.
+- Jangan mencoba grid lain "sampai lulus". Tiap percobaan menambah hitungan dan memperberat koreksi.
+
+## Yang tidak dilakukan di M9 tier 1
+
+- GARCH dan meta-labeling tidak dinilai pada data asli. Keduanya berstatus TERSEDIA dalam arti kodenya ada dan
+  dites dengan data buatan. Menilainya adalah pengujian baru yang menambah hitungan; menunggu keputusan pemilik.
+- Tidak ada model ML yang dilatih di M9.
+- Tier 2 sampai 5 hanya dikatalogkan. Yang sudah ada sebelumnya (HMM, conformal dari M5) ditandai TERSEDIA.
+- Portofolio (bagian dari M8 di prompt induk) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
+
+## Menambah metode
+
+1. Tulis modulnya di `_2_strategy/methods/` (alat bantu) atau `_2_strategy/strategies/` (strategi), dengan tes.
+2. Tambahkan satu `MethodSpec` di `catalog.py`. `validate_catalog` menolak metode TERSEDIA tanpa letak kode dan
+   tes, metode yang belum tersedia tanpa keterangan penghalang, dan metode tier 5 yang tidak BLOCKED.
+3. Rujukan hanya boleh berupa halaman yang benar-benar dibuka. Jangan menulis rujukan dari ingatan.
+4. Bila metode itu strategi, uji lewat `scripts/run_backtest.py` dengan hipotesis yang ditulis dulu.
+
+Rujukan di katalog dibuka satu per satu pada 30 Des 2026 (penerbit, SSRN, arXiv, NBER, JSTOR, RePEc, atau
+repositori universitas penulis).

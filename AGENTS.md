@@ -207,8 +207,15 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
 - LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.
 - Halaman Strategy (M8) hanya PEMBACA: semua teksnya dari `_3_backtest_n_optimizing/strategy_view.py`, yang
   membaca `STRATEGY_REGISTRY` dan test tracker. Tidak ada rumus di state, tidak ada pengujian yang dijalankan
-  dari halaman, tidak ada peringkat atau pemilihan hasil terbaik, dan catatan yang menyentuh holdout tidak
-  pernah ditampilkan. Panduan: `docs/STRATEGY_UI.md`.
+  dari halaman, tidak ada pemilihan hasil terbaik, dan catatan yang menyentuh holdout tidak pernah ditampilkan.
+  Daftar diurutkan dengan skor komposit (`composite_score`); strategi rugi mendapat skor 0, strategi dengan
+  kurang dari 30 trade diberi peringatan dan tidak diberi nomor peringkat. Peringkat bukan putusan layak.
+  Panduan: `docs/STRATEGY_UI.md`.
+- Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
+  Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
+  data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog
+  tidak mengimpor mesin backtest; putusan uji dikirim layar sebagai argumen. Alat bantu (label, validasi,
+  volatilitas) di `_2_strategy/methods/`, strategi di `_2_strategy/strategies/`.
 - Chart live (halaman Execution) memakai TradingView Lightweight Charts lewat `assets/numora_live_chart.js`,
   bukan Plotly. Chart riset tetap Plotly. Panduan: `docs/LIVE_UI.md`. Atribusi TradingView (logo di chart dan
   tautan di kartu penjelasan) wajib tetap ada.
