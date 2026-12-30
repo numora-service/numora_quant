@@ -23,6 +23,9 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
     machine_learning,
     usage_card,
 )
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.ml_profile_similarity import (
+    profile_similarity,
+)
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import DATA_DIR_BASE
 
 VIEWS = ("Chart area", "Pola hari", "Ketepatan", "Tentang model")
@@ -599,10 +602,15 @@ class ML_Tab_State(rx.State):
 
 def machine_learning_tab() -> rx.Component:
     """Isi tab Machine Learning: pilih alat, satu alat tampil penuh."""
-    pages = ("Tipe candle (GMM)", "Prediksi Volatilitas")
+    pages = ("Tipe candle (GMM)", "Prediksi Volatilitas", "Kemiripan profil")
     return rx.vstack(
         rx.segmented_control.root(*[rx.segmented_control.item(p, value=p) for p in pages], value=ML_Tab_State.Page,
                                   on_change=lambda v: ML_Tab_State.show(v), size="2"),
-        rx.cond(ML_Tab_State.Page == pages[1], volatility(), machine_learning()),
+        rx.match(
+            ML_Tab_State.Page,
+            (pages[1], volatility()),
+            (pages[2], profile_similarity()),
+            machine_learning(),
+        ),
         width="100%", spacing="4", align="start",
     )
