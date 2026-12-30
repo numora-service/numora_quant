@@ -1748,6 +1748,23 @@ candle yang tutup di luar channel 20 candle sebelumnya, tanpa untung rugi dan ta
 Rata-rata 9,3 candle bersinyal per hari. Jadi sesi 2 jam lebih sering kosong daripada tidak; sesi 8 jam atau
 lebih hampir selalu mendapat sinyal. Sinyal belum tentu menjadi order: aturan risiko masih bisa menolaknya.
 
+Pemilik bertanya (22.25 WITA) apakah timeframe 5 menit membuat sinyal lebih cepat muncul. Hitungan yang sama
+pada candle 5 menit (105.120 candle, rentang yang sama):
+
+| Ukuran | 5 menit | 15 menit |
+| --- | --- | --- |
+| Candle bersinyal per hari | 31,0 | 9,3 |
+| Jendela 1 jam tanpa sinyal | 36,2% | 72,2% |
+| Jendela 2 jam tanpa sinyal | 11,4% | 54,3% |
+| Jendela 4 jam tanpa sinyal | 0,8% | 29,1% |
+| Nilai tengah jarak stop (2 x ATR / harga) | 0,28% | 0,54% |
+| Sinyal dengan jarak stop di bawah 0,1% (ditolak aturan risiko) | 5,2% | 0,1% |
+| Sinyal yang ukurannya dipotong batas leverage 3x | 18,7% | 1,9% |
+
+ATR di sini hitungan perkiraan (perataan Wilder), jadi tiga baris terakhir adalah perkiraan. Timeframe berbeda
+berarti sesi baru (`tn2`, +1 pengujian); `tn1` tidak bisa dilanjutkan dengan timeframe lain. Dengan sinyal yang
+lebih rapat, batas 3 rugi beruntun dan 10 trade per hari lebih mungkin menghentikan sesi sebelum waktunya.
+
 ### Yang TIDAK dilakukan
 
 - Tidak ada perubahan kode. Tidak ada pengujian strategi; hitungan tetap 2.645. Holdout tidak dibuka.
