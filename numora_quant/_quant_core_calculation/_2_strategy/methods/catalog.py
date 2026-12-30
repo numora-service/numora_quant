@@ -404,23 +404,32 @@ METHODS: tuple[MethodSpec, ...] = (
         purpose=(
             "Mengukur seberapa mirip bentuk Volume Profile dua sesi: berapa banyak volume yang harus 'dipindahkan' "
             "dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang dan untuk menandai sesi "
-            "yang bentuknya tidak biasa. Dipanggil dari Python; belum ada tampilan di layar."
+            "yang bentuknya tidak biasa. Tampil di Research, tab Machine Learning, halaman Kemiripan profil "
+            "(alat penelitian; tidak dipakai di Execution atau Strategy)."
         ),
         reading=(
             "Angka 0 berarti bentuk sama, makin besar makin berbeda (satuannya bagian dari range sesi). Harga "
             "dipetakan ke 0 sampai 1 (low sampai high sesi) dan volume dijumlahkan menjadi 1, sehingga tingkat harga, "
             "lebar range, dan besar volume (termasuk beda akhir pekan dan hari kerja) tidak ikut terukur. "
-            "Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya."
+            "Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya. Halaman itu juga "
+            "memberi persentil terhadap sesi bernama hari sama, supaya akhir pekan dibandingkan dengan akhir pekan."
         ),
         limits=(
-            "BELUM dinilai pada data asli proyek. Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang "
-            "sama; ini bukan ramalan arah. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian "
-            "dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, bukan profile "
-            "dari data tick. TPO belum didukung."
+            "BELUM dinilai sebagai sinyal: arsipnya (2.312 sesi, 1 Jan 2020 sampai 30 Apr 2026) hanya deskriptif "
+            "dan tidak menghitung return sesudah sesi mirip. Sesi yang bentuknya mirip belum tentu berlanjut dengan "
+            "cara yang sama; ini bukan ramalan arah. Memakainya sebagai sinyal adalah hipotesis tersendiri, dengan "
+            "jumlah pengujian dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, "
+            "bukan profile dari data tick. TPO belum didukung."
         ),
-        data="Candle 1 menit per sesi (sudah ada).",
-        modules=(f"{_ROOT}/_2_strategy/methods/wasserstein_profile.py",),
-        tests=(f"{_ROOT}/_2_strategy/tests/test_methods_wasserstein_profile.py",),
+        data="Candle 1 menit per sesi (sudah ada); arsip Parquet dibuat `scripts/build_profile_similarity.py`.",
+        modules=(
+            f"{_ROOT}/_2_strategy/methods/wasserstein_profile.py",
+            f"{_ROOT}/_1_data_n_research/analytics/ml/profile_similarity.py",
+        ),
+        tests=(
+            f"{_ROOT}/_2_strategy/tests/test_methods_wasserstein_profile.py",
+            f"{_ROOT}/_1_data_n_research/tests/test_profile_similarity.py",
+        ),
         references=(
             Reference(
                 "Peyré, Cuturi (2019), Computational Optimal Transport, Foundations and Trends in Machine Learning",
@@ -512,21 +521,30 @@ METHODS: tuple[MethodSpec, ...] = (
         name="HRP dan Markowitz (bobot portofolio)",
         tier=4,
         category="Portofolio",
-        status=STATUS_NEEDS_DATA,
+        status=STATUS_AVAILABLE,
         purpose=(
-            "Membagi modal ke beberapa aset atau beberapa strategi. Markowitz mencari bobot dari perkiraan hasil "
-            "dan risiko; HRP mengelompokkan yang mirip lalu membagi risiko, tanpa perkiraan hasil."
+            "Membagi modal antarstrategi yang berputusan LAYAK: sama rata, HRP (mengelompokkan yang geraknya "
+            "serupa lalu membagi risiko), atau varians minimum Markowitz tanpa bobot negatif. Tampil di Strategy, "
+            "sub-tab Portofolio."
         ),
-        reading="Belum ada keluaran.",
+        reading=(
+            "Bobot = porsi modal tiap strategi. Kontribusi risiko = porsi varians, ditaksir dari 30 hari bersama "
+            "pertama; kurva gabungan dimulai sesudahnya dari indeks 100. Sekarang sub-tab itu KOSONG: belum ada "
+            "strategi LAYAK, dan layar menulis alasan tiap strategi belum ikut."
+        ),
         limits=(
-            "Markowitz sangat peka terhadap salah taksir dan sering menumpuk di satu aset. HRP hanya melihat "
-            "risiko. Keduanya tidak membuat strategi yang rugi menjadi untung."
+            "Butuh minimal dua strategi LAYAK dengan arsip sah dan 32 tanggal bersama. Markowitz peka terhadap "
+            "salah taksir; HRP hanya melihat risiko. Korelasi berubah, biaya menyesuaikan bobot tidak dihitung, dan "
+            "memilih strategi LAYAK dilakukan dengan pengetahuan sekarang. Tidak membuat strategi yang rugi menjadi "
+            "untung. Antaraset belum didukung: store hanya berisi BTCUSDT."
         ),
-        data="Return harian beberapa aset, atau kurva modal beberapa strategi pada rentang yang sama.",
-        blocker=(
-            "Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum "
-            "ditulis."
+        data="Kurva modal harian dari arsip tiap strategi (research/runs) pada tanggal yang sama.",
+        modules=(
+            f"{_ROOT}/_3_backtest_n_optimizing/portfolio.py",
+            f"{_ROOT}/_3_backtest_n_optimizing/portfolio_view.py",
         ),
+        tests=(f"{_ROOT}/_3_backtest_n_optimizing/tests/test_portfolio.py",),
+        doc="docs/PORTFOLIO.md",
         references=(
             Reference(
                 "López de Prado (2016), Building Diversified Portfolios that Outperform Out of Sample, "

@@ -1,0 +1,15 @@
+{
+  "bins": 50,
+  "built_at_utc": "2026-12-30T10:24:48Z",
+  "data_sha256": "006b3d682f36f8b6743afec381b192dd08c339e5a5e5dfd2891b85b23151e234",
+  "end_date": "2026-04-30",
+  "holdout_policy": "1 Mei-25 Des 2026",
+  "k": 5,
+  "min_bars": 1400,
+  "n_sessions": 2312,
+  "same_day_window": 8,
+  "start_date": "2020-01-01",
+  "symbol": "BTCUSDT",
+  "version": 1,
+  "window": 20
+}

@@ -12,7 +12,7 @@ Halaman ini membaca tiga sumber dan tidak menulis apa pun:
 Membuka halaman tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah jumlah pengujian. Semua
 hasil historis berasal dari catatan tersimpan, bukan pengujian ulang. Angka masa lalu bukan janji hasil ke depan.
 
-## Empat sub-tab
+## Lima sub-tab
 
 | Sub-tab | Isi | Kegunaan |
 | --- | --- | --- |
@@ -20,6 +20,7 @@ hasil historis berasal dari catatan tersimpan, bukan pengujian ulang. Angka masa
 | Detail | Tiga kartu (Strategi, Kondisi uji, Hasil tersimpan), tabel checklist, lipatan walk-forward, riwayat catatan | Memeriksa satu strategi: diuji dengan data, biaya, dan aturan risiko apa, lalu hasilnya |
 | Bandingkan | Dua strategi pada baris yang sama | Melihat dua hasil berdampingan, dengan peringatan bila kondisi ujinya tidak sama |
 | Metode | Katalog Method Library: tabel metode per tier dan tiga kartu rincian metode terpilih | Melihat metode apa yang ada, untuk apa, cara membacanya, batasannya, dan statusnya. Lihat `docs/METHOD_LIBRARY.md` |
+| Portofolio | Alasan strategi belum ikut, lalu bobot dan risiko bila syarat terpenuhi | Melihat pembagian modal sama rata, HRP, atau varians minimum. Lihat [panduan Portofolio](PORTFOLIO.md). |
 
 Tombol bulat di kanan atas (Muat ulang) membaca lagi daftar strategi dan catatan pengujian. Halaman tidak
 memperbarui diri sendiri.
@@ -112,9 +113,9 @@ dari periode atau metode, bukan dari strateginya.
 
 ## Batasan
 
-- Saat ini ada tiga strategi (`donchian_breakout`, `random_entry`, `tsmom`) dan ketiganya `BELUM LAYAK`.
-- Portofolio (gabungan beberapa strategi) belum ada. Bahannya (return harian per catatan) sudah tersedia lewat
-  arsip `research/runs/<ID>/`, tetapi penggabungannya belum ditulis.
+- Portofolio tidak menampilkan angka gabungan sebelum minimal dua strategi berputusan terakhir `LAYAK`
+  punya arsip bebas holdout yang sah dan cukup hari bersama. Tabel alasan tetap terlihat ketika belum ada
+  yang memenuhi syarat. Bobot memakai 30 hari bersama pertama, kurva baru dimulai setelahnya.
 - Kurva modal dan daftar trade hanya ada untuk catatan yang punya arsip. Titiknya harian (UTC), jadi penurunan
   di tengah hari tidak terlihat; angka drawdown resmi tetap yang ada di tabel (dihitung per candle).
 - Catatan `replay` hanya muncul di Riwayat. Angka hasilnya belum punya tampilan sendiri di halaman ini.

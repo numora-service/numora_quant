@@ -1507,6 +1507,57 @@ pengujian keluarga `setup 1 jam` saat itu.
 - Hitungan sinyal diterima dan ditolak serta uji selisih harian adalah diagnostik dari arsip yang sudah ada,
   bukan pengujian baru.
 
+## Portofolio (kosong) dan Kemiripan profil di tab ML (30 Des 2026 malam)
+
+Cabang `feat/portfolio-profile-ui`, di atas PR #37. Menjawab butir 8 dan 9 dari jawaban pemilik 18.09 WITA:
+Wasserstein "hanya di ML karena itu penelitian, belum masuk ke real trade", dan portofolio "kerjakan tapi
+kosongkan dulu".
+
+### Yang selesai
+
+- **Sub-tab Portofolio** (Strategy, sesudah Metode). Logika murni di
+  `_3_backtest_n_optimizing/portfolio.py` (bobot sama rata, HRP, varians minimum long-only) dan
+  `portfolio_view.py` (memilih kandidat dan menyusun tampilan); UI di `_quant_core_visual/_2_strategy`.
+  Kandidat hanya strategi yang hasil historis TERBARUNYA berputusan LAYAK dan punya arsip yang sah. Butuh
+  minimal 2 kandidat dan 32 tanggal bersama: bobot dihitung dari 30 hari bersama pertama, kurva gabungan
+  (indeks 100) hanya dari hari sesudahnya, sehingga bobot tidak melihat masa yang dinilainya. Dokumen:
+  `docs/PORTFOLIO.md`.
+- **Keadaan sekarang: kosong.** Tidak ada strategi LAYAK, jadi tidak ada bobot, kurva, atau angka gabungan
+  yang dihitung. Halaman menampilkan tabel "Strategi yang belum ikut" dengan syarat checklist yang gagal untuk
+  tiap strategi. Ini bukan cacat; halaman baru terisi bila ada dua strategi lolos checklist.
+- **Halaman Kemiripan profil** (Research, tab Machine Learning, halaman ketiga). Membandingkan BENTUK Volume
+  Profile tiap sesi harian (08.00 sampai 08.00 WITA) memakai jarak Wasserstein-1 setelah harga dipetakan ke
+  0% (Low) sampai 100% (High) dan volume dijumlah menjadi 1. Skor "tidak biasa" dibandingkan dengan sesi lampau
+  yang bernama hari sama (normalisasi nama hari) dan dengan semua hari. Semua hitungan kausal: sesi hanya
+  dibandingkan dengan sesi yang selesai sebelumnya. Hitungan berat disimpan ke parquet oleh
+  `scripts/build_profile_similarity.py` (2.312 sesi, 1 Jan 2020 sampai 30 Apr 2026, 50 bin); halaman hanya
+  membaca. Dokumen: `docs/PROFILE_SIMILARITY.md`.
+- **Katalog metode**: `hrp_markowitz` menjadi TERSEDIA (dengan keterangan KOSONG), `wasserstein_profile`
+  menunjuk ke halaman ML dan tetap "BELUM dinilai sebagai sinyal". Hitungan katalog: tersedia 12, rencana 1,
+  butuh data 1, blocked 3.
+
+### Uji browser (sandbox)
+
+- Portofolio: pesan "Belum ada strategi berputusan LAYAK", tujuh baris alasan, tanpa angka gabungan.
+- Detail: baris "PBO" tampil di bagian Signifikansi dengan cara bacanya (contoh `donchian_breakout`: 0,14
+  dari 70 pembagian). Daftar: urutan dan skor sesuai catatan (tsmom 23,4; meta_impas_tsmom 22,5).
+- Kemiripan profil: kartu ringkasan, grafik bentuk profil, tabel sesi paling mirip dengan panduan baca di
+  atasnya, grafik riwayat, dan kartu Apa ini, Kegunaan, Cara baca, Batasan. Kedua grafik tidak membesar oleh
+  roda mouse. Persentase memakai satu warna dengan opacity.
+- Cacat yang ditemukan dan diperbaiki: isian "Jumlah sesi mirip (k)" menerima 8 tetapi tabel tetap 5 baris
+  karena arsip hanya menyimpan 5. Sekarang panel menulis berapa yang disimpan arsip dan perintah untuk
+  membangun ulang bila ingin lebih.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Tidak ada pengujian strategi; hitungan tetap 2.644. Holdout tidak dibuka; skrip pembangun menolak tanggal
+  holdout.
+- Kemiripan profil adalah alat deskriptif. Ia belum pernah diuji sebagai sinyal dan tidak dipakai mesin live,
+  backtest, atau risk. Memakainya sebagai sinyal berarti hipotesis baru yang harus dicatat di tracker.
+- Portofolio belum pernah dijalankan pada strategi nyata, karena belum ada yang LAYAK. Yang diuji hanya
+  logikanya dengan data buatan di tes.
+- Tidak ada tes render DOM untuk halaman Kemiripan profil; yang diuji adalah logika murni dan pemilihan data.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1600,6 +1651,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan); keluarga `setup 1 jam` dari 9 menjadi 13. Matriks return grid (105 backtest jendela uji tambahan
   per perintah) dan PBO adalah diagnostik dan tidak menambah hitungan; melaporkan satu kolom matriks itu sebagai
   hasil berarti menambah pengujian. Holdout tidak dibuka.
+- Portofolio dan Kemiripan profil (30 Des 2026 malam): tidak ada pengujian strategi; hitungan tetap 2.644 (23
+  catatan). Arsip kemiripan profil berakhir 30 Apr 2026. Rata-rata jarak per nama hari dan persentil adalah
+  angka deskriptif, bukan hasil strategi. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1851,3 +1905,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    berhenti di sini, atau ada rancangan ketiga? Saran: berhenti; dua rancangan pada data yang sama sudah
    menaikkan keluarga `setup 1 jam` ke 13 dan bukti baru hanya bisa datang dari data sesudah 25 Des 2026.
    Pertanyaan (an) dan (af) masih terbuka.
+23. Portofolio dan Kemiripan profil (30 Des 2026 malam): pemilik me-merge PR ini sesudah PR #37. Portofolio
+   sengaja kosong sampai ada dua strategi LAYAK. Pertanyaan (ap): arsip kemiripan profil menyimpan 5 sesi
+   paling mirip per sesi; perlu dinaikkan (misalnya 20) supaya isian k bebas sampai 20? Itu hanya memperbesar
+   parquet, bukan pengujian.
