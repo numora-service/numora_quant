@@ -21,7 +21,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.portfolio_vie
 
 from ._risk_charts import equity_figure, fan_figure, portfolio_figure
 
-SUB_TABS = ["Daftar", "Detail", "Bandingkan", "Metode", "Portofolio"]
+SUB_TABS = ["Daftar", "Detail", "Simulasi", "Bandingkan", "Metode", "Portofolio"]
 
 
 class Strategy_State(rx.State):

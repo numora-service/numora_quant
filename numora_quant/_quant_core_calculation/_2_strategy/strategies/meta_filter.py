@@ -30,6 +30,10 @@ def _register(name: str, primary: StrategySpec, rule: str = RULE_FIXED) -> Strat
         base = primary.signals(bars, {key: params[key] for key in primary.defaults})
         return meta_filter(bars, base, {key: params[key] for key in extra}, rule=rule)[0]
 
+    def plots(bars: pd.DataFrame, params: Mapping[str, Any]) -> Mapping[str, pd.Series]:
+        """Garis strategi dasar: penyaring tidak mengubah arah maupun aturan keluar, hanya membatalkan masuk."""
+        return primary.chart_lines(bars, {key: params[key] for key in primary.defaults})
+
     if rule == RULE_FIXED:
         description = f"Saring sinyal masuk {primary.name} berdasarkan peluang untung setelah biaya."
     else:
@@ -45,6 +49,7 @@ def _register(name: str, primary: StrategySpec, rule: str = RULE_FIXED) -> Strat
             description=description,
             note="Tanpa model selama pemanasan. Perlu seluruh riwayat (--max-history 0). Belum terbukti membantu.",
             min_history=lambda _: sys.maxsize,
+            plots=plots if primary.plots is not None else None,
         )
     )
 

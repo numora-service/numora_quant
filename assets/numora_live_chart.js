@@ -25,6 +25,17 @@
  * Roda mouse men-zoom sumbu waktu hanya bila options.wheel menyala (saklar "Zoom roda mouse" di Setting chart).
  * Bila mati, chart tidak menangkap roda mouse sama sekali dan halaman tetap bisa digulir.
  * Geser chart dengan menyeret; zoom dengan tombol + dan - atau menyeret sumbu waktu.
+ *
+ * Chart simulasi (sub-tab Simulasi di halaman Strategy) memakai file yang sama dengan tambahan:
+ *   payload.overlays  garis indikator (di atas candle atau di panel sendiri); nilainya dihitung Python
+ *   payload.trades    kotak tiap trade arsip: area risiko (masuk ke stop), area hasil (masuk ke keluar)
+ *   payload.ranges    profil rentang (Volume Profile/TPO untuk rentang yang ditarik dengan mouse)
+ *   NumoraLive.setTool(id, "range")   berikutnya, menyeret di chart membuat rentang baru
+ *   NumoraLive.setRanges(id, payload) ganti profil rentang tanpa membangun ulang chart
+ *   NumoraLive.takeRange(id)          rentang yang baru selesai ditarik (dibaca Python setelah tombol tersembunyi
+ *                                     ber-id "<id>-range-event" diklik oleh file ini)
+ * Rentang yang sudah ada bisa diubah dengan menyeret tepi kiri atau kanannya, dan dipindah dengan menyeret batang
+ * judul di atasnya. Selama diseret hanya kotaknya yang bergerak; profilnya dihitung ulang Python saat mouse dilepas.
  */
 (function () {
   "use strict";
@@ -48,7 +59,14 @@
   var BOX_LABEL_HEIGHT = 20;
   var BOX_LABEL_PAD = 8;
   var BOX_TITLE_GAP = 96; // ruang di kanan untuk tulisan "Masuk", "Stop", "TP" milik garis harga
+  var RANGE_RGB = "76,154,255";
+  var RANGE_GRIP = 7; // piksel di kiri-kanan tepi rentang yang masih dihitung "kena tepi"
+  var RANGE_BAR = 16; // tinggi batang judul rentang (pegangan untuk memindah)
+  var TRADE_RISK_FILL = 0.1;
+  var TRADE_RESULT_FILL = 0.26;
   var charts = {};
+  var tools = {}; // id chart -> alat gambar yang sedang aktif ("range" atau "")
+  var pending = {}; // id chart -> rentang yang baru selesai ditarik dan belum dibaca Python
 
   function lib() {
     return window.LightweightCharts;
@@ -58,9 +76,23 @@
     return seconds + (payload.tz_offset_seconds || 0);
   }
 
+  // Kiriman Python -> kotak trade dengan waktu yang sudah digeser ke WITA.
+  function toTrades(payload) {
+    return (payload.trades || []).map(function (box) {
+      var copy = {};
+      Object.keys(box).forEach(function (name) {
+        copy[name] = box[name];
+      });
+      copy.from = shift(box.from, payload);
+      copy.to = shift(box.to, payload);
+      return copy;
+    });
+  }
+
   function destroy(id) {
     var held = charts[id];
     if (!held) return;
+    if (held.removeTool) held.removeTool();
     try {
       held.chart.remove();
     } catch (error) {
@@ -110,20 +142,28 @@
     return null;
   }
 
+  // Yang digambar untuk satu profil: pilihan chart, kecuali profil itu membawa pilihannya sendiri (`show`).
+  function showOf(held, day) {
+    return day.show || held.options;
+  }
+
   function profileText(held, time) {
-    var options = held.options;
-    if (!options.vp && !options.tpo) return "";
     var bar = time !== undefined && time !== null ? held.byTime[time] : null;
     var day = dayOf(held, bar ? bar.time : null);
     if (!day) return "";
     var parts = [stamp(day.from).slice(0, 10) + (day.partial ? " (sebagian)" : "") + (day.developing ? " (berjalan)" : "")];
-    if (options.vp) {
-      parts.push("VP  POC " + money(day.vp_poc) + "  VAH " + money(day.vp_vah) + "  VAL " + money(day.vp_val));
-    }
-    if (options.tpo) {
-      parts.push("TPO  POC " + money(day.tpo_poc) + "  VAH " + money(day.tpo_vah) + "  VAL " + money(day.tpo_val));
-    }
-    return parts.join("   ");
+    // Chart simulasi bisa memegang dua profil untuk hari yang sama (VP dan TPO dengan angka berbeda).
+    held.profiles.forEach(function (other) {
+      if (other.from !== day.from) return;
+      var show = showOf(held, other);
+      if (show.vp) {
+        parts.push("VP  POC " + money(other.vp_poc) + "  VAH " + money(other.vp_vah) + "  VAL " + money(other.vp_val));
+      }
+      if (show.tpo) {
+        parts.push("TPO  POC " + money(other.tpo_poc) + "  VAH " + money(other.tpo_vah) + "  VAL " + money(other.tpo_val));
+      }
+    });
+    return parts.length > 1 ? parts.join("   ") : "";
   }
 
   function amount(value) {
@@ -187,6 +227,46 @@
     if (second) second.textContent = profileText(held, time);
     var third = document.getElementById(held.id + "-footprint");
     if (third) third.textContent = footprintText(held, time);
+    var fourth = document.getElementById(held.id + "-trade");
+    if (fourth) fourth.textContent = tradeText(held, time);
+    paintOverlayValues(held, time);
+  }
+
+  // Trade yang memuat candle di bawah kursor; tanpa kursor: trade yang sedang dipilih.
+  function tradeText(held, time) {
+    if (!held.trades || !held.trades.length) return "";
+    var found = null;
+    var i;
+    if (time !== undefined && time !== null) {
+      for (i = 0; i < held.trades.length; i++) {
+        if (time >= held.trades[i].from && time <= held.trades[i].to) found = held.trades[i];
+      }
+    } else {
+      for (i = 0; i < held.trades.length; i++) {
+        if (held.trades[i].no === held.focus) found = held.trades[i];
+      }
+    }
+    return found ? found.info : "";
+  }
+
+  // Nilai tiap garis indikator di candle bawah kursor, ditulis ke elemen ber-id "<id>-v-<nomor indikator>".
+  function paintOverlayValues(held, time) {
+    if (!held.overlays || !held.overlays.length) return;
+    var at = time;
+    if (at === undefined || at === null || !held.byTime[at]) {
+      at = held.candles.length ? held.candles[held.candles.length - 1].time : null;
+    }
+    var texts = {};
+    held.overlays.forEach(function (line) {
+      var value = at === null ? undefined : line.values[at];
+      var shown = value === undefined ? "-" : money(value);
+      var piece = (line.name ? line.name + " " : "") + shown;
+      texts[line.group] = texts[line.group] ? texts[line.group] + "   " + piece : piece;
+    });
+    Object.keys(texts).forEach(function (group) {
+      var node = document.getElementById(held.id + "-v-" + group);
+      if (node) node.textContent = texts[group];
+    });
   }
 
   // ---------------------------------------------------------------- Volume Profile dan TPO (kanvas)
@@ -217,7 +297,7 @@
 
   function drawDay(held, ctx, size, day, spacing) {
     var width = size.width;
-    var options = held.options;
+    var options = showOf(held, day);
     var scale = held.chart.timeScale();
     var first = scale.timeToCoordinate(day.from);
     var last = scale.timeToCoordinate(day.to);
@@ -227,10 +307,11 @@
     if (right < 0 || start > width) return 0;
     // Bila awal hari sudah tergulir keluar layar, profil ditempel di tepi kiri layar supaya tetap terbaca.
     var left = Math.max(start, 0);
-    var both = options.vp && options.tpo;
+    // `both`: jalur dibagi dua (TPO kiri, VP kanan), juga bila VP dan TPO hari itu dikirim sebagai dua profil.
+    var both = day.show ? !!day.show.both : options.vp && options.tpo;
     // Lebar jalur: sebagian lebar satu hari, tetapi tidak lebih dari sebagian lebar layar supaya candle
     // tidak tertutup saat chart di-zoom dekat.
-    var full = (DAY_SECONDS / held.chartSeconds) * spacing;
+    var full = ((day.span || DAY_SECONDS) / held.chartSeconds) * spacing;
     var room = day.developing ? width - 2 - left : right - left;
     var lane = Math.max(Math.min(full * (both ? 0.6 : 0.45), width * (both ? 0.36 : 0.24), room), 0);
     var tpoLane = options.tpo ? (both ? lane * 0.38 : lane) : 0;
@@ -288,9 +369,11 @@
         levelLine(ctx, y(day.tpo_val), left, end, amber, true, "TPO VAL", inset);
       }
     }
-    // Batas hari: garis tegak tipis di tepi kiri.
-    ctx.fillStyle = "rgba(255,255,255,0.18)";
-    ctx.fillRect(Math.round(start), 0, 1, size.height);
+    // Batas hari: garis tegak tipis di tepi kiri. Profil rentang punya tepinya sendiri (lihat drawRanges).
+    if (!day.range) {
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.fillRect(Math.round(start), 0, 1, size.height);
+    }
     if (day.partial) {
       ctx.fillStyle = "rgba(255,255,255,0.55)";
       ctx.font = "10px sans-serif";
@@ -302,17 +385,22 @@
   }
 
   function drawProfiles(held, ctx, size) {
-    var stats = { days: 0, rows: 0 };
+    var stats = { days: 0, rows: 0, ranges: 0 };
     held.drawn = stats;
     var options = held.options;
-    if (!held.profiles.length || (!options.vp && !options.tpo)) return;
     var spacing = held.chart.timeScale().options().barSpacing;
-    held.profiles.forEach(function (day) {
-      var rows = drawDay(held, ctx, size, day, spacing);
-      if (rows) {
-        stats.days++;
-        stats.rows += rows;
-      }
+    if (held.profiles.length && (options.vp || options.tpo)) {
+      held.profiles.forEach(function (day) {
+        var rows = drawDay(held, ctx, size, day, spacing);
+        if (rows) {
+          stats.days++;
+          stats.rows += rows;
+        }
+      });
+    }
+    (held.ranges || []).forEach(function (range) {
+      if (range.empty || !range.prices) return;
+      if (drawDay(held, ctx, size, range, spacing)) stats.ranges++;
     });
   }
 
@@ -529,6 +617,451 @@
     };
   }
 
+  // ---------------------------------------------------------------- Kotak trade arsip (chart simulasi, kanvas)
+  function layered(held, pairs) {
+    return pairs.map(function (pair) {
+      var renderer = {
+        draw: function (target) {
+          target.useMediaCoordinateSpace(function (scope) {
+            pair[0](held, scope.context, scope.mediaSize);
+          });
+        },
+      };
+      return {
+        zOrder: function () {
+          return pair[1];
+        },
+        renderer: function () {
+          return renderer;
+        },
+      };
+    });
+  }
+
+  // Letak satu kotak trade dalam piksel panel harga. null = di luar layar atau harganya tidak bisa dipetakan.
+  function tradeGeometry(held, box, size, spacing) {
+    if (typeof box.entry !== "number") return null;
+    var scale = held.chart.timeScale();
+    var first = scale.timeToCoordinate(box.from);
+    var last = scale.timeToCoordinate(box.to);
+    if (first === null || last === null) return null;
+    var left = first - spacing / 2; // masuk di harga buka candle itu
+    var right = last + spacing / 2;
+    if (right < 0 || left > size.width) return null;
+    var y = function (price) {
+      return typeof price === "number" ? held.candle.priceToCoordinate(price) : null;
+    };
+    var yEntry = y(box.entry);
+    if (yEntry === null) return null;
+    return { left: left, right: right, yEntry: yEntry, yExit: y(box.exit), yStop: y(box.stop), yTarget: y(box.take_profit) };
+  }
+
+  function drawTradeAreas(held, ctx, size) {
+    var spacing = held.chart.timeScale().options().barSpacing;
+    var stats = { boxes: 0, labels: 0 };
+    held.tradesDrawn = stats;
+    ctx.save();
+    held.trades.forEach(function (box) {
+      var at = tradeGeometry(held, box, size, spacing);
+      if (!at) return;
+      var fill = function (yOther, rgb, alpha) {
+        if (yOther === null) return;
+        var height = Math.abs(at.yEntry - yOther);
+        if (height < 1) return;
+        ctx.fillStyle = "rgba(" + rgb + "," + alpha + ")";
+        ctx.fillRect(at.left, Math.min(at.yEntry, yOther), at.right - at.left, height);
+      };
+      fill(at.yStop, DOWN_RGB, TRADE_RISK_FILL); // risiko: dari harga masuk ke stop
+      fill(at.yTarget, UP_RGB, TRADE_RISK_FILL); // sasaran: dari harga masuk ke take profit (bila ada)
+      fill(at.yExit, box.win ? UP_RGB : DOWN_RGB, TRADE_RESULT_FILL); // hasil: dari harga masuk ke harga keluar
+      stats.boxes++;
+    });
+    ctx.restore();
+  }
+
+  function drawTradeLabels(held, ctx, size) {
+    var spacing = held.chart.timeScale().options().barSpacing;
+    var taken = legendBlocks(held);
+    var stats = held.tradesDrawn || { boxes: 0, labels: 0 };
+    stats.labels = 0;
+    // Trade yang dipilih digambar lebih dulu supaya labelnya tidak kalah oleh label tetangganya.
+    var order = held.trades.slice().sort(function (a, b) {
+      return (b.no === held.focus ? 1 : 0) - (a.no === held.focus ? 1 : 0);
+    });
+    ctx.save();
+    ctx.font = "600 11px sans-serif";
+    order.forEach(function (box) {
+      var at = tradeGeometry(held, box, size, spacing);
+      if (!at) return;
+      var focus = box.no === held.focus;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(224,227,235,0.85)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(at.left, Math.round(at.yEntry) + 0.5);
+      ctx.lineTo(at.right, Math.round(at.yEntry) + 0.5);
+      ctx.stroke();
+      if (at.yExit !== null) {
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = box.win ? UP : DOWN;
+        ctx.beginPath();
+        ctx.moveTo(at.left, Math.round(at.yExit) + 0.5);
+        ctx.lineTo(at.right, Math.round(at.yExit) + 0.5);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (focus) {
+        var ys = [at.yEntry, at.yExit, at.yStop, at.yTarget].filter(function (value) {
+          return value !== null;
+        });
+        var top = Math.min.apply(null, ys);
+        ctx.strokeStyle = "rgba(255,255,255,0.75)";
+        ctx.strokeRect(Math.round(at.left) + 0.5, Math.round(top) + 0.5, at.right - at.left, Math.max.apply(null, ys) - top);
+      }
+      if (!box.text || at.yExit === null) return;
+      var width = Math.ceil(ctx.measureText(box.text).width) + 12;
+      if (!focus && at.right - at.left < width) return; // kotak sempit: rinciannya ada di baris keterangan
+      var x = Math.max(4, Math.min((at.left + at.right) / 2 - width / 2, size.width - width - 4));
+      // Label di luar area hasil, di sisi harga keluar.
+      var y = at.yExit <= at.yEntry ? at.yExit - 20 : at.yExit + 2;
+      y = Math.max(2, Math.min(y, size.height - 20));
+      var hit = taken.some(function (block) {
+        return x < block.right + 4 && x + width > block.left - 4 && y < block.bottom + 2 && y + 18 > block.top - 2;
+      });
+      if (hit) return;
+      taken.push({ left: x, right: x + width, top: y, bottom: y + 18 });
+      ctx.fillStyle = "rgba(" + (box.win ? UP_RGB : DOWN_RGB) + ",0.92)";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, width, 18, 4);
+      else ctx.rect(x, y, width, 18);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(box.text, x + width / 2, y + 9.5);
+      stats.labels++;
+    });
+    ctx.restore();
+  }
+
+  function tradesPrimitive(held) {
+    var views = layered(held, [
+      [drawTradeAreas, "bottom"],
+      [drawTradeLabels, "top"],
+    ]);
+    return {
+      attached: function (param) {
+        held.redrawTrades = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawTrades = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return views;
+      },
+      // Stop dan take profit trade yang terlihat ikut menentukan rentang sumbu harga, supaya areanya tidak terpotong.
+      autoscaleInfo: function (from, to) {
+        var low = Infinity;
+        var high = -Infinity;
+        held.trades.forEach(function (box) {
+          var a = held.index[box.from];
+          var b = held.index[box.to];
+          if (a === undefined || b === undefined || b < from || a > to) return;
+          [box.entry, box.exit, box.stop, box.take_profit].forEach(function (price) {
+            if (typeof price !== "number") return;
+            if (price < low) low = price;
+            if (price > high) high = price;
+          });
+        });
+        return high >= low ? { priceRange: { minValue: low, maxValue: high } } : null;
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------- Profil rentang (chart simulasi)
+  function redrawRanges(held) {
+    if (held.redrawRanges) held.redrawRanges();
+    if (held.redraw) held.redraw();
+  }
+
+  function rangeEdges(held, from, to) {
+    var scale = held.chart.timeScale();
+    var spacing = scale.options().barSpacing;
+    var first = scale.timeToCoordinate(from);
+    var last = scale.timeToCoordinate(to);
+    if (first === null || last === null) return null;
+    return { left: first - spacing / 2, right: last + spacing / 2 };
+  }
+
+  // Rentang yang sedang diseret, sebagai waktu candle. null bila tidak ada yang diseret.
+  function dragSpan(held) {
+    var drag = held.drag;
+    if (!drag || !held.candles.length) return null;
+    var low = Math.min(drag.a, drag.b);
+    var high = Math.max(drag.a, drag.b);
+    return { id: drag.id, from: held.candles[low].time, to: held.candles[high].time, low: low, high: high };
+  }
+
+  function drawRangeFill(held, ctx, size) {
+    var live = dragSpan(held);
+    ctx.save();
+    held.ranges.forEach(function (range) {
+      if (live && live.id === range.id) return; // sedang diseret: digambar sebagai pratinjau di bawah
+      var at = rangeEdges(held, range.from, range.to);
+      if (!at) return;
+      ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.07)";
+      ctx.fillRect(at.left, 0, at.right - at.left, size.height);
+    });
+    if (live) {
+      var edge = rangeEdges(held, live.from, live.to);
+      if (edge) {
+        ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.14)";
+        ctx.fillRect(edge.left, 0, edge.right - edge.left, size.height);
+      }
+    }
+    ctx.restore();
+  }
+
+  function rangeFrame(ctx, size, at, title, dashed) {
+    ctx.strokeStyle = "rgba(" + RANGE_RGB + ",0.9)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash(dashed ? [4, 3] : []);
+    [at.left, at.right].forEach(function (x) {
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, 0);
+      ctx.lineTo(Math.round(x) + 0.5, size.height);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    // Pegangan di tengah tiap tepi (seret untuk mengubah rentang).
+    ctx.fillStyle = "rgb(" + RANGE_RGB + ")";
+    [at.left, at.right].forEach(function (x) {
+      ctx.fillRect(Math.round(x) - 2, size.height / 2 - 12, 5, 24);
+    });
+    // Batang judul di dasar panel harga (seret untuk memindah).
+    var top = size.height - RANGE_BAR;
+    ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.55)";
+    ctx.fillRect(at.left, top, at.right - at.left, RANGE_BAR);
+    if (at.right - at.left > 60) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(at.left, top, at.right - at.left, RANGE_BAR);
+      ctx.clip();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(title, Math.max(at.left, 0) + 6, top + RANGE_BAR / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
+  function drawRangeFrames(held, ctx, size) {
+    var live = dragSpan(held);
+    ctx.save();
+    held.ranges.forEach(function (range) {
+      if (live && live.id === range.id) return;
+      var at = rangeEdges(held, range.from, range.to);
+      if (!at) return;
+      var title = "Profil rentang" + (range.prices ? "" : range.stale ? "  menghitung..." : "  tidak ada data");
+      rangeFrame(ctx, size, at, title + "   seret untuk pindah", false);
+    });
+    if (live) {
+      var edge = rangeEdges(held, live.from, live.to);
+      if (edge) rangeFrame(ctx, size, edge, live.high - live.low + 1 + " candle   lepas untuk menghitung", true);
+    }
+    ctx.restore();
+  }
+
+  function rangePrimitive(held) {
+    var views = layered(held, [
+      [drawRangeFill, "bottom"],
+      [drawRangeFrames, "top"],
+    ]);
+    return {
+      attached: function (param) {
+        held.redrawRanges = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawRanges = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return views;
+      },
+    };
+  }
+
+  // Candle terdekat ke koordinat x (indeks di held.candles), dijepit ke candle yang ada.
+  function barAt(held, x) {
+    if (!held.candles.length) return null;
+    var logical = held.chart.timeScale().coordinateToLogical(x);
+    if (logical === null) return null;
+    return Math.max(0, Math.min(held.candles.length - 1, Math.round(logical)));
+  }
+
+  // Menyeret di panel harga: membuat rentang baru (alat "range" aktif), atau mengubah rentang yang ada (tepi dan
+  // batang judulnya). Kejadian mouse ditangkap sebelum sampai ke chart, supaya chart tidak ikut bergeser.
+  function installRangeTool(held) {
+    var el = held.el;
+
+    function local(event) {
+      var box = el.getBoundingClientRect();
+      return { x: event.clientX - box.left, y: event.clientY - box.top };
+    }
+
+    function paneSize() {
+      var panes = held.chart.panes();
+      var height = panes.length ? panes[0].getHeight() : el.clientHeight;
+      var width = el.clientWidth - held.chart.priceScale("right").width();
+      return { width: width, height: height };
+    }
+
+    function hit(point) {
+      var size = paneSize();
+      if (point.x < 0 || point.x > size.width || point.y < 0 || point.y > size.height) return null;
+      if (held.tool === "range") return { mode: "new", range: null };
+      for (var i = held.ranges.length - 1; i >= 0; i--) {
+        var range = held.ranges[i];
+        var at = rangeEdges(held, range.from, range.to);
+        if (!at) continue;
+        if (Math.abs(point.x - at.left) <= RANGE_GRIP) return { mode: "left", range: range };
+        if (Math.abs(point.x - at.right) <= RANGE_GRIP) return { mode: "right", range: range };
+        if (point.y >= size.height - RANGE_BAR - 2 && point.x > at.left && point.x < at.right) {
+          return { mode: "move", range: range };
+        }
+      }
+      return null;
+    }
+
+    function swallow(event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    function move(event) {
+      var drag = held.drag;
+      if (!drag) return;
+      var at = barAt(held, local(event).x);
+      if (at === null) return;
+      if (drag.mode === "new") {
+        drag.b = at;
+      } else if (drag.mode === "left") {
+        drag.a = Math.min(at, drag.b0);
+      } else if (drag.mode === "right") {
+        drag.b = Math.max(at, drag.a0);
+      } else {
+        var step = at - drag.grab;
+        step = Math.max(-drag.a0, Math.min(step, held.candles.length - 1 - drag.b0));
+        drag.a = drag.a0 + step;
+        drag.b = drag.b0 + step;
+      }
+      swallow(event);
+      redrawRanges(held);
+    }
+
+    function up(event) {
+      window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("mouseup", up, true);
+      var drag = held.drag;
+      var span = dragSpan(held);
+      held.drag = null;
+      if (!drag || !span) return;
+      swallow(event);
+      var fresh = drag.mode === "new";
+      if (fresh) {
+        held.tool = "";
+        tools[held.id] = "";
+        el.style.cursor = "";
+      }
+      var changed = fresh ? span.high > span.low : span.low !== drag.a0 || span.high !== drag.b0;
+      if (changed) {
+        // Kotak langsung pindah ke tempat baru; profil lamanya dibuang sampai Python mengirim yang baru.
+        held.ranges.forEach(function (range) {
+          if (range.id !== drag.id) return;
+          range.from = span.from;
+          range.to = span.to;
+          range.prices = null;
+          range.stale = true;
+        });
+        if (fresh) held.ranges.push({ id: "baru", from: span.from, to: span.to, prices: null, stale: true });
+        pending[held.id] = { id: drag.id, from: span.from - held.tzOffset, to: span.to - held.tzOffset };
+      } else if (fresh) {
+        pending[held.id] = { cancel: true }; // klik tanpa menyeret: alat dimatikan lagi
+      }
+      redrawRanges(held);
+      if (changed || fresh) {
+        var button = document.getElementById(held.id + "-range-event");
+        if (button) button.click();
+      }
+    }
+
+    function down(event) {
+      if (event.button !== 0 || charts[held.id] !== held) return;
+      var point = local(event);
+      var found = hit(point);
+      if (!found) return;
+      var at = barAt(held, point.x);
+      if (at === null) return;
+      if (found.mode === "new") {
+        held.drag = { mode: "new", id: null, a: at, b: at, a0: at, b0: at, grab: at };
+      } else {
+        var a = held.index[found.range.from];
+        var b = held.index[found.range.to];
+        if (a === undefined || b === undefined) return;
+        held.drag = { mode: found.mode, id: found.range.id, a: a, b: b, a0: a, b0: b, grab: at };
+      }
+      swallow(event);
+      window.addEventListener("mousemove", move, true);
+      window.addEventListener("mouseup", up, true);
+      redrawRanges(held);
+    }
+
+    function hover(event) {
+      if (held.drag || charts[held.id] !== held) return;
+      var found = hit(local(event));
+      var cursor = !found ? "" : found.mode === "new" ? "crosshair" : found.mode === "move" ? "grab" : "ew-resize";
+      if (el.style.cursor !== cursor) el.style.cursor = cursor;
+      held.hoverMode = found ? found.mode : "";
+    }
+
+    el.addEventListener("mousedown", down, true);
+    el.addEventListener("mousemove", hover, true);
+    held.removeTool = function () {
+      el.removeEventListener("mousedown", down, true);
+      el.removeEventListener("mousemove", hover, true);
+      window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("mouseup", up, true);
+      el.style.cursor = "";
+    };
+  }
+
+  function setTool(id, name) {
+    tools[id] = name || "";
+    var held = charts[id];
+    if (!held) return "need_full";
+    held.tool = tools[id];
+    held.el.style.cursor = held.tool === "range" ? "crosshair" : "";
+    return "ok";
+  }
+
+  // Rentang yang baru selesai ditarik, sebagai teks JSON (waktu UTC dalam detik). "" bila tidak ada.
+  function takeRange(id) {
+    var value = pending[id];
+    delete pending[id];
+    return value ? JSON.stringify(value) : "";
+  }
+
+  function setRanges(id, payload) {
+    var held = charts[id];
+    var el = document.getElementById(id);
+    if (!held || !el || held.el !== el) return "need_full";
+    held.ranges = toProfiles(payload, "ranges");
+    redrawRanges(held);
+    return "ok";
+  }
+
   // ---------------------------------------------------------------- Footprint per candle (kanvas)
   function drawPrint(held, ctx, bar, print, x, spacing, stats) {
     var series = held.candle;
@@ -699,8 +1232,8 @@
     });
   }
 
-  function toProfiles(payload) {
-    return (payload.profiles || []).map(function (day) {
+  function toProfiles(payload, name) {
+    return (payload[name || "profiles"] || []).map(function (day) {
       var copy = {};
       Object.keys(day).forEach(function (name) {
         copy[name] = day[name];
@@ -757,6 +1290,16 @@
       equity: null,
       delta: null,
       profiles: [],
+      ranges: [],
+      trades: [],
+      overlays: [],
+      focus: null,
+      tool: tools[id] || "",
+      drag: null,
+      tzOffset: payload.tz_offset_seconds || 0,
+      redrawTrades: null,
+      redrawRanges: null,
+      tradesDrawn: { boxes: 0, labels: 0 },
       footprints: {},
       chartSeconds: payload.chart_seconds || 60,
       redraw: null,
@@ -798,12 +1341,52 @@
         options.equity ? 2 : 1
       );
     }
+    (payload.overlays || []).forEach(function (line) {
+      var series = chart.addSeries(
+        L.LineSeries,
+        {
+          color: line.color,
+          lineWidth: line.width || 2,
+          lineStyle: line.dashed ? 2 : 0,
+          priceLineVisible: false,
+          lastValueVisible: !!line.pane, // di panel harga label nilai terakhir menumpuk di sumbu; cukup di keterangan
+          crosshairMarkerVisible: false,
+          title: line.title || "",
+        },
+        line.pane || 0
+      );
+      (line.levels || []).forEach(function (level) {
+        series.createPriceLine({
+          price: level.price,
+          color: "rgba(255,255,255,0.35)",
+          lineWidth: 1,
+          lineStyle: 2,
+          axisLabelVisible: false,
+          title: level.title || "",
+        });
+      });
+      var values = {};
+      var rows = (line.data || []).map(function (point) {
+        var time = shift(point.time, payload);
+        if (point.value === undefined || point.value === null) return { time: time };
+        values[time] = point.value;
+        return { time: time, value: point.value };
+      });
+      series.setData(rows);
+      held.overlays.push({ id: line.id, group: line.group, name: line.name || "", pane: line.pane || 0, values: values });
+    });
     var panes = chart.panes();
-    var share = panes.length > 2 ? 0.18 : 0.24;
+    // Tiga panel atau kurang: pembagian lama (halaman Execution). Lebih banyak (chart simulasi): dibagi rata.
+    var share = panes.length > 3 ? 0.5 / (panes.length - 1) : panes.length > 2 ? 0.18 : 0.24;
     for (var index = 1; index < panes.length; index++) {
       panes[index].setHeight(Math.round(el.clientHeight * share));
     }
-    if (options.vp || options.tpo) candle.attachPrimitive(profilePrimitive(held));
+    if (options.vp || options.tpo || options.ranges) candle.attachPrimitive(profilePrimitive(held));
+    if (options.trades) candle.attachPrimitive(tradesPrimitive(held));
+    if (options.ranges) {
+      candle.attachPrimitive(rangePrimitive(held));
+      installRangeTool(held);
+    }
     candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
@@ -931,7 +1514,14 @@
     held.candles.forEach(function (bar) {
       held.byTime[bar.time] = bar;
     });
+    held.index = {};
+    held.candles.forEach(function (bar, position) {
+      held.index[bar.time] = position;
+    });
     held.profiles = toProfiles(payload);
+    held.ranges = toProfiles(payload, "ranges");
+    held.trades = toTrades(payload);
+    held.focus = payload.focus === undefined ? null : payload.focus;
     addFootprints(held, payload.footprints, payload);
     pushAll(held);
     decorate(held, payload);
@@ -1079,6 +1669,26 @@
       panes: held.chart.panes().length,
       delta: !!held.delta,
       profiles: held.profiles.length,
+      overlays: held.overlays.map(function (line) {
+        return { id: line.id, group: line.group, pane: line.pane, points: Object.keys(line.values).length };
+      }),
+      trades: held.trades.length,
+      tradesDrawn: held.tradesDrawn,
+      focus: held.focus,
+      ranges: held.ranges.map(function (range) {
+        var at = rangeEdges(held, range.from, range.to);
+        return {
+          id: range.id,
+          from: range.from - held.tzOffset,
+          to: range.to - held.tzOffset,
+          rows: range.prices ? range.prices.length : 0,
+          left: at ? at.left : null,
+          right: at ? at.right : null,
+        };
+      }),
+      tool: held.tool,
+      hover: held.hoverMode || "",
+      paneHeight: held.chart.panes().length ? held.chart.panes()[0].getHeight() : null,
       lastProfile: held.profiles.length ? held.profiles[held.profiles.length - 1] : null,
       drawn: held.drawn,
       footprints: Object.keys(held.footprints).length,
@@ -1095,5 +1705,8 @@
     fit: fit,
     destroy: destroy,
     inspect: inspect,
+    setTool: setTool,
+    takeRange: takeRange,
+    setRanges: setRanges,
   };
 })();

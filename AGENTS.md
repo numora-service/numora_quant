@@ -214,6 +214,16 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
+- Sub-tab Simulasi (halaman Strategy) juga PENAMPIL: `sim_view.py` menggambar trade ARSIP di atas candle store;
+  strategi tidak dijalankan ulang, tracker tidak ditulis, hitungan pengujian tidak bertambah, dan catatan atau
+  candle di holdout tidak dibaca. Indikatornya dari katalog `_2_strategy/chart_indicators.py` (satu-satunya
+  sumber daftar; menambah indikator = `register(ChartIndicator(...))`, layar tidak diubah) dan wajib lolos
+  `test_lines_never_use_later_candles`. Garis strategi dari `StrategySpec.plots`, yang tidak boleh dipanggil
+  backtest maupun engine live. Profil rentang lewat `live_profile.range_profile` (tetap `Segmented_TPO`).
+  Chartnya memakai `assets/numora_live_chart.js` yang sama dengan Execution (`chart_script` di
+  `_sim_states.py`); perubahan di berkas JS itu wajib dicek di dua halaman. Zoom roda mouse mengikuti saklar,
+  sama dengan Execution. Footprint tidak ada di Simulasi (aggTrades hanya beberapa hari). Potongan tampilan
+  bersama halaman Strategy ada di `_2_strategy/_parts.py`. Panduan: `docs/SIMULATION_CHART.md`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
   Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
   data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog

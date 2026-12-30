@@ -9,15 +9,17 @@ Halaman ini membaca tiga sumber dan tidak menulis apa pun:
 - catatan pengujian di `research/test_tracker.jsonl`, dan
 - arsip per nomor catatan di `research/runs/` bila tersedia.
 
-Membuka halaman tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah jumlah pengujian. Semua
+Membuka halaman tidak menjalankan pengujian dan tidak menambah jumlah pengujian. Candle hanya dibaca oleh sub-tab
+Simulasi, untuk digambar (bukan untuk menjalankan strategi). Semua
 hasil historis berasal dari catatan tersimpan, bukan pengujian ulang. Angka masa lalu bukan janji hasil ke depan.
 
-## Lima sub-tab
+## Enam sub-tab
 
 | Sub-tab | Isi | Kegunaan |
 | --- | --- | --- |
 | Daftar | Satu baris per strategi terdaftar, urut peringkat skor komposit | Melihat strategi apa saja yang ada, sudah diuji berapa kali, dan putusan checklist-nya |
 | Detail | Tiga kartu (Strategi, Kondisi uji, Hasil tersimpan), tabel checklist, lipatan walk-forward, riwayat catatan | Memeriksa satu strategi: diuji dengan data, biaya, dan aturan risiko apa, lalu hasilnya |
+| Simulasi | Trade arsip satu catatan digambar di atas candle, dengan indikator yang dipilih dari daftar (gaya TradingView) dan profil rentang yang diseret di chart | Melihat di mana strategi masuk, stop, dan keluar. Bukan pengujian. Lihat [panduan chart simulasi](SIMULATION_CHART.md) |
 | Bandingkan | Dua strategi pada baris yang sama | Melihat dua hasil berdampingan, dengan peringatan bila kondisi ujinya tidak sama |
 | Metode | Katalog Method Library: tabel metode per tier dan tiga kartu rincian metode terpilih | Melihat metode apa yang ada, untuk apa, cara membacanya, batasannya, dan statusnya. Lihat `docs/METHOD_LIBRARY.md` |
 | Portofolio | Alasan strategi belum ikut, lalu bobot dan risiko bila syarat terpenuhi | Melihat pembagian modal sama rata, HRP, atau varians minimum. Lihat [panduan Portofolio](PORTFOLIO.md). |
@@ -131,6 +133,8 @@ dari periode atau metode, bukan dari strateginya.
 | Katalog metode (murni) | `numora_quant/_quant_core_calculation/_2_strategy/methods/catalog.py` |
 | State | `numora_quant/_quant_core_visual/_2_strategy/_states.py` |
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/index.py` |
+| Potongan tampilan bersama (kartu, baris, tabel) | `numora_quant/_quant_core_visual/_2_strategy/_parts.py` |
+| Sub-tab Simulasi | `sim_view.py` (logika), `_sim_states.py` (state), `_sim_tab.py` (tampilan); lihat `docs/SIMULATION_CHART.md` |
 
 ## Menambah hasil
 

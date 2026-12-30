@@ -15,12 +15,12 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strate
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.checklist import FAIL, PASS, VERDICT_OK, WARN
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.portfolio import METHODS
 
+from ._parts import BORDER, PANEL, _badge, _block, _card, _note, _row, _section, _table
 from ._risk_charts import PLOT_CONFIG
+from ._sim_tab import sim_tab
 from ._states import SUB_TABS, Strategy_State
 
 S = Strategy_State
-BORDER = "1px solid rgba(255,255,255,0.12)"
-PANEL = "rgba(19, 23, 34, 0.82)"
 BACKTEST_COMMAND = (
     "python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024-01-01 --end 2026-04-30 "
     '--family "setup 1 jam" --hypothesis "..."'
@@ -28,64 +28,6 @@ BACKTEST_COMMAND = (
 
 
 # ---------------------------------------------------------------------- potongan kecil
-def _section(title: str) -> rx.Component:
-    return rx.flex(
-        rx.text(title, size="1", weight="bold", color_scheme="green"),
-        rx.box(height="1px", flex="1", background="rgba(255,255,255,0.15)"),
-        align="center",
-        spacing="2",
-        width="100%",
-        padding_top="4px",
-    )
-
-
-def _card(title: str, icon: str, *children: rx.Component) -> rx.Component:
-    """Kartu panel, serupa kartu di halaman Execution dan kartu Setting chart di tab Research."""
-    return rx.box(
-        rx.flex(
-            rx.icon(icon, size=14),
-            rx.text(title, size="2", weight="bold"),
-            align="center",
-            spacing="2",
-            padding="8px 10px",
-            border_bottom=BORDER,
-        ),
-        rx.vstack(*children, spacing="2", width="100%", align="stretch", padding="8px 12px 12px 10px"),
-        min_width="0",
-        background=PANEL,
-        border=BORDER,
-        border_radius="10px",
-    )
-
-
-def _row(label: str, value, hint: str = "") -> rx.Component:
-    """Satu baris label dan nilai. `hint` muncul saat kursor di atas label."""
-    return rx.flex(
-        rx.text(label, size="1", color_scheme="gray", title=hint, flex_shrink="0"),
-        rx.text(value, size="1", weight="medium", text_align="right", style={"overflow_wrap": "anywhere"}),
-        justify="between",
-        spacing="3",
-        width="100%",
-    )
-
-
-def _block(label: str, value) -> rx.Component:
-    """Label di atas, teks panjang di bawah (hipotesis, parameter, aturan risiko)."""
-    return rx.box(
-        rx.text(label, size="1", color_scheme="gray"),
-        rx.text(value, size="1", weight="medium", style={"overflow_wrap": "anywhere"}),
-        width="100%",
-    )
-
-
-def _note(text) -> rx.Component:
-    return rx.text(text, size="1", color_scheme="gray")
-
-
-def _badge(text, scheme: str) -> rx.Component:
-    return rx.badge(text, color_scheme=scheme, variant="soft", radius="full")
-
-
 def _verdict(text) -> rx.Component:
     """Putusan checklist yang tersimpan. Bukan rekomendasi."""
     return rx.match(
@@ -109,25 +51,6 @@ def _status(text) -> rx.Component:
 def _share(text, opacity, wrap: bool = False) -> rx.Component:
     """Teks persentase: satu warna, kecerahan mengikuti besar angka (tertinggi paling terang)."""
     return rx.el.span(text, style={"opacity": opacity, "white_space": "normal" if wrap else "nowrap"})
-
-
-def _table(headers: list[str], rows, line, empty: str, max_height: str = "420px") -> rx.Component:
-    return rx.cond(
-        rows.length() > 0,
-        rx.box(
-            rx.table.root(
-                rx.table.header(rx.table.row(*[rx.table.column_header_cell(text) for text in headers])),
-                rx.table.body(rx.foreach(rows, line)),
-                size="1",
-                variant="surface",
-                width="100%",
-            ),
-            max_height=max_height,
-            overflow="auto",
-            width="100%",
-        ),
-        _note(empty),
-    )
 
 
 def _picker(label: str, value, on_change) -> rx.Component:
@@ -888,10 +811,11 @@ def _panel_strategy() -> rx.Component:
             rx.box(
                 rx.match(
                     S.Sub_Tab,
-                    (SUB_TABS[1], _detail_tab()),
-                    (SUB_TABS[2], _compare_tab()),
-                    (SUB_TABS[3], _method_tab()),
-                    (SUB_TABS[4], _portfolio_tab()),
+                    ("Detail", _detail_tab()),
+                    ("Simulasi", sim_tab()),
+                    ("Bandingkan", _compare_tab()),
+                    ("Metode", _method_tab()),
+                    ("Portofolio", _portfolio_tab()),
                     _list_tab(),
                 ),
                 padding="12px",

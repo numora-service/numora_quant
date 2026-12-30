@@ -340,3 +340,79 @@ def test_the_same_list_object_is_cleaned_once_until_it_grows(monkeypatch):
     assert len(calls) == 3
     profiles(iter(rows))  # bukan daftar: selalu dibersihkan
     assert len(calls) == 4
+
+
+# ---------------------------------------------------------------------- profil rentang bebas
+def ranged(rows, start_minute, end_minute, **kwargs):
+    kwargs.setdefault("symbol", "BTCUSDT")
+    kwargs.setdefault("ticks_per_row", 10)
+    return lp.range_profile(rows, start_ms=T0 + start_minute * MINUTE, end_ms=T0 + end_minute * MINUTE, **kwargs)
+
+
+def test_a_range_covering_one_whole_day_equals_that_days_profile():
+    rows = walk(0, 2 * 1440)
+    (first, _second) = profiles(rows, ticks_per_row=100)
+    whole = ranged(rows, 0, 1440, ticks_per_row=100)
+    for key in ("prices", "tpo", "vp", "vp_bull", "vp_bear", "tpo_poc", "tpo_vah", "tpo_val", "vp_poc", "vp_vah"):
+        assert whole[key] == first[key], key
+    assert whole["parts"] == 1 and whole["bars"] == 1440 and not whole["partial"] and not whole["developing"]
+    assert whole["first_ms"] == T0 and whole["last_ms"] == T0 + 1439 * MINUTE and whole["row_size"] == 10
+
+
+def test_a_range_only_counts_candles_inside_it():
+    rows = walk(0, 600)
+    inside = ranged(rows, 120, 300)
+    alone = ranged(rows[120:300], 0, 600)
+    assert inside["prices"] == alone["prices"] and inside["vp"] == alone["vp"] and inside["tpo"] == alone["tpo"]
+    assert inside["bars"] == 180 and inside["first_ms"] == T0 + 120 * MINUTE
+    assert sum(inside["vp"]) == pytest.approx(sum(row["volume"] for row in rows[120:300]), rel=1e-6)
+    assert inside["high"] == max(row["high"] for row in rows[120:300])
+    assert inside["low"] == min(row["low"] for row in rows[120:300])
+
+
+def test_a_range_longer_than_a_day_adds_up_its_24_hour_parts():
+    rows = walk(0, 3 * 1440)
+    start, end = 600, 600 + 2 * 1440 + 300  # tiga potong: 24 jam, 24 jam, 5 jam
+    merged = ranged(rows, start, end, ticks_per_row=100)
+    parts = [ranged(rows, start + k * 1440, min(start + (k + 1) * 1440, end), ticks_per_row=100) for k in range(3)]
+    assert merged["parts"] == 3 and merged["bars"] == end - start
+    volume = {}
+    letters = {}
+    for part in parts:
+        for price, vol, tpo in zip(part["prices"], part["vp"], part["tpo"], strict=True):
+            volume[price] = volume.get(price, 0.0) + vol
+            letters[price] = letters.get(price, 0) + tpo
+    assert merged["prices"] == sorted(volume)
+    assert merged["vp"] == pytest.approx([volume[price] for price in merged["prices"]], abs=1e-5)
+    assert merged["tpo"] == [letters[price] for price in merged["prices"]]
+    assert merged["high"] == max(part["high"] for part in parts)
+    assert merged["low"] == min(part["low"] for part in parts)
+    top = max(merged["vp"])
+    assert merged["vp"][merged["prices"].index(merged["vp_poc"])] == top
+    assert merged["vp_val"] <= merged["vp_poc"] <= merged["vp_vah"]
+    assert merged["tpo_val"] <= merged["tpo_poc"] <= merged["tpo_vah"]
+    inside = sum(
+        vol
+        for price, vol in zip(merged["prices"], merged["vp"], strict=True)
+        if merged["vp_val"] <= price <= merged["vp_vah"]
+    )
+    assert inside >= 0.70 * sum(merged["vp"]) - 1e-6  # value area memuat paling sedikit 70% volume
+
+
+def test_range_flags_holes_and_refuses_bad_input():
+    rows = walk(0, 300)
+    holed = rows[:100] + rows[140:]
+    assert ranged(holed, 0, 300)["partial"] and not ranged(rows, 0, 300)["partial"]
+    assert ranged(rows, 500, 900) is None and ranged(rows, 299, 400) is None  # kurang dari 2 candle dasar
+    with pytest.raises(lp.ProfileError, match="sesudah awalnya"):
+        ranged(rows, 100, 100)
+    with pytest.raises(lp.ProfileError, match="paling panjang"):
+        ranged(rows, 0, (lp.MAX_RANGE_DAYS + 1) * 1440)
+    for bad in (0, 101, 70.0, True, "70"):
+        with pytest.raises(lp.ProfileError, match="Value area"):
+            ranged(rows, 0, 300, va_percent=bad)
+    with pytest.raises(lp.ProfileError, match="isi minimal 10"):
+        ranged(rows, 0, 300, ticks_per_row=5)
+    wide = [bar(0, 48_000, 48_010, 47_990, 48_000), bar(1, 48_000, 48_000 + lp.MAX_ROWS_PER_DAY + 50, 47_990, 48_000)]
+    with pytest.raises(lp.ProfileError, match="Perbesar angkanya"):
+        ranged(wide, 0, 10)

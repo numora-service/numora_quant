@@ -1,0 +1,185 @@
+"""Tes katalog indikator chart simulasi: daftar, pemeriksaan angka, dan nilai garis terhadap hitungan manual."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
+from numora_quant._quant_core_calculation._2_strategy.strategies import STRATEGY_REGISTRY
+
+HOUR = 3_600_000
+T0 = 1_704_067_200_000  # 2024-01-01 00:00 UTC = awal session (08.00 WITA)
+
+
+def bars(n: int = 400, seed: int = 5) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    close = 30_000.0 + np.cumsum(rng.normal(0, 40, n))
+    open_ = np.r_[close[0], close[:-1]]
+    volume = rng.uniform(1, 9, n)
+    return pd.DataFrame(
+        {
+            "open_time": T0 + np.arange(n, dtype="int64") * HOUR,
+            "open": open_,
+            "high": np.maximum(open_, close) + rng.uniform(0, 20, n),
+            "low": np.minimum(open_, close) - rng.uniform(0, 20, n),
+            "close": close,
+            "volume": volume,
+            "taker_buy_base": volume * rng.uniform(0.2, 0.8, n),
+        }
+    )
+
+
+def test_every_indicator_explains_itself_and_sits_in_a_known_group():
+    assert len(ci.CATALOG) >= 15
+    for key, indicator in ci.CATALOG.items():
+        assert indicator.key == key and indicator.group in ci.GROUPS
+        assert indicator.name and indicator.use and indicator.read and indicator.limits, key
+        assert (indicator.function is not None) == (indicator.kind == ci.KIND_LINES), key
+        indicator.clean()  # angka bawaan lolos batasnya sendiri
+        assert indicator.label(indicator.defaults()).startswith(indicator.name)
+    assert {"vp", "tpo", "range", "delta", "volume", "aggression", "strategy"} <= set(ci.CATALOG)
+
+
+def test_listing_is_grouped_and_searchable():
+    rows = ci.listing()
+    assert [row["key"] for row in rows] == [
+        row["key"] for row in sorted(rows, key=lambda r: ci.GROUPS.index(r["group"]))
+    ]
+    assert len(rows) == len(ci.CATALOG)
+    assert {row["key"] for row in ci.listing("profil")} >= {"vp", "tpo", "range"}
+    assert [row["key"] for row in ci.listing("  BOLLINGER ")] == ["bollinger"]
+    assert ci.listing("tidak-ada-indikator-ini") == []
+    assert {row["where"] for row in rows} == {"di atas candle", "panel sendiri"}
+
+
+def test_register_rejects_duplicates_and_unknown_groups():
+    ema = ci.get("ema")
+    with pytest.raises(ValueError, match="sudah terdaftar"):
+        ci.register(ema)
+    with pytest.raises(ci.IndicatorError):
+        ci.get("tidak_ada")
+    with pytest.raises(ci.IndicatorError):
+        ci.get(None)
+    assert "ema" in ci.CATALOG and ci.CATALOG["ema"] is ema
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"period": "abc"}, "angka"),
+        ({"period": "2,5"}, "bilangan bulat"),
+        ({"period": "0"}, "antara"),
+        ({"period": str(ci.MAX_PERIOD + 1)}, "antara"),
+        ({"period": True}, "angka"),
+        ({"period": "nan"}, "angka"),
+    ],
+)
+def test_clean_rejects_bad_numbers_with_a_message(values, message):
+    with pytest.raises(ci.IndicatorError, match=message):
+        ci.get("ema").clean(values)
+
+
+def test_clean_accepts_text_decimal_comma_switches_and_ignores_unknown_keys():
+    assert ci.get("ema").clean({"period": " 50 ", "lama": 3}) == {"period": 50}
+    assert ci.get("bollinger").clean({"num_dev": "2,5"}) == {"period": 20, "num_dev": 2.5}
+    profile = ci.get("range").clean({"vp": "0", "tpo": "1", "levels": False})
+    assert profile["vp"] is False and profile["tpo"] is True and profile["levels"] is False
+    with pytest.raises(ci.IndicatorError, match="nyala atau mati"):
+        ci.get("range").clean({"vp": "mungkin"})
+    assert ci.get("aggression").label({"lookback": 100, "spike_threshold": 2.5}) == "Aggression z-score 100"
+    levels = ci.get("aggression").level_lines({"lookback": 100, "spike_threshold": 2.5})
+    assert [level.value for level in levels] == [0.0, 2.5, -2.5]
+
+
+def test_lines_match_manual_values_and_have_the_length_of_the_table():
+    frame = bars()
+    close = frame["close"]
+    ema = ci.compute("ema", frame, {"period": 20})
+    (ema_line,) = ema.values()
+    assert ema_line.to_numpy() == pytest.approx(close.ewm(span=20, adjust=False).mean().to_numpy())
+    (sma_line,) = ci.compute("sma", frame, {"period": 10}).values()
+    assert sma_line.iloc[9:].to_numpy() == pytest.approx(close.rolling(10).mean().iloc[9:].to_numpy())
+    assert sma_line.iloc[:9].isna().all()
+    (momentum,) = ci.compute("momentum", frame, {"lookback": 24}).values()
+    assert momentum.iloc[30] == pytest.approx((close.iloc[30] / close.iloc[6] - 1) * 100)
+    for key, indicator in ci.CATALOG.items():
+        if indicator.kind != ci.KIND_LINES:
+            with pytest.raises(ci.IndicatorError):
+                ci.compute(key, frame, indicator.defaults())
+            continue
+        lines = ci.compute(key, frame, indicator.defaults())
+        assert lines and all(len(series) == len(frame) for series in lines.values()), key
+        assert indicator.warmup(indicator.defaults()) >= 0
+
+
+def test_lines_never_use_later_candles():
+    """Nilai di candle t tidak berubah bila candle sesudah t dibuang: tidak ada garis yang melihat ke depan."""
+    frame = bars(300)
+    cut = 220
+    for key, indicator in ci.CATALOG.items():
+        if indicator.kind != ci.KIND_LINES:
+            continue
+        params = indicator.clean({"median": True} if key == "session_levels" else None)
+        whole = ci.compute(key, frame, params)
+        early = ci.compute(key, frame.iloc[:cut].copy(), params)
+        for name, series in early.items():
+            np.testing.assert_allclose(
+                series.to_numpy(dtype=float),
+                whole[name].iloc[:cut].to_numpy(dtype=float),
+                rtol=1e-9,
+                atol=1e-9,
+                equal_nan=True,
+                err_msg=f"{key} / {name}",
+            )
+
+
+def test_vwap_restarts_each_session_and_session_levels_come_from_yesterday():
+    frame = bars(72)
+    typical = (frame["high"] + frame["low"] + frame["close"]) / 3
+    vwap = ci.compute("vwap", frame, ci.get("vwap").defaults())["VWAP"]
+    assert vwap.iloc[0] == pytest.approx(typical.iloc[0])
+    assert vwap.iloc[24] == pytest.approx(typical.iloc[24])  # candle pertama hari kedua
+    day_two = slice(24, 30)
+    expected = (typical[day_two] * frame["volume"][day_two]).sum() / frame["volume"][day_two].sum()
+    assert vwap.iloc[29] == pytest.approx(expected)
+    levels = ci.compute("session_levels", frame, {"median": True})
+    by_name = {name.lower(): series for name, series in levels.items()}
+    high = next(series for name, series in by_name.items() if "high" in name)
+    low = next(series for name, series in by_name.items() if "low" in name)
+    median = next(series for name, series in by_name.items() if "median" in name)
+    assert high.iloc[:24].isna().all()  # hari pertama: tidak ada session kemarin
+    assert high.iloc[30] == pytest.approx(frame["high"].iloc[:24].max())
+    assert low.iloc[47] == pytest.approx(frame["low"].iloc[:24].min())
+    run_high, run_low = frame["high"].iloc[24:31].max(), frame["low"].iloc[24:31].min()
+    assert median.iloc[30] == pytest.approx((run_high - run_low) / 2 + run_low)  # (High - Low) / 2 + Low
+
+
+def test_aggression_is_empty_without_the_taker_column():
+    frame = bars().drop(columns=["taker_buy_base"])
+    lines = ci.compute("aggression", frame, ci.get("aggression").defaults())
+    assert all(series.isna().all() for series in lines.values())
+
+
+def test_strategy_lines_agree_with_the_signals_they_explain():
+    """Garis Donchian = batas yang dipakai sinyal: masuk LONG persis saat close menembus garis masuk LONG."""
+    frame = bars(500, seed=9)
+    spec = STRATEGY_REGISTRY["donchian_breakout"]
+    lines = spec.chart_lines(frame)
+    signals = spec.signals(frame)
+    upper = next(series for name, series in lines.items() if name.startswith("Masuk LONG"))
+    lower = next(series for name, series in lines.items() if name.startswith("Masuk SHORT"))
+    longs = signals.index[signals["side"] > 0]
+    shorts = signals.index[signals["side"] < 0]
+    assert len(longs) and len(shorts)
+    assert (frame.loc[longs, "close"] > upper.loc[longs]).all()
+    assert (frame.loc[shorts, "close"] < lower.loc[shorts]).all()
+    entry = int(spec.defaults["entry_period"])
+    assert upper.iloc[entry + 3] == pytest.approx(frame["high"].iloc[3 : entry + 3].max())  # tanpa candle itu sendiri
+
+    tsmom = STRATEGY_REGISTRY["tsmom"]
+    (reference,) = tsmom.chart_lines(frame, {"lookback": 24}).values()
+    assert reference.iloc[40] == pytest.approx(frame["close"].iloc[16])
+    assert STRATEGY_REGISTRY["random_entry"].chart_lines(frame) == {}
+    assert set(STRATEGY_REGISTRY["meta_donchian"].chart_lines(frame)) == set(lines)

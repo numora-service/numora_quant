@@ -1,0 +1,908 @@
+"""Data untuk sub-tab Simulasi di halaman Strategy: trade yang SUDAH tercatat digambar di atas candle.
+
+Modul ini penampil. Ia tidak menjalankan backtest, tidak menulis ke test tracker, dan tidak mengubah arsip:
+
+- Trade dibaca dari arsip pengujian (`research/runs/<nomor>/trades.parquet`), yaitu trade yang sama persis dengan
+  yang menghasilkan angka di sub-tab Detail.
+- Candle dibaca dari store 1 menit lalu digabung ke timeframe pengujian. Jendela candle dibatasi rentang data
+  catatan itu (`data_start` sampai `data_end`) dan pembacaan melewati `check_range`, jadi holdout tidak tersentuh.
+- Indikator (`_2_strategy/chart_indicators.py`) dan garis strategi (`StrategySpec.plots`) hanya digambar. Mengubah
+  periode indikator tidak mengubah satu pun trade dan bukan pengujian baru.
+
+Karena tidak ada strategi yang dijalankan dan tidak ada angka kinerja baru yang dihasilkan, membuka layar ini tidak
+menambah hitungan pengujian.
+
+Batasan yang perlu diketahui pembaca chart:
+
+- Harga masuk dan keluar di kotak trade adalah harga SETELAH slippage; hasil bersih sudah dikurangi fee dan funding.
+- Garis strategi pada walk-forward memakai parameter lipatan yang jendela ujinya memuat candle itu. Di batas
+  lipatan garis bisa melompat karena parameternya berganti.
+- Volume Profile dan TPO dihitung dari candle 1 menit lewat `Segmented_TPO` (lihat `live_profile.py`). Profil hari
+  terakhir di layar hanya memakai candle sampai tepi kanan layar.
+- Footprint tidak tersedia: data transaksi (aggTrades) hanya ada untuk beberapa hari.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import OrderedDict
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .._1_data_n_research.io.kline_store import read_klines
+from .._2_strategy import chart_indicators as ci
+from .._2_strategy.strategies import STRATEGY_REGISTRY, SignalError
+from .._4_execution_n_paper_trade import live_profile as lp
+from . import archive
+from . import strategy_view as stv
+from .bars import DEFAULT_DATA_DIR, BarError, normalize_bars, resample_minutes
+from .holdout import PROJECT_HOLDOUT, HoldoutError, check_range
+
+MINUTE_MS = 60_000
+DAY_MS = 86_400_000
+WITA_SECONDS = 8 * 3600
+DEFAULT_BARS = 300
+MIN_BARS = 50
+MAX_BARS = 2000
+MAX_WARMUP = 5000  # candle sebelum layar yang paling banyak ikut dihitung untuk indikator
+MAX_RANGES = 8
+PALETTE = ("#4c9aff", "#f5a623", "#b388ff", "#26c6da", "#ff7eb6", "#9ccc65", "#ffd54f", "#ff8a65")
+UP, DOWN, NEUTRAL = "#26a69a", "#ef5350", "#f5a623"
+STORE_TAKER = "taker_buy_base_asset_volume"
+NO_FOOTPRINT = "Footprint tidak tersedia di sini: data transaksi (aggTrades) hanya ada untuk beberapa hari."
+NOT_A_TEST = (
+    "Ini tampilan dari trade yang sudah tercatat. Tidak ada strategi yang dijalankan, jadi bukan pengujian baru dan "
+    "hitungan pengujian tidak bertambah."
+)
+
+Row = dict[str, Any]
+_MINUTES: OrderedDict[tuple[Any, ...], tuple[pd.DataFrame, list[Row]]] = OrderedDict()
+_MINUTES_MAX = 3
+_RUNS: OrderedDict[tuple[Any, ...], archive.RunArchive] = OrderedDict()
+_RUNS_MAX = 4
+
+
+class SimError(ValueError):
+    """Simulasi tidak bisa ditampilkan. Pesannya ditulis untuk pemilik dan ditampilkan apa adanya."""
+
+
+def clear_cache() -> None:
+    """Kosongkan ingatan candle dan arsip (dipakai tes)."""
+    _MINUTES.clear()
+    _RUNS.clear()
+
+
+# ---------------------------------------------------------------------- teks
+def _wita(ms: Any, *, seconds: bool = False) -> str:
+    if not isinstance(ms, (int, float, np.integer, np.floating)) or not math.isfinite(float(ms)):
+        return stv.EMPTY
+    moment = datetime.fromtimestamp(int(ms) / 1000, tz=UTC) + timedelta(seconds=WITA_SECONDS)
+    return moment.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+
+
+def _text_ms(text: Any) -> int | None:
+    """Teks waktu UTC di catatan (`YYYY-MM-DD HH:MM`) menjadi milidetik. None bila tidak dikenal."""
+    if not isinstance(text, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(text.strip())
+    except ValueError:
+        return None
+    moment = moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+    return int(moment.timestamp() * 1000)
+
+
+def _finite(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+# ---------------------------------------------------------------------- catatan dan arsip
+def sources(records: Iterable[Mapping[str, Any]], runs_root: str | Path | None = None) -> list[Row]:
+    """Catatan pengujian yang bisa digambar: backtest atau walk-forward yang arsip trade-nya ada. Terbaru dulu."""
+    root = runs_root or archive.DEFAULT_RUNS_ROOT
+    rows: list[Row] = []
+    for record in records:
+        key = record.get("id")
+        # Aturan yang sama dengan sub-tab Detail: catatan yang menyentuh holdout atau tanpa tanda holdout tidak tampil.
+        if not stv._is_result(record) or not isinstance(key, str):
+            continue
+        try:
+            if not archive.has_run(root, key):
+                continue
+        except (archive.ArchiveError, OSError, ValueError):
+            continue
+        rows.append(
+            {
+                "id": key,
+                "strategy": str(record.get("strategy", "")),
+                "label": (
+                    f"{key} · {record.get('strategy', '?')} · {stv.kind_text(record.get('kind'))} · "
+                    f"{stv.whole(record.get('n_trades'))} trade · {stv.timeframe_text(record)}"
+                ),
+            }
+        )
+    return rows[::-1]
+
+
+def _record(records: Iterable[Mapping[str, Any]], run_id: str) -> Mapping[str, Any]:
+    for record in records:
+        if record.get("id") == run_id:
+            return record
+    raise SimError(f"Catatan {run_id} tidak ada di test tracker.")
+
+
+def _run(record: Mapping[str, Any], runs_root: str | Path | None) -> archive.RunArchive:
+    root = Path(runs_root or archive.DEFAULT_RUNS_ROOT)
+    key = str(record.get("id"))
+    try:
+        stamp = (root / key / archive.META_FILE).stat().st_mtime_ns
+    except OSError:
+        raise SimError(
+            f"Arsip untuk catatan {key} belum ada. Buat dengan: python scripts/run_backtest.py --rearchive {key}"
+        ) from None
+    cache_key = (str(root), key, stamp)
+    run = _RUNS.get(cache_key)
+    if run is None:
+        try:
+            run = archive.load_run(root, key)
+        except archive.ArchiveError as exc:
+            raise SimError(f"Arsip {key} tidak bisa dibaca: {exc}") from exc
+        if archive.check_against_record(run.meta, record):
+            raise SimError(f"Arsip {key} tidak cocok dengan catatan pengujian. Periksa kembali arsipnya.")
+        _RUNS[cache_key] = run
+        while len(_RUNS) > _RUNS_MAX:
+            _RUNS.popitem(last=False)
+    else:
+        _RUNS.move_to_end(cache_key)
+    return run
+
+
+def _trades(run: archive.RunArchive) -> pd.DataFrame:
+    """Trade arsip urut waktu masuk, diberi nomor 1..N (kolom `no`)."""
+    trades = run.trades.sort_values(["entry_time", "exit_time"], kind="stable").reset_index(drop=True)
+    trades.insert(0, "no", np.arange(1, len(trades) + 1))
+    return trades
+
+
+def trade_at(records: Iterable[Mapping[str, Any]], run_id: str, date_text: str, runs_root: Any = None) -> int:
+    """Nomor trade pertama yang masuk pada atau sesudah tanggal WITA `YYYY-MM-DD` (boleh dengan `HH:MM`).
+
+    Raises:
+        SimError: Tanggal tidak dikenal, atau tidak ada trade sesudahnya.
+    """
+    try:
+        moment = datetime.fromisoformat(date_text.strip())
+    except (ValueError, AttributeError):
+        raise SimError("Tanggal ditulis YYYY-MM-DD, mis. 2024-03-15.") from None
+    target = int((moment.replace(tzinfo=UTC) - timedelta(seconds=WITA_SECONDS)).timestamp() * 1000)
+    trades = _trades(_run(_record(records, run_id), runs_root))
+    later = trades.loc[trades["entry_time"] >= target, "no"]
+    if later.empty:
+        raise SimError("Tidak ada trade pada atau sesudah tanggal itu di catatan ini.")
+    return int(later.iloc[0])
+
+
+# ---------------------------------------------------------------------- candle
+def _minutes(
+    symbol: str, market: str, start_ms: int, end_ms: int, data_dir: str | Path | None
+) -> tuple[pd.DataFrame, list[Row]]:
+    """Candle 1 menit `[start_ms, end_ms)` (batas hari UTC) dan bentuk barisnya untuk profil. Holdout ditolak."""
+    folder = Path(data_dir or DEFAULT_DATA_DIR)
+    key = (str(folder), symbol, market, start_ms, end_ms)
+    held = _MINUTES.get(key)
+    if held is not None:
+        _MINUTES.move_to_end(key)
+        return held
+    try:
+        check_range(start_ms, end_ms, PROJECT_HOLDOUT, None)
+    except HoldoutError as exc:
+        raise SimError(f"Rentang candle menyentuh holdout ({PROJECT_HOLDOUT.label}); tidak dibaca.") from exc
+    lo = pd.Timestamp(start_ms, unit="ms", tz="UTC")
+    hi = pd.Timestamp(end_ms - 1, unit="ms", tz="UTC")
+    raw = read_klines(folder, symbol, "1m", lo, hi, derivative=market)
+    if raw.empty:
+        raise SimError(
+            f"Candle 1 menit {symbol} ({market}) untuk {lo.date()} sampai {hi.date()} tidak ada di store. Unduh dulu "
+            "lewat tab Download (data publik, tanpa API key)."
+        )
+    if STORE_TAKER in raw.columns:
+        raw = raw.rename(columns={STORE_TAKER: "taker_buy_base"})
+    try:
+        frame = normalize_bars(raw)
+    except BarError as exc:
+        raise SimError(f"Candle di store tidak bisa dipakai: {exc}") from exc
+    rows: list[Row] = frame.to_dict("records")
+    _MINUTES[key] = (frame, rows)
+    while len(_MINUTES) > _MINUTES_MAX:
+        _MINUTES.popitem(last=False)
+    return frame, rows
+
+
+# ---------------------------------------------------------------------- setting
+def default_active(strategy: str) -> list[Row]:
+    """Indikator yang terpasang saat catatan dibuka: garis strategi (bila ada), volume, dan Volume Profile harian."""
+    active: list[Row] = []
+    spec = STRATEGY_REGISTRY.get(strategy)
+    if spec is not None and spec.plots is not None:
+        active.append(new_item("strategy", active))
+    active.append(new_item("volume", active))
+    active.append(new_item("vp", active))
+    return active
+
+
+def new_item(key: str, active: Iterable[Mapping[str, Any]], values: Mapping[str, Any] | None = None) -> Row:
+    """Satu indikator terpasang dengan nomor unik. Angka diperiksa terhadap batas katalog.
+
+    Raises:
+        IndicatorError: Indikator tidak dikenal, angkanya salah, atau hanya boleh dipasang sekali dan sudah ada.
+    """
+    indicator = ci.get(key)
+    existing = list(active)
+    if indicator.single and any(item.get("key") == key for item in existing):
+        raise ci.IndicatorError(f"{indicator.name} sudah terpasang.")
+    used = {int(str(item.get("id", "i0"))[1:]) for item in existing if str(item.get("id", "")).startswith("i")}
+    number = 1
+    while number in used:
+        number += 1
+    return {"id": f"i{number}", "key": key, "params": indicator.clean(values), "visible": True}
+
+
+def with_params(active: Iterable[Mapping[str, Any]], item_id: str, values: Mapping[str, Any]) -> list[Row]:
+    """Salinan daftar terpasang dengan angka indikator `item_id` diganti (diperiksa dulu)."""
+    out: list[Row] = []
+    for item in active:
+        row = dict(item)
+        if row["id"] == item_id:
+            extra = {name: row["params"][name] for name in ("from_ms", "to_ms") if name in row["params"]}
+            row["params"] = {**ci.get(row["key"]).clean(values), **extra}
+        out.append(row)
+    return out
+
+
+def place_range(active: Iterable[Mapping[str, Any]], item_id: str | None, from_ms: int, to_ms: int) -> list[Row]:
+    """Salinan daftar terpasang dengan satu profil rentang ditaruh di `[from_ms, to_ms]` (waktu buka candle, UTC).
+
+    `item_id` kosong = rentang baru (angka bawaan); selain itu rentang `item_id` dipindah dan angkanya tetap.
+
+    Raises:
+        IndicatorError: Rentang terbalik, `item_id` bukan profil rentang, atau sudah ada `MAX_RANGES` rentang.
+    """
+    if (
+        isinstance(from_ms, bool)
+        or isinstance(to_ms, bool)
+        or not isinstance(from_ms, int)
+        or not isinstance(to_ms, int)
+    ):
+        raise ci.IndicatorError("Rentang tidak terbaca.")
+    if to_ms <= from_ms:
+        raise ci.IndicatorError("Rentang perlu paling sedikit dua candle: seret dari candle awal ke candle akhir.")
+    items = [dict(item) for item in active]
+    if not item_id:
+        if sum(1 for item in items if item.get("key") == "range") >= MAX_RANGES:
+            raise ci.IndicatorError(f"Paling banyak {MAX_RANGES} profil rentang. Hapus satu dulu.")
+        fresh = new_item("range", items)
+        fresh["params"] = {**fresh["params"], "from_ms": from_ms, "to_ms": to_ms}
+        return [*items, fresh]
+    for item in items:
+        if item.get("id") == item_id and item.get("key") == "range":
+            item["params"] = {**item["params"], "from_ms": from_ms, "to_ms": to_ms}
+            return items
+    raise ci.IndicatorError("Profil rentang itu sudah tidak terpasang.")
+
+
+def about(key: str) -> dict[str, str]:
+    """Teks penjelasan satu indikator untuk panel setting: nama, kegunaan, cara baca, batasan."""
+    indicator = ci.get(key)
+    return {"name": indicator.name, "use": indicator.use, "read": indicator.read, "limits": indicator.limits}
+
+
+def edit_fields(item: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Baris isian panel setting untuk satu indikator terpasang."""
+    indicator = ci.get(item["key"])
+    fields = []
+    for spec in indicator.params:
+        value = item["params"].get(spec.key, spec.default)
+        if spec.kind == ci.BOOL:
+            text = "1" if value else "0"
+        else:
+            text = f"{value:g}".replace(".", ",") if isinstance(value, float) else str(value)
+        fields.append({"key": spec.key, "label": spec.label, "value": text, "kind": spec.kind, "hint": spec.hint})
+    return fields
+
+
+# ---------------------------------------------------------------------- jendela
+def _span(record: Mapping[str, Any]) -> tuple[int, int]:
+    """Rentang data catatan `[awal, akhir)` dalam milidetik, dipotong supaya tidak menyentuh holdout."""
+    start, end = _text_ms(record.get("data_start")), _text_ms(record.get("data_end"))
+    if start is None or end is None or end <= start:
+        raise SimError("Catatan ini tidak menyimpan rentang data yang bisa dibaca.")
+    if PROJECT_HOLDOUT.overlaps(start, end):
+        if start >= PROJECT_HOLDOUT.start_ms:
+            raise SimError(f"Catatan ini memakai holdout ({PROJECT_HOLDOUT.label}); tidak ditampilkan di sini.")
+        end = PROJECT_HOLDOUT.start_ms
+    return start, end
+
+
+def _window(trade: Mapping[str, Any], bars: int, tf_ms: int, span: tuple[int, int]) -> tuple[int, int]:
+    """Jendela `bars` candle dengan trade di tengah, digeser masuk ke rentang data catatan."""
+    centre = (int(trade["entry_time"]) + int(trade["exit_time"])) // 2
+    start = (centre - bars * tf_ms // 2) // tf_ms * tf_ms
+    lo = -(-span[0] // tf_ms) * tf_ms
+    hi = span[1] // tf_ms * tf_ms
+    start = max(lo, min(start, hi - bars * tf_ms))
+    return start, min(start + bars * tf_ms, hi)
+
+
+def _fold_params(record: Mapping[str, Any], spec_defaults: Mapping[str, Any]) -> list[tuple[int, int, int, Row]]:
+    """Daftar `(awal_ms, akhir_ms, nomor_lipatan, parameter)`. Backtest biasa: satu isi untuk seluruh rentang."""
+    known = set(spec_defaults)
+    folds = record.get("folds")
+    if record.get("kind") == stv.KIND_WALK_FORWARD and isinstance(folds, list):
+        out: list[tuple[int, int, int, Row]] = []
+        for fold in folds:
+            if not isinstance(fold, Mapping) or not isinstance(fold.get("params"), Mapping):
+                continue
+            start, end = _text_ms(fold.get("test_start")), _text_ms(fold.get("test_end"))
+            if start is None or end is None:
+                continue
+            params = {name: value for name, value in fold["params"].items() if name in known}
+            out.append((start, end, int(fold.get("fold", len(out))), params))
+        return out
+    plain = record.get("params")
+    if not isinstance(plain, Mapping) or any(isinstance(value, (list, tuple, dict)) for value in plain.values()):
+        return []
+    return [(-(2**62), 2**62, -1, {name: value for name, value in plain.items() if name in known})]
+
+
+def _numbers(params: Mapping[str, Any]) -> int:
+    """Perkiraan riwayat yang dibutuhkan garis strategi: bilangan bulat terbesar di parameternya, ditambah 2."""
+    periods = [value for value in params.values() if isinstance(value, int) and not isinstance(value, bool)]
+    return min(max(periods, default=0) + 2, MAX_WARMUP)
+
+
+# ---------------------------------------------------------------------- isi chart
+def _points(times: np.ndarray, series: pd.Series, keep: np.ndarray) -> list[Row]:
+    """Titik garis untuk chart. Nilai kosong dikirim tanpa `value`, supaya garis terputus di situ."""
+    values = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)[keep]
+    out: list[Row] = []
+    for time, value in zip(times, values, strict=True):
+        if math.isfinite(value):
+            out.append({"time": int(time), "value": round(float(value), 6)})
+        else:
+            out.append({"time": int(time)})
+    return out
+
+
+def _strategy_color(name: str) -> str:
+    return UP if "LONG" in name else DOWN if "SHORT" in name else NEUTRAL
+
+
+def _strategy_lines(
+    record: Mapping[str, Any], frame: pd.DataFrame, keep: np.ndarray, times: np.ndarray, item_id: str
+) -> tuple[list[Row], str, str]:
+    """Garis strategi, disambung per lipatan. Mengembalikan `(garis, rincian, catatan)`."""
+    name = str(record.get("strategy", ""))
+    spec = STRATEGY_REGISTRY.get(name)
+    if spec is None:
+        return [], "", f"Strategi {name} tidak terdaftar di kode sekarang, jadi garisnya tidak bisa dihitung."
+    if spec.plots is None:
+        return [], "", f"Strategi {name} tidak punya garis di panel harga (mis. masuknya acak atau dari model)."
+    folds = _fold_params(record, spec.defaults)
+    if not folds:
+        return [], "", "Parameter yang dipakai pengujian ini tidak tercatat, jadi garis strategi tidak digambar."
+    open_ms = frame["open_time"].to_numpy(dtype="int64")
+    shown = open_ms[keep]
+    stitched: list[np.ndarray] = []
+    titles: list[str] = []
+    used: list[str] = []
+    cache: dict[str, dict[str, pd.Series]] = {}
+    for start, end, number, params in folds:
+        inside = (shown >= start) & (shown < end)
+        if not inside.any():
+            continue
+        token = repr(sorted(params.items()))
+        if token not in cache:
+            try:
+                cache[token] = spec.chart_lines(frame, params)
+            except (SignalError, KeyError, ValueError, TypeError) as exc:
+                return [], "", f"Garis strategi tidak bisa dihitung: {exc}"
+        lines = cache[token]
+        if not stitched:
+            stitched = [np.full(len(shown), np.nan) for _ in lines]
+            titles = list(lines)
+        for index, series in enumerate(lines.values()):
+            if index < len(stitched):
+                stitched[index][inside] = series.to_numpy(dtype=float)[keep][inside]
+        label = stv.params_text(params)
+        used.append(label if number < 0 else f"lipatan {number}: {label}")
+    if not stitched:
+        return [], "", "Candle di layar ini di luar semua jendela uji, jadi garis strategi tidak digambar."
+    overlays = [
+        {
+            "id": f"{item_id}-{index}",
+            "group": item_id,
+            "name": title.split(":")[0],
+            "title": "",
+            "pane": 0,
+            "color": _strategy_color(title),
+            "dashed": title.startswith("Keluar"),
+            "width": 1 if title.startswith("Keluar") else 2,
+            "data": _points(times, pd.Series(values), np.ones(len(values), dtype=bool)),
+        }
+        for index, (title, values) in enumerate(zip(titles, stitched, strict=True))
+    ]
+    note = "Parameter berganti di batas lipatan; garis bisa melompat di sana." if len(used) > 1 else ""
+    return overlays, "; ".join(used), note
+
+
+def _trade_rows(trades: pd.DataFrame, start_ms: int, end_ms: int, tf_ms: int, times: list[int]) -> list[Row]:
+    """Trade yang bersinggungan dengan jendela, dengan waktu candle masuk dan keluar yang ada di chart."""
+    if not times:
+        return []
+    first, last = times[0], times[-1]
+    known = set(times)
+    out: list[Row] = []
+    inside = trades[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms)]
+    for trade in inside.to_dict("records"):
+        entry_bar = int(trade["entry_time"]) // tf_ms * tf_ms
+        exit_bar = int(trade["exit_time"]) // tf_ms * tf_ms
+        left, right = max(entry_bar, first), min(exit_bar, last)
+        if left not in known or right not in known:  # candle itu tidak ada di store (lubang data)
+            left = min(times, key=lambda time: abs(time - left))
+            right = min(times, key=lambda time: abs(time - right))
+        out.append({**trade, "entry_bar": entry_bar, "exit_bar": exit_bar, "left": left, "right": right})
+    return out
+
+
+def _result_text(trade: Mapping[str, Any]) -> str:
+    net, r = _finite(trade.get("net_pnl")), _finite(trade.get("r_multiple"))
+    text = f"{stv.num(net, 2, signed=True)} USDT"
+    return text if r is None else f"{text} · {stv.num(r, 2, signed=True)}R"
+
+
+def _boxes(rows: list[Row]) -> list[Row]:
+    boxes = []
+    for trade in rows:
+        net = _finite(trade.get("net_pnl")) or 0.0
+        boxes.append(
+            {
+                "no": int(trade["no"]),
+                "side": str(trade["side"]),
+                "from": trade["left"] // 1000,
+                "to": trade["right"] // 1000,
+                "open_left": trade["entry_bar"] < trade["left"],
+                "open_right": trade["exit_bar"] > trade["right"],
+                "entry": _finite(trade.get("entry_price")),
+                "exit": _finite(trade.get("exit_price")),
+                "stop": _finite(trade.get("stop")),
+                "take_profit": _finite(trade.get("take_profit")),
+                "win": net > 0,
+                "text": _result_text(trade),
+                "info": (
+                    f"Trade #{int(trade['no'])} {trade['side']}   masuk {stv.num(trade.get('entry_price'), 1)}   "
+                    f"keluar {stv.num(trade.get('exit_price'), 1)} ({trade.get('exit_reason', '?')})   "
+                    f"stop {stv.num(trade.get('stop'), 1)}   bersih {_result_text(trade)}"
+                ),
+            }
+        )
+    return boxes
+
+
+def _markers(rows: list[Row]) -> list[Row]:
+    marks = []
+    for trade in rows:
+        if trade["entry_bar"] >= trade["left"]:
+            marks.append(
+                {"time": trade["left"] // 1000, "side": trade["side"], "kind": "entry", "text": f"#{int(trade['no'])}"}
+            )
+        if trade["exit_bar"] <= trade["right"]:
+            r = _finite(trade.get("r_multiple"))
+            text = str(trade.get("exit_reason", "")) + ("" if r is None else f" {stv.num(r, 1, signed=True)}R")
+            marks.append({"time": trade["right"] // 1000, "side": trade["side"], "kind": "exit", "text": text})
+    return sorted(marks, key=lambda mark: mark["time"])
+
+
+def _table(rows: list[Row], selected: int) -> list[dict[str, str]]:
+    table = []
+    for trade in rows:
+        fold = trade.get("fold")
+        table.append(
+            {
+                "no": str(int(trade["no"])),
+                "selected": "1" if int(trade["no"]) == selected else "0",
+                "side": str(trade["side"]),
+                "entry_time": _wita(trade["entry_time"]),
+                "entry": stv.num(trade.get("entry_price"), 1),
+                "exit_time": _wita(trade["exit_time"]),
+                "exit": stv.num(trade.get("exit_price"), 1),
+                "reason": str(trade.get("exit_reason", stv.EMPTY)),
+                "held": stv.whole(int(trade["bars_held"]))
+                if _finite(trade.get("bars_held")) is not None
+                else stv.EMPTY,
+                "net": stv.num(trade.get("net_pnl"), 2, signed=True),
+                "r": stv.num(trade.get("r_multiple"), 2, signed=True),
+                "cost": stv.num((_finite(trade.get("fees")) or 0.0) + (_finite(trade.get("slippage_cost")) or 0.0), 2),
+                "fold": stv.EMPTY if fold is None or _finite(fold) is None else str(int(fold)),
+            }
+        )
+    return table
+
+
+def _profile_entry(day: Mapping[str, Any], from_ms: int, to_ms: int, show: Mapping[str, bool], **extra: Any) -> Row:
+    keys = ("partial", "developing", "row_size", "prices", "tpo", "vp", "vp_bull", "vp_bear")
+    levels = ("tpo_poc", "tpo_vah", "tpo_val", "vp_poc", "vp_vah", "vp_val")
+    return {
+        "from": from_ms // 1000,
+        "to": to_ms // 1000,
+        "show": dict(show),
+        **{key: day[key] for key in (*keys, *levels)},
+        **extra,
+    }
+
+
+def _day_profiles(
+    rows: list[Row], symbol: str, times: list[int], tf_ms: int, end_ms: int, settings: Mapping[str, Mapping[str, Any]]
+) -> tuple[list[Row], list[str]]:
+    """Profil harian untuk hari yang punya candle di layar. `settings` = angka indikator `vp` dan/atau `tpo`."""
+    if not settings or not times:
+        return [], []
+    notes: list[str] = []
+    bounds: dict[int, tuple[int, int]] = {}
+    for time in times:
+        day = time // DAY_MS * DAY_MS
+        low, high = bounds.get(day, (time, time))
+        bounds[day] = (min(low, time), max(high, time))
+    if len(bounds) > lp.MAX_DAYS:
+        notes.append(
+            f"Profil harian hanya digambar untuk {lp.MAX_DAYS} hari terakhir di layar. Kurangi jumlah candle untuk "
+            "melihat hari yang lebih awal."
+        )
+    visible = [row for row in rows if times[0] // DAY_MS * DAY_MS <= row["open_time"] < end_ms]
+    same = len(settings) == 2 and all(
+        settings["vp"][name] == settings["tpo"][name] for name in ("ticks_per_row", "va_percent", "levels")
+    )
+    groups: list[tuple[Mapping[str, Any], dict[str, bool]]] = []
+    if same:
+        groups.append((settings["vp"], {"vp": True, "tpo": True, "both": True}))
+    else:
+        both = len(settings) == 2
+        for key, params in settings.items():
+            groups.append((params, {"vp": key == "vp", "tpo": key == "tpo", "both": both}))
+    entries: list[Row] = []
+    for params, show in groups:
+        days = lp.day_profiles(
+            visible,
+            symbol=symbol,
+            ticks_per_row=int(params["ticks_per_row"]),
+            va_percent=int(params["va_percent"]),
+            since_ms=times[0],
+        )
+        flags = {**show, "levels": bool(params["levels"])}
+        for profile in days:
+            if profile["day_ms"] not in bounds:
+                continue
+            low, high = bounds[profile["day_ms"]]
+            entries.append(_profile_entry(profile, low, high, flags))
+    return sorted(entries, key=lambda entry: entry["from"]), notes
+
+
+def _range_profile(
+    item: Mapping[str, Any], rows: list[Row], symbol: str, times: list[int], tf_ms: int, end_ms: int
+) -> tuple[Row | None, str]:
+    """Profil satu rentang. Mengembalikan `(isi untuk chart, keterangan)`; isi None bila tidak bisa digambar."""
+    params = item["params"]
+    start, last = int(params["from_ms"]), int(params["to_ms"])
+    label = f"{_wita(start)} sampai {_wita(last + tf_ms)} WITA"
+    if not times or last < times[0] or start > times[-1]:
+        return None, f"{label} (di luar layar)"
+    left, right = max(start, times[0]), min(last, times[-1])
+    stop = min(right + tf_ms, end_ms)
+    body: Row | None = lp.range_profile(
+        rows,
+        symbol=symbol,
+        start_ms=left,
+        end_ms=stop,
+        ticks_per_row=int(params["ticks_per_row"]),
+        va_percent=int(params["va_percent"]),
+    )
+    if body is None:
+        return None, f"{label} (candle 1 menit tidak cukup)"
+    show = {
+        "vp": bool(params["vp"]),
+        "tpo": bool(params["tpo"]),
+        "both": bool(params["vp"]) and bool(params["tpo"]),
+        "levels": bool(params["levels"]),
+    }
+    known = set(times)
+    if left not in known:
+        left = min(times, key=lambda time: abs(time - left))
+    if right not in known:
+        right = min(times, key=lambda time: abs(time - right))
+    entry = _profile_entry(body, left, right, show, id=item["id"], span=(right - left + tf_ms) // 1000, range=True)
+    parts = "" if body["parts"] == 1 else f" · gabungan {body['parts']} potong 24 jam"
+    cut = "" if (left, right) == (start, last) else " · terpotong tepi layar"
+    return entry, f"{label}{parts}{cut}"
+
+
+def build(
+    records: Iterable[Mapping[str, Any]],
+    run_id: str,
+    *,
+    trade_no: int = 1,
+    bars: int = DEFAULT_BARS,
+    active: Iterable[Mapping[str, Any]] = (),
+    wheel: bool = True,
+    runs_root: str | Path | None = None,
+    data_dir: str | Path | None = None,
+) -> Row:
+    """Semua yang dibutuhkan layar untuk satu jendela simulasi.
+
+    Args:
+        records: Catatan test tracker (`strategy_view.read_records`).
+        run_id: Nomor catatan yang arsipnya digambar.
+        trade_no: Nomor trade (1..N, urut waktu masuk) yang ditaruh di tengah layar.
+        bars: Jumlah candle di layar (`MIN_BARS` sampai `MAX_BARS`).
+        active: Indikator terpasang (`new_item`).
+        wheel: Roda mouse men-zoom chart.
+
+    Mengembalikan dict: `payload` (kiriman ke `NumoraLive.setData`), `head` (ringkasan teks), `legend` (baris
+    indikator di chart), `rows` (tabel trade di layar), `notes`, `trade_no`, `total`, `bars`.
+
+    Raises:
+        SimError: Catatan, arsip, atau candle tidak bisa dipakai. Pesannya untuk pemilik.
+    """
+    records = list(records)
+    record = _record(records, run_id)
+    minutes = record.get("timeframe_minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1:
+        raise SimError("Catatan ini tidak menyimpan timeframe yang bisa dibaca.")
+    symbol, market = str(record.get("symbol", "")), str(record.get("market", "futures"))
+    if isinstance(bars, bool) or not isinstance(bars, int) or not MIN_BARS <= bars <= MAX_BARS:
+        raise SimError(f"Jumlah candle diisi {MIN_BARS} sampai {MAX_BARS}.")
+    trades = _trades(_run(record, runs_root))
+    total = len(trades)
+    if total == 0:
+        raise SimError("Arsip catatan ini tidak berisi trade.")
+    if isinstance(trade_no, bool) or not isinstance(trade_no, int) or not 1 <= trade_no <= total:
+        raise SimError(f"Nomor trade diisi 1 sampai {total}.")
+    trade = trades.iloc[trade_no - 1].to_dict()
+    tf_ms = minutes * MINUTE_MS
+    start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
+
+    items = [dict(item) for item in active]
+    warmup = 0
+    for item in items:
+        indicator = ci.get(item["key"])
+        if indicator.kind == ci.KIND_LINES and item.get("visible", True):
+            warmup = max(warmup, int(indicator.warmup(item["params"])))
+    spec = STRATEGY_REGISTRY.get(str(record.get("strategy", "")))
+    if spec is not None and any(item["key"] == "strategy" and item.get("visible", True) for item in items):
+        for _, _, _, params in _fold_params(record, spec.defaults):
+            warmup = max(warmup, _numbers({**spec.defaults, **params}))
+    warmup = min(warmup, MAX_WARMUP)
+    load_start = (start_ms - warmup * tf_ms) // DAY_MS * DAY_MS - DAY_MS  # satu hari lebih: level session kemarin
+    load_end = -(-end_ms // DAY_MS) * DAY_MS
+    minute_frame, minute_rows = _minutes(symbol, market, load_start, load_end, data_dir)
+    frame, dropped = resample_minutes(minute_frame[minute_frame["open_time"] < end_ms], minutes)
+    open_ms = frame["open_time"].to_numpy(dtype="int64")
+    keep = (open_ms >= start_ms) & (open_ms < end_ms)
+    if not keep.any():
+        raise SimError("Tidak ada candle lengkap di jendela itu. Coba trade lain atau perbanyak jumlah candle.")
+    shown = frame.loc[keep]
+    times_ms = [int(value) for value in shown["open_time"]]
+    times = np.asarray(times_ms, dtype="int64") // 1000
+
+    has_taker = "taker_buy_base" in shown.columns
+    candles: list[Row] = []
+    for row in shown.to_dict("records"):
+        taker = _finite(row.get("taker_buy_base")) if has_taker else None
+        candles.append(
+            {
+                "time": int(row["open_time"]) // 1000,
+                "open": row["open"],
+                "high": row["high"],
+                "low": row["low"],
+                "close": row["close"],
+                "volume": round(float(row["volume"]), 6),
+                "delta": None if taker is None else round(2.0 * taker - float(row["volume"]), 6),
+            }
+        )
+
+    notes: list[str] = []
+    legend: list[Row] = []
+    overlays: list[Row] = []
+    ranges: list[Row] = []
+    profile_settings: dict[str, Mapping[str, Any]] = {}
+    options = {"volume": False, "delta": False, "markers": True, "lines": False, "equity": False, "wheel": bool(wheel)}
+    # Volume delta selalu menempati panel pertama di bawah harga (aturan chart); indikator berpanel sendiri sesudahnya.
+    delta_on = has_taker and any(item["key"] == "delta" and item.get("visible", True) for item in items)
+    pane = 1 if delta_on else 0
+    color_index = 0
+    for item in items:
+        indicator = ci.get(item["key"])
+        params = item["params"]
+        visible = bool(item.get("visible", True))
+        entry: Row = {
+            "id": item["id"],
+            "key": item["key"],
+            "title": indicator.label(params),
+            "detail": "",
+            "color": "#b2b5be",
+            "visible": visible,
+            "settings": bool(indicator.params),
+        }
+        legend.append(entry)
+        if indicator.kind == ci.KIND_SERIES:
+            if visible:
+                options[item["key"]] = True
+                if item["key"] == "delta" and not has_taker:
+                    entry["detail"] = "kolom taker buy tidak ada di candle store"
+                    options["delta"] = False
+            continue
+        if indicator.kind == ci.KIND_PROFILE:
+            entry["color"] = "#f5a623" if item["key"] == "tpo" else UP
+            if visible:
+                profile_settings[item["key"]] = params
+            continue
+        if indicator.kind == ci.KIND_RANGE:
+            entry["color"] = PALETTE[0]
+            try:
+                body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms)
+            except lp.ProfileError as exc:
+                body, detail = None, str(exc)
+            entry["detail"] = detail
+            bounds = {"id": item["id"], "from": int(params["from_ms"]) // 1000, "to": int(params["to_ms"]) // 1000}
+            if visible and body is not None:
+                ranges.append(body)
+            elif visible and int(params["to_ms"]) >= times_ms[0] and int(params["from_ms"]) <= times_ms[-1]:
+                ranges.append({**bounds, "from": body["from"] if body else bounds["from"], "empty": True})
+            continue
+        if indicator.kind == ci.KIND_STRATEGY:
+            entry["color"] = NEUTRAL
+            entry["title"] = f"Garis strategi {record.get('strategy', '')}"
+            if visible:
+                lines, detail, note = _strategy_lines(record, frame, keep, times, item["id"])
+                overlays.extend(lines)
+                entry["detail"] = detail or note
+                if detail and note:
+                    notes.append(note)
+            continue
+        color = PALETTE[color_index % len(PALETTE)]
+        color_index += 1
+        entry["color"] = color
+        if not visible:
+            continue
+        try:
+            computed = ci.compute(item["key"], frame, params)
+        except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
+            entry["detail"] = f"tidak bisa dihitung: {exc}"
+            continue
+        own = indicator.pane == ci.PANE_OWN
+        if own:
+            pane += 1
+        for index, (name, series) in enumerate(computed.items()):
+            overlays.append(
+                {
+                    "id": f"{item['id']}-{index}",
+                    "group": item["id"],
+                    "name": name,
+                    "title": indicator.label(params) if own and index == 0 else "",
+                    "pane": pane if own else 0,
+                    "color": color,
+                    "dashed": name in indicator.dashed,
+                    "width": 1 if name in indicator.dashed else 2,
+                    "data": _points(times, series, keep),
+                    "levels": [{"price": level.value, "title": level.title} for level in indicator.level_lines(params)]
+                    if own and index == 0
+                    else [],
+                }
+            )
+        if item["key"] == "aggression" and not has_taker:
+            entry["detail"] = "kolom taker buy tidak ada di candle store"
+
+    try:
+        profiles, profile_notes = _day_profiles(minute_rows, symbol, times_ms, tf_ms, end_ms, profile_settings)
+    except lp.ProfileError as exc:
+        profiles, profile_notes = [], [f"Profil harian tidak digambar: {exc}"]
+    notes.extend(profile_notes)
+    options.update(
+        vp=any(entry["show"]["vp"] for entry in profiles),
+        tpo=any(entry["show"]["tpo"] for entry in profiles),
+        levels=any(entry["show"]["levels"] for entry in profiles),
+        ranges=True,
+        trades=True,
+    )
+
+    inside = _trade_rows(trades, start_ms, end_ms, tf_ms, times_ms)
+    if dropped:
+        notes.append(f"{dropped} candle gabungan tidak lengkap (ada menit yang hilang di store) dan tidak digambar.")
+    net_window = sum(_finite(row.get("net_pnl")) or 0.0 for row in inside)
+    fold = trade.get("fold")
+    head = {
+        "record": str(record.get("id")),
+        "strategy": str(record.get("strategy", stv.EMPTY)),
+        "kind": stv.kind_text(record.get("kind")),
+        "verdict": str(record.get("verdict", stv.EMPTY)),
+        "timeframe": stv.timeframe_text(record),
+        "symbol": f"{symbol} ({market})",
+        "window": f"{_wita(times_ms[0])} sampai {_wita(times_ms[-1] + tf_ms)} WITA",
+        "candles": stv.whole(len(times_ms)),
+        "trades_window": f"{stv.whole(len(inside))} dari {stv.whole(total)}",
+        "net_window": f"{stv.num(net_window, 2, signed=True)} USDT",
+        "net_total": stv.percent(record.get("metrics", {}).get("net_return_pct"), 2, signed=True)
+        if isinstance(record.get("metrics"), Mapping)
+        else stv.EMPTY,
+        "trade": f"#{trade_no} {trade['side']}",
+        "trade_entry": f"{_wita(trade['entry_time'])} WITA di {stv.num(trade.get('entry_price'), 1)}",
+        "trade_exit": (
+            f"{_wita(trade['exit_time'])} WITA di {stv.num(trade.get('exit_price'), 1)} "
+            f"({trade.get('exit_reason', '?')})"
+        ),
+        "trade_stop": stv.num(trade.get("stop"), 1),
+        "trade_result": _result_text(trade),
+        "trade_cost": (
+            f"fee {stv.num(trade.get('fees'), 2)} · slippage {stv.num(trade.get('slippage_cost'), 2)} · "
+            f"funding {stv.num(trade.get('funding'), 2)} USDT"
+        ),
+        "trade_fold": stv.EMPTY if fold is None or _finite(fold) is None else str(int(fold)),
+    }
+    structure = "|".join(f"{row['id']}:{row['pane']}" for row in overlays)
+    payload = {
+        "key": f"sim|{run_id}|{minutes}|{structure}|{sorted(options.items())}",
+        "view_key": f"sim|{run_id}|{start_ms}|{end_ms}",
+        "keep_view": True,
+        "chart_seconds": minutes * 60,
+        "tz_offset_seconds": WITA_SECONDS,
+        "visible_bars": len(candles),
+        "candles": candles,
+        "markers": _markers(inside),
+        "trades": _boxes(inside),
+        "focus": trade_no,
+        "overlays": overlays,
+        "profiles": profiles,
+        "ranges": ranges,
+        "options": options,
+    }
+    return {
+        "payload": payload,
+        "head": head,
+        "legend": legend,
+        "rows": _table(inside, trade_no),
+        "notes": notes,
+        "trade_no": trade_no,
+        "total": total,
+        "bars": bars,
+        "tf_ms": tf_ms,
+        "start_ms": times_ms[0],
+        "end_ms": times_ms[-1],
+    }
+
+
+__all__ = [
+    "DEFAULT_BARS",
+    "MAX_BARS",
+    "MAX_RANGES",
+    "MIN_BARS",
+    "NOT_A_TEST",
+    "NO_FOOTPRINT",
+    "SimError",
+    "about",
+    "build",
+    "clear_cache",
+    "default_active",
+    "edit_fields",
+    "new_item",
+    "place_range",
+    "sources",
+    "trade_at",
+    "with_params",
+]

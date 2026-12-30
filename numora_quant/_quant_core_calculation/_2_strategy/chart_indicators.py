@@ -1,0 +1,653 @@
+"""Katalog indikator untuk chart simulasi (sub-tab Simulasi di halaman Strategy).
+
+Cara kerjanya meniru tombol Indikator di TradingView: layar menampilkan daftar dari katalog ini, pemilik memilih
+satu, lalu mengubah angkanya (mis. periode) di panel setting. Satu indikator boleh dipasang lebih dari sekali
+dengan angka berbeda (mis. EMA 20 dan EMA 50).
+
+Indikator di sini HANYA untuk dilihat. Backtest dan engine live tidak membacanya, jadi memasang atau mengubah
+indikator bukan pengujian baru dan tidak mengubah satu pun trade yang sudah tercatat.
+
+Rumus tidak ditulis ulang. Tiap indikator memanggil fungsi batch M2 (`features/incremental/batch.py`), yaitu
+fungsi yang sama dengan yang dipakai strategi dan yang lulus uji paritas terhadap mode inkremental; EMA dan VWAP
+memakai fungsi lama di `features/_examples`. Nilai di candle t hanya memakai candle sampai t.
+
+CARA MENAMBAH INDIKATOR BARU (contoh lengkap ada di `docs/SIMULATION_CHART.md`):
+
+1. Tulis fungsi kecil `(bars, params) -> {nama garis: deret angka}`. `bars` adalah tabel candle dengan kolom
+   `open_time, open, high, low, close, volume, taker_buy_base`. Deret harus sepanjang `bars`.
+2. Daftarkan dengan `register(ChartIndicator(...))` di bagian bawah file ini.
+
+Setelah itu indikatornya langsung muncul di daftar; layar tidak perlu diubah.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import pandas as pd
+
+from .._1_data_n_research.features._examples.ema import ema as _ema_frame
+from .._1_data_n_research.features._examples.vwap import vwap as _vwap_frame
+from .._1_data_n_research.features.incremental import batch
+
+PANE_PRICE = "price"  # digambar di atas candle
+PANE_OWN = "own"  # digambar di panel sendiri di bawah chart
+KIND_LINES = "lines"  # garis biasa dari `function`
+KIND_PROFILE = "profile"  # Volume Profile atau TPO harian (dihitung `sim_view` lewat `Segmented_TPO`)
+KIND_SERIES = "series"  # batang bawaan chart (volume, delta); tidak punya `function`
+KIND_RANGE = "range"  # profil rentang: dipilih dari daftar lalu ditarik dengan mouse di chart
+KIND_STRATEGY = "strategy"  # garis milik strategi yang diuji (`StrategySpec.plots`), dengan parameter catatannya
+INT, FLOAT, BOOL = "int", "float", "bool"
+MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
+
+Params = Mapping[str, Any]
+LineFunction = Callable[[pd.DataFrame, Params], Mapping[str, pd.Series]]
+
+
+class IndicatorError(ValueError):
+    """Indikator tidak dikenal atau angkanya tidak bisa dipakai. Pesannya ditampilkan apa adanya di layar."""
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """Satu angka yang bisa diubah pemilik di panel setting indikator.
+
+    Args:
+        key: Nama di kode (kunci `params`).
+        label: Nama di layar.
+        default: Nilai bawaan.
+        kind: `INT`, `FLOAT`, atau `BOOL` (saklar).
+        minimum, maximum: Batas isi (termasuk). Di luar batas ditolak dengan pesan, tidak dibulatkan diam-diam.
+        hint: Satu kalimat: apa artinya angka ini dan apa akibat membesarkan atau mengecilkannya.
+    """
+
+    key: str
+    label: str
+    default: Any
+    kind: str = INT
+    minimum: float = 1
+    maximum: float = MAX_PERIOD
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class Level:
+    """Garis mendatar tetap di panel indikator (mis. 70 dan 30 pada RSI)."""
+
+    value: float
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class ChartIndicator:
+    """Satu indikator di daftar.
+
+    Args:
+        key: Nama unik di kode.
+        name: Nama di daftar.
+        group: Kelompok di daftar (lihat `GROUPS`).
+        use: Kegunaan, satu atau dua kalimat.
+        read: Cara membaca.
+        limits: Batasan.
+        pane: `PANE_PRICE` atau `PANE_OWN`.
+        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, atau `KIND_STRATEGY`.
+        params: Angka yang bisa diubah.
+        function: `(bars, params) -> {nama garis: deret}` untuk `KIND_LINES`.
+        warmup: `(params) -> jumlah candle` sebelum layar yang perlu ikut dihitung supaya nilai di candle
+            pertama layar sudah benar.
+        short: `(params) -> teks` ringkas di samping nama pada chart, mis. "20" untuk EMA 20.
+        levels: Garis mendatar tetap (panel sendiri).
+        level_fn: `(params) -> garis mendatar` yang letaknya bergantung pada angka (mis. ambang lonjakan).
+        dashed: Nama garis yang digambar putus-putus.
+        single: True = hanya boleh dipasang sekali.
+    """
+
+    key: str
+    name: str
+    group: str
+    use: str
+    read: str
+    limits: str
+    pane: str = PANE_PRICE
+    kind: str = KIND_LINES
+    params: tuple[ParamSpec, ...] = ()
+    function: LineFunction | None = None
+    warmup: Callable[[Params], int] = field(default=lambda _: 0)
+    short: Callable[[Params], str] | None = None
+    levels: tuple[Level, ...] = ()
+    level_fn: Callable[[Params], tuple[Level, ...]] | None = None
+    dashed: tuple[str, ...] = ()
+    single: bool = False
+
+    def defaults(self) -> dict[str, Any]:
+        """Nilai bawaan semua angka."""
+        return {spec.key: spec.default for spec in self.params}
+
+    def clean(self, values: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Angka bawaan ditimpa `values`, diperiksa terhadap jenis dan batasnya.
+
+        `values` boleh berisi teks dari kotak isian (koma desimal diterima). Kunci yang tidak dikenal diabaikan,
+        supaya setting lama tetap bisa dibaca setelah sebuah angka dihapus dari indikator.
+
+        Raises:
+            IndicatorError: Ada isi yang bukan angka atau di luar batas.
+        """
+        out = self.defaults()
+        for spec in self.params:
+            if values is None or spec.key not in values:
+                continue
+            out[spec.key] = _parse(spec, values[spec.key])
+        return out
+
+    def level_lines(self, params: Params) -> tuple[Level, ...]:
+        """Semua garis mendatar untuk angka ini."""
+        return self.levels + (self.level_fn(params) if self.level_fn is not None else ())
+
+    def label(self, params: Params) -> str:
+        """Nama di chart: nama indikator ditambah angka utamanya."""
+        if self.short is not None:
+            extra = self.short(params)
+        else:
+            extra = " ".join(_plain(params[spec.key]) for spec in self.params if spec.kind != BOOL)
+        return f"{self.name} {extra}".strip()
+
+
+def _plain(value: Any) -> str:
+    """Angka tanpa nol di belakang koma: 2.0 -> "2", 2.5 -> "2,5"."""
+    if isinstance(value, float):
+        return f"{value:g}".replace(".", ",")
+    return str(value)
+
+
+def _parse(spec: ParamSpec, raw: Any) -> Any:
+    if spec.kind == BOOL:
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str) and raw.strip().lower() in ("1", "true", "ya", "0", "false", "tidak", ""):
+            return raw.strip().lower() in ("1", "true", "ya")
+        raise IndicatorError(f"{spec.label}: pilih nyala atau mati.")
+    if isinstance(raw, bool):
+        raise IndicatorError(f"{spec.label}: isi dengan angka.")
+    try:
+        number = float(raw.strip().replace(",", ".")) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError, AttributeError):
+        raise IndicatorError(f"{spec.label}: isi dengan angka.") from None
+    if not math.isfinite(number):
+        raise IndicatorError(f"{spec.label}: isi dengan angka.")
+    if spec.kind == INT and number != int(number):
+        raise IndicatorError(f"{spec.label}: isi dengan bilangan bulat.")
+    if not spec.minimum <= number <= spec.maximum:
+        raise IndicatorError(f"{spec.label}: isi antara {_plain(spec.minimum)} dan {_plain(spec.maximum)}.")
+    return int(number) if spec.kind == INT else number
+
+
+CATALOG: dict[str, ChartIndicator] = {}
+GROUPS = ("Strategi", "Tren", "Volatilitas", "Momentum", "Order flow", "Profil", "Level")
+
+
+def register(indicator: ChartIndicator) -> ChartIndicator:
+    """Daftarkan indikator. Nama ganda dan kelompok yang tidak dikenal ditolak."""
+    if indicator.key in CATALOG:
+        raise ValueError(f"Indikator '{indicator.key}' sudah terdaftar.")
+    if indicator.group not in GROUPS:
+        raise ValueError(f"Kelompok '{indicator.group}' tidak dikenal. Yang ada: {', '.join(GROUPS)}")
+    if indicator.kind == KIND_LINES and indicator.function is None:
+        raise ValueError(f"Indikator '{indicator.key}' berjenis garis tetapi tidak punya fungsi.")
+    CATALOG[indicator.key] = indicator
+    return indicator
+
+
+def get(key: Any) -> ChartIndicator:
+    """Ambil indikator dari katalog."""
+    if not isinstance(key, str) or key not in CATALOG:
+        raise IndicatorError(f"Indikator '{key}' tidak ada di katalog.")
+    return CATALOG[key]
+
+
+def listing(search: str = "") -> list[dict[str, str]]:
+    """Baris daftar indikator untuk layar, urut kelompok lalu nama. `search` menyaring nama dan kegunaan."""
+    needle = search.strip().lower()
+    rows = []
+    for indicator in sorted(CATALOG.values(), key=lambda item: (GROUPS.index(item.group), item.name.lower())):
+        if needle and needle not in f"{indicator.name} {indicator.group} {indicator.use}".lower():
+            continue
+        where = "di atas candle" if indicator.pane == PANE_PRICE else "panel sendiri"
+        rows.append(
+            {
+                "key": indicator.key,
+                "name": indicator.name,
+                "group": indicator.group,
+                "use": indicator.use,
+                "where": where,
+            }
+        )
+    return rows
+
+
+def compute(key: str, bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Hitung garis satu indikator berjenis garis. Tiap deret sepanjang `bars`.
+
+    Raises:
+        IndicatorError: Indikator bukan berjenis garis, atau fungsinya mengembalikan deret yang panjangnya salah.
+    """
+    indicator = get(key)
+    if indicator.kind != KIND_LINES or indicator.function is None:
+        raise IndicatorError(f"Indikator '{key}' tidak berupa garis.")
+    lines = {str(name): series for name, series in indicator.function(bars, params).items()}
+    for name, series in lines.items():
+        if len(series) != len(bars):
+            raise IndicatorError(f"Garis '{name}' indikator '{key}' tidak sepanjang tabel candle.")
+    return lines
+
+
+# ---------------------------------------------------------------------- fungsi indikator
+def _ema(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    period = int(params["period"])
+    return {"EMA": _ema_frame(bars, periods=[period])[f"ema_{period}"]}
+
+
+def _sma(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    period = int(params["period"])
+    return {"SMA": batch.rolling_mean_std(bars["close"].astype(float), period, period)[0]}
+
+
+def _vwap(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    frame = bars.assign(datetime=pd.to_datetime(bars["open_time"], unit="ms", utc=True))
+    out = _vwap_frame(frame, anchor="day", num_dev=float(params["num_dev"]))
+    return {"VWAP": out["vwap"], "Atas": out["vwap_upper"], "Bawah": out["vwap_lower"]}
+
+
+def _bollinger(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    out = batch.bollinger(bars, period=int(params["period"]), num_dev=float(params["num_dev"]))
+    return {"Tengah": out["bb_mid"], "Atas": out["bb_upper"], "Bawah": out["bb_lower"]}
+
+
+def _donchian(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    out = batch.donchian(bars, period=int(params["period"]))
+    return {"Atas": out["dc_upper"], "Bawah": out["dc_lower"], "Tengah": out["dc_mid"]}
+
+
+def _atr(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    return {"ATR": batch.atr(bars, period=int(params["period"]))["atr"]}
+
+
+def _rsi(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    return {"RSI": batch.rsi(bars, period=int(params["period"]))["rsi"]}
+
+
+def _realized_vol(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    out = batch.realized_vol(bars, window=int(params["window"]))
+    return {"Vol %": out["realized_vol"] * 100.0}
+
+
+def _momentum(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    close = bars["close"].astype(float)
+    return {"Momentum %": (close / close.shift(int(params["lookback"])) - 1.0) * 100.0}
+
+
+def _aggression(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    frame = bars.rename(columns={"taker_buy_base": "taker_buy_base_asset_volume"})
+    out = batch.aggression_zscore(
+        frame, lookback=int(params["lookback"]), spike_threshold=float(params["spike_threshold"])
+    )
+    return {"Z-score": out["delta_zscore"]}
+
+
+def _session_levels(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    out = batch.session_stats(bars)
+    lines = {
+        "High kemarin": out["prev_session_high"],
+        "Low kemarin": out["prev_session_low"],
+        "Close kemarin": out["prev_session_close"],
+    }
+    if params["median"]:
+        lines["Median berjalan"] = out["session_median"]
+    return lines
+
+
+def _period(label: str = "Periode", default: int = 20, hint: str = "") -> ParamSpec:
+    text = hint or "Jumlah candle yang dihitung. Makin besar, garis makin halus tetapi makin lambat mengikuti harga."
+    return ParamSpec("period", label, default, INT, 1, MAX_PERIOD, text)
+
+
+_PROFILE_PARAMS = (
+    ParamSpec(
+        "ticks_per_row",
+        "Tick per baris",
+        200,
+        INT,
+        1,
+        100_000,
+        "Tinggi satu baris harga dalam tick (BTCUSDT: 1 tick = 0,1). 200 = baris setinggi 20 USDT. Makin besar, "
+        "profil makin kasar.",
+    ),
+    ParamSpec(
+        "va_percent",
+        "Value area (%)",
+        70,
+        INT,
+        1,
+        100,
+        "Bagian volume atau TPO di sekitar POC yang dihitung sebagai value area. Bawaan 70.",
+    ),
+    ParamSpec("levels", "Garis POC, VAH, VAL", True, BOOL, hint="Gambar garis level di atas profil."),
+)
+_PROFILE_LIMITS = (
+    "Dihitung dari candle 1 menit, bukan dari tiap transaksi: volume satu candle dibagi rata ke baris harga yang "
+    "dilewatinya. Hari mulai 08.00 WITA. Profil satu hari baru lengkap saat hari itu selesai; strategi yang "
+    "memakai level hari yang sama sebelum hari selesai berarti melihat masa depan."
+)
+
+register(
+    ChartIndicator(
+        key="strategy",
+        name="Garis strategi",
+        group="Strategi",
+        use="Garis yang dibandingkan strategi dengan harga saat mengambil keputusan, dihitung dengan parameter yang "
+        "tercatat di pengujian (walk-forward: parameter tiap lipatan).",
+        read="donchian_breakout: harga tutup di luar garis masuk = sinyal masuk; tutup melewati garis keluar = "
+        "posisi ditutup. tsmom: harga memotong garis ke atas = LONG, ke bawah = SHORT.",
+        limits="Hanya strategi yang mendaftarkan garisnya (`plots`). Sinyal masuk bisa ditolak aturan risiko, jadi "
+        "tidak semua tembusan garis menjadi trade. Order terisi di harga buka candle BERIKUTNYA.",
+        kind=KIND_STRATEGY,
+        single=True,
+        short=lambda _: "",
+    )
+)
+register(
+    ChartIndicator(
+        key="ema",
+        name="EMA",
+        group="Tren",
+        use="Rata-rata harga tutup yang memberi bobot lebih besar ke candle terbaru. Dipakai melihat arah tren.",
+        read="Harga di atas garis dan garis menanjak: tren naik. Harga bolak-balik memotong garis: tidak ada tren.",
+        limits="Selalu terlambat dari harga. Memotong garis bukan sinyal yang terbukti; di sini belum pernah diuji.",
+        params=(_period(),),
+        function=_ema,
+        warmup=lambda p: 5 * int(p["period"]),
+    )
+)
+register(
+    ChartIndicator(
+        key="sma",
+        name="SMA",
+        group="Tren",
+        use="Rata-rata sederhana harga tutup N candle terakhir, semua candle berbobot sama.",
+        read="Sama dengan EMA, tetapi lebih lambat berbelok. Kosong sampai ada N candle.",
+        limits="Selalu terlambat dari harga. Belum pernah diuji sebagai sinyal di proyek ini.",
+        params=(_period(),),
+        function=_sma,
+        warmup=lambda p: int(p["period"]),
+    )
+)
+register(
+    ChartIndicator(
+        key="vwap",
+        name="VWAP harian",
+        group="Tren",
+        use="Harga rata-rata tertimbang volume sejak awal hari (08.00 WITA): kira-kira harga rata-rata semua "
+        "transaksi hari itu.",
+        read="Harga di atas VWAP: pembeli hari itu rata-rata sedang untung. Pita atas dan bawah = VWAP ditambah "
+        "dan dikurangi sekian simpangan baku tertimbang volume.",
+        limits="Dihitung dari candle (harga tipikal x volume), bukan tiap transaksi. Mulai lagi dari nol tiap "
+        "awal hari, jadi di jam-jam pertama garisnya masih liar.",
+        params=(
+            ParamSpec("num_dev", "Lebar pita (simpangan baku)", 1.0, FLOAT, 0.1, 10, "Jarak pita dari VWAP. Bawaan 1."),
+        ),
+        function=_vwap,
+        warmup=lambda _: 0,
+        dashed=("Atas", "Bawah"),
+        short=lambda p: f"±{_plain(float(p['num_dev']))}",
+    )
+)
+register(
+    ChartIndicator(
+        key="bollinger",
+        name="Bollinger Bands",
+        group="Volatilitas",
+        use="Rata-rata N candle ditambah dan dikurangi sekian simpangan baku. Menunjukkan lebar gerak harga yang "
+        "biasa.",
+        read="Pita menyempit: pasar tenang. Pita melebar: pasar ramai. Harga di luar pita: gerak yang tidak biasa "
+        "terhadap N candle terakhir.",
+        limits="Harga bisa berjalan lama di sepanjang pita; menyentuh pita bukan tanda berbalik. Belum pernah diuji "
+        "sebagai sinyal di proyek ini.",
+        params=(
+            _period(),
+            ParamSpec("num_dev", "Simpangan baku", 2.0, FLOAT, 0.1, 10, "Jarak pita dari garis tengah. Bawaan 2."),
+        ),
+        function=_bollinger,
+        warmup=lambda p: int(p["period"]),
+        dashed=("Tengah",),
+    )
+)
+register(
+    ChartIndicator(
+        key="donchian",
+        name="Donchian Channel",
+        group="Volatilitas",
+        use="High tertinggi dan low terendah N candle terakhir, TERMASUK candle itu sendiri.",
+        read="Harga menempel di garis atas: sedang membuat high baru. Lebar channel = rentang harga N candle.",
+        limits="Channel ini sudah memuat candle yang sedang dilihat, jadi harga tidak bisa tutup di luarnya. "
+        "Strategi donchian_breakout membandingkan dengan channel candle SEBELUMNYA; untuk itu lihat 'Garis "
+        "strategi'.",
+        params=(_period(),),
+        function=_donchian,
+        warmup=lambda p: int(p["period"]),
+        dashed=("Tengah",),
+    )
+)
+register(
+    ChartIndicator(
+        key="atr",
+        name="ATR",
+        group="Volatilitas",
+        use="Rata-rata rentang gerak satu candle (Wilder), dalam satuan harga. Semua strategi di sini memakai ATR "
+        "untuk menaruh stop.",
+        read="ATR 300 berarti satu candle rata-rata bergerak 300 USDT. Stop 2 ATR = 600 USDT dari harga masuk.",
+        limits="Tidak menunjukkan arah. Kosong sampai ada N candle.",
+        pane=PANE_OWN,
+        params=(_period(default=14),),
+        function=_atr,
+        warmup=lambda p: 10 * int(p["period"]),
+    )
+)
+register(
+    ChartIndicator(
+        key="realized_vol",
+        name="Realized volatility",
+        group="Volatilitas",
+        use="Simpangan baku return per candle pada N candle terakhir, dalam persen per candle.",
+        read="0,5 berarti satu candle biasanya bergerak sekitar setengah persen. Naik: pasar makin ramai.",
+        limits="Tidak disetahunkan dan tidak menunjukkan arah. Kosong sampai ada N return.",
+        pane=PANE_OWN,
+        params=(ParamSpec("window", "Jendela (candle)", 60, INT, 2, MAX_PERIOD, "Jumlah return yang dihitung."),),
+        function=_realized_vol,
+        warmup=lambda p: int(p["window"]) + 1,
+    )
+)
+register(
+    ChartIndicator(
+        key="rsi",
+        name="RSI",
+        group="Momentum",
+        use="Perbandingan rata-rata kenaikan dan penurunan N candle terakhir (Wilder), skala 0 sampai 100.",
+        read="Di atas 70: kenaikan mendominasi. Di bawah 30: penurunan mendominasi. 50: seimbang.",
+        limits="Di tren kuat RSI bisa lama di atas 70 atau di bawah 30; itu bukan tanda harga akan berbalik. Belum "
+        "pernah diuji sebagai sinyal di proyek ini.",
+        pane=PANE_OWN,
+        params=(_period(default=14),),
+        function=_rsi,
+        warmup=lambda p: 10 * int(p["period"]),
+        levels=(Level(70.0, "70"), Level(30.0, "30")),
+    )
+)
+register(
+    ChartIndicator(
+        key="momentum",
+        name="Momentum (return N candle)",
+        group="Momentum",
+        use="Return harga tutup terhadap N candle sebelumnya, dalam persen. Ini angka yang dipakai strategi tsmom.",
+        read="Di atas nol: harga lebih tinggi dari N candle lalu (tsmom condong LONG). Di bawah nol: sebaliknya. "
+        "Memotong nol = tsmom berganti arah.",
+        limits="Berkisar di sekitar nol menghasilkan banyak sinyal bolak-balik, dan tiap sinyal membayar biaya.",
+        pane=PANE_OWN,
+        params=(ParamSpec("lookback", "Lookback (candle)", 168, INT, 1, MAX_PERIOD, "Jarak pembanding ke belakang."),),
+        function=_momentum,
+        warmup=lambda p: int(p["lookback"]),
+        levels=(Level(0.0, "0"),),
+    )
+)
+register(
+    ChartIndicator(
+        key="aggression",
+        name="Aggression z-score",
+        group="Order flow",
+        use="Seberapa tidak biasa selisih beli agresif dan jual agresif (delta) candle ini dibanding N candle "
+        "terakhir.",
+        read="Di atas ambang: lonjakan beli agresif. Di bawah minus ambang: lonjakan jual agresif. Sekitar nol: "
+        "biasa saja.",
+        limits="Lonjakan agresi tidak selalu menggerakkan harga (bisa diserap order pasif). Delta dihitung dari "
+        "kolom taker buy candle; kosong bila kolom itu tidak ada.",
+        pane=PANE_OWN,
+        params=(
+            ParamSpec("lookback", "Lookback (candle)", 100, INT, 10, MAX_PERIOD, "Jumlah candle pembanding."),
+            ParamSpec("spike_threshold", "Ambang lonjakan", 3.0, FLOAT, 0.5, 20, "Garis batas di panel. Bawaan 3."),
+        ),
+        function=_aggression,
+        warmup=lambda p: int(p["lookback"]),
+        levels=(Level(0.0, "0"),),
+        level_fn=lambda p: (
+            Level(float(p["spike_threshold"]), "lonjakan beli"),
+            Level(-float(p["spike_threshold"]), "lonjakan jual"),
+        ),
+        short=lambda p: f"{int(p['lookback'])}",
+    )
+)
+register(
+    ChartIndicator(
+        key="delta",
+        name="Volume delta",
+        group="Order flow",
+        use="Volume beli agresif dikurangi volume jual agresif per candle, sebagai batang di panel sendiri.",
+        read="Batang hijau: pembeli agresif lebih banyak. Batang merah: penjual agresif lebih banyak.",
+        limits="Dari kolom taker buy candle, bukan tiap transaksi. Delta besar tanpa gerak harga berarti agresi itu "
+        "diserap.",
+        pane=PANE_OWN,
+        kind=KIND_SERIES,
+        single=True,
+    )
+)
+register(
+    ChartIndicator(
+        key="volume",
+        name="Volume",
+        group="Order flow",
+        use="Volume transaksi per candle, sebagai batang di dasar panel harga.",
+        read="Batang tinggi: candle itu ramai. Warna mengikuti arah candle.",
+        limits="Tidak membedakan pembeli dan penjual agresif; untuk itu pakai Volume delta.",
+        kind=KIND_SERIES,
+        single=True,
+    )
+)
+register(
+    ChartIndicator(
+        key="vp",
+        name="Volume Profile harian",
+        group="Profil",
+        use="Volume yang terjadi di tiap baris harga selama satu hari. Menunjukkan di harga mana pasar paling "
+        "banyak bertransaksi.",
+        read="Batang terpanjang = POC (harga paling ramai). Value area (VAH sampai VAL) = rentang berisi 70% volume. "
+        "Hijau = volume dari candle naik, merah = dari candle turun.",
+        limits=_PROFILE_LIMITS,
+        kind=KIND_PROFILE,
+        params=_PROFILE_PARAMS,
+        single=True,
+        short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
+    )
+)
+register(
+    ChartIndicator(
+        key="tpo",
+        name="TPO harian",
+        group="Profil",
+        use="Berapa blok 30 menit yang menyentuh tiap baris harga selama satu hari. Menunjukkan di harga mana pasar "
+        "paling lama berada.",
+        read="Batang terpanjang = POC (harga paling lama dikunjungi). Value area = rentang berisi 70% TPO.",
+        limits=_PROFILE_LIMITS,
+        kind=KIND_PROFILE,
+        params=_PROFILE_PARAMS,
+        single=True,
+        short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
+    )
+)
+register(
+    ChartIndicator(
+        key="range",
+        name="Profil rentang (seret di chart)",
+        group="Profil",
+        use="Volume Profile dan TPO untuk rentang waktu yang kamu tarik sendiri di chart, seperti Fixed Range Volume "
+        "Profile di TradingView.",
+        read="Pilih, lalu seret dari candle awal ke candle akhir. Seret tepi kiri atau kanan untuk mengubah rentang, "
+        "seret batang judul di atasnya untuk memindahkan. Profil dihitung ulang saat mouse dilepas.",
+        limits="Rentang sampai 24 jam dihitung seperti profil harian. Rentang lebih panjang = gabungan potongan 24 "
+        "jam (volume dan TPO tiap baris dijumlahkan). Paling panjang 31 hari. Dihitung dari candle 1 menit.",
+        kind=KIND_RANGE,
+        params=(
+            *_PROFILE_PARAMS[:2],
+            ParamSpec("vp", "Volume Profile", True, BOOL, hint="Gambar Volume Profile rentang ini."),
+            ParamSpec("tpo", "TPO", False, BOOL, hint="Gambar TPO rentang ini."),
+            _PROFILE_PARAMS[2],
+        ),
+        short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
+    )
+)
+register(
+    ChartIndicator(
+        key="session_levels",
+        name="Level session kemarin",
+        group="Level",
+        use="High, low, dan close session sebelumnya (session = 08.00 WITA sampai 08.00 WITA esok hari).",
+        read="Garis mendatar sepanjang hari. Dipakai melihat apakah harga hari ini di atas atau di bawah rentang "
+        "kemarin.",
+        limits="Kosong bila session tepat sebelumnya tidak ada di data. Median berjalan memakai high dan low hari "
+        "ini SAMPAI candle itu, jadi nilainya berubah sepanjang hari.",
+        params=(
+            ParamSpec(
+                "median",
+                "Median session berjalan",
+                False,
+                BOOL,
+                hint="Tambah garis (High - Low) / 2 + Low session hari ini sampai candle itu.",
+            ),
+        ),
+        function=_session_levels,
+        warmup=lambda _: 0,
+        short=lambda _: "",
+    )
+)
+
+__all__ = [
+    "BOOL",
+    "CATALOG",
+    "FLOAT",
+    "GROUPS",
+    "INT",
+    "KIND_LINES",
+    "KIND_PROFILE",
+    "KIND_RANGE",
+    "KIND_SERIES",
+    "KIND_STRATEGY",
+    "PANE_OWN",
+    "PANE_PRICE",
+    "ChartIndicator",
+    "IndicatorError",
+    "Level",
+    "ParamSpec",
+    "compute",
+    "get",
+    "listing",
+    "register",
+]

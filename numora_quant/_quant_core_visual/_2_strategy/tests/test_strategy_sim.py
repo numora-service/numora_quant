@@ -1,0 +1,264 @@
+"""Periksa state dan susunan sub-tab Simulasi tanpa server, jaringan, atau data pasar asli."""
+
+import json
+
+import pytest
+import reflex as rx
+
+from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import archive
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests._helpers import (
+    HOUR,
+    MINUTE,
+    T0,
+    random_bars,
+    raw_klines,
+)
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests.test_sim_view import DAYS, PLAN, record, save
+from numora_quant._quant_core_visual._2_strategy import _sim_states as states
+from numora_quant._quant_core_visual._2_strategy._sim_states import Sim_State
+from numora_quant._quant_core_visual._2_strategy._sim_tab import sim_tab
+from numora_quant._quant_core_visual._2_strategy._states import SUB_TABS
+
+
+@pytest.fixture(scope="module")
+def disk(tmp_path_factory):
+    """Candle 1 menit buatan dan dua arsip: Donchian (punya garis) dan masuk acak (tanpa garis)."""
+    store = tmp_path_factory.mktemp("store")
+    bars = random_bars(DAYS * 1440, seed=4, step=MINUTE, vol=0.0005)
+    write_klines(store, rows_to_frame(raw_klines(bars)), "BTCUSDT", "1m")
+    runs = tmp_path_factory.mktemp("runs")
+    records = [
+        save(runs, record()),
+        save(runs, record(id="T000002", strategy="random_entry", params={"probability": 0.02})),
+        record(id="T000003", touches_holdout=True),
+    ]
+    return store, runs, records
+
+
+@pytest.fixture
+def state(disk, monkeypatch):
+    store, runs, records = disk
+    sim.clear_cache()
+    monkeypatch.setattr(stv, "read_records", lambda: list(records))
+    monkeypatch.setattr(archive, "DEFAULT_RUNS_ROOT", runs)
+    monkeypatch.setattr(sim, "DEFAULT_DATA_DIR", store)
+    obj = Sim_State(_reflex_internal_init=True)
+    obj._bars = 60
+    obj.Bars_Text = "60"
+    yield obj
+    sim.clear_cache()
+
+
+def keys(state):
+    return [item["key"] for item in state._active]
+
+
+def test_open_lists_archived_results_and_draws_the_latest(state):
+    event = state.open()
+    assert event is not None and not state.Error and not state.Busy
+    assert len(state.Runs) == 2 and state.Run == state.Runs[0] and "T000002" in state.Run
+    assert state.Total == len(PLAN) and state.Trade_No == 1 and state.Trade_Text == "1"
+    assert keys(state) == ["volume", "vp"]  # masuk acak tidak punya garis strategi
+    assert state.Head["verdict"] == "BELUM LAYAK" and state.Head["trade"] == "#1 LONG"
+    assert [row["no"] for row in state.Rows] == ["1"] and state.Rows[0]["selected"] == "1"
+    assert [row["visible"] for row in state.Legend] == ["1", "1"]
+    assert {row["key"] for row in state.Listing} >= {"ema", "vp", "tpo", "range", "strategy"}
+    taken = {row["key"] for row in state.Listing if row["taken"] == "1"}
+    assert {"volume", "vp"} <= taken and "ema" not in taken
+    assert [row["first"] for row in state.Listing].count("1") == len({row["group"] for row in state.Listing})
+
+
+def test_switching_record_swaps_strategy_lines_and_keeps_other_indicators(state):
+    state.open()
+    state.add("ema")
+    state.range_taken(json.dumps({"from": (T0 + 2 * HOUR) // 1000, "to": (T0 + 9 * HOUR) // 1000}))
+    assert keys(state) == ["volume", "vp", "ema", "range"]
+    assert state.set_run("tidak ada") is None and state.set_run(state.Run) is None
+    state.step(1)
+    assert state.Trade_No == 2
+    assert state.set_run(state.Runs[1]) is not None
+    assert "T000001" in state.Run and state.Trade_No == 1 and not state.Edit_Id
+    assert keys(state) == ["strategy", "volume", "vp", "ema"]  # rentang milik catatan lama dibuang
+    assert state.Legend[0]["title"] == "Garis strategi donchian_breakout" and state.Legend[0]["settings"] == "0"
+
+
+def test_navigation_by_step_number_date_and_table_row(state):
+    state.open()
+    assert state.step(-1) is None and state.Trade_No == 1
+    assert state.step(1) is not None and state.Trade_No == 2 and state.Head["trade"] == "#2 SHORT"
+    state.set_text("Trade_Text", "4")
+    state.set_text("Bars_Text", "80")
+    state.set_text("Run", "diabaikan")
+    assert "T000002" in state.Run
+    assert state.go() is not None and state.Trade_No == 4 and state._bars == 80 and state.Head["candles"] == "80"
+    assert state.step(1) is None and state.Trade_No == 4
+    for trade, bars, message in (
+        ("9", "80", "Nomor trade"),
+        ("2", "5", "Jumlah candle"),
+        ("dua", "80", "bulat"),
+        ("2,5", "80", "bulat"),
+    ):
+        state.set_text("Trade_Text", trade)
+        state.set_text("Bars_Text", bars)
+        state.go()
+        assert message in state.Error and state.Trade_No == 4 and state._bars == 80
+    state.set_text("Date_Text", "2024-01-05 12:00")
+    assert state.go_date() is not None and state.Trade_No == 2 and not state.Error
+    state.set_text("Date_Text", "besok")
+    assert state.go_date() is None and "YYYY-MM-DD" in state.Error and state.Trade_No == 2
+    assert state.pick("3") is not None and state.Trade_No == 3
+    assert state.pick("0") is None and state.pick("x") is None and state.pick("99") is None
+    assert state.set_wheel(False) is not None and state.Wheel is False
+
+
+def test_add_edit_hide_and_remove_an_indicator(state):
+    state.open()
+    state.set_picker(True)
+    state.set_search("rsi")
+    assert state.Picker_Open and [row["key"] for row in state.Listing] == ["rsi"]
+    state.set_picker(True)
+    assert state.Search == "" and len(state.Listing) > 5
+    assert state.add("rsi") is not None and not state.Picker_Open
+    item = state._active[-1]
+    assert item["key"] == "rsi" and state.Edit_Id == item["id"] and state.Edit["title"] == "RSI 14"
+    assert state.Edit["use"] and state.Edit["read"] and state.Edit["limits"]
+    (field,) = [row for row in state.Edit_Fields if row["key"] == "period"]
+    assert field["value"] == "14"
+
+    state.set_field("period", "0")
+    assert state.apply_edit() is None and "antara" in state.Edit_Error and state._active[-1]["params"]["period"] == 14
+    state.set_field("period", "5")
+    assert state.apply_edit() is not None and not state.Edit_Error
+    assert state._active[-1]["params"]["period"] == 5 and state.Edit["title"] == "RSI 5"
+    assert state.Legend[-1]["title"] == "RSI 5"
+    assert state.reset_edit() is not None and state._active[-1]["params"]["period"] == 14
+
+    state.toggle(item["id"])
+    assert state._active[-1]["visible"] is False and state.Legend[-1]["visible"] == "0"
+    state.toggle(item["id"])
+    assert state.Legend[-1]["visible"] == "1"
+    state.edit(item["id"])
+    assert state.Edit_Id == "" and not state.Edit_Fields
+    state.edit(item["id"])
+    assert state.Edit_Id == item["id"]
+    state.close_edit()
+    assert state.Edit_Id == ""
+    state.edit(item["id"])
+    state.remove(item["id"])
+    assert "rsi" not in keys(state) and state.Edit_Id == "" and len(state.Legend) == 2
+
+    state.add("vp")
+    assert "sudah terpasang" in state.Error and keys(state).count("vp") == 1
+    state.add("tidak_ada")
+    assert "tidak ada di katalog" in state.Error
+    assert state.add("volume") is None  # sekali pasang
+    state.add("delta")  # tanpa angka: panel setting tidak dibuka
+    assert state.Edit_Id == "" and keys(state)[-1] == "delta"
+
+
+def test_switches_in_the_settings_panel(state):
+    state.open()
+    first, last = (T0 + 2 * HOUR) // 1000, (T0 + 9 * HOUR) // 1000
+    state.range_taken(json.dumps({"from": first, "to": last}))
+    item = state._active[-1]
+    state.edit(item["id"])
+    state.set_switch("tpo", True)
+    state.set_switch("levels", False)
+    state.apply_edit()
+    params = state._active[-1]["params"]
+    assert params["tpo"] is True and params["levels"] is False
+    assert params["from_ms"] == first * 1000 and params["to_ms"] == last * 1000  # rentang tidak hilang saat diedit
+
+
+def test_range_tool_and_untrusted_range_text(state):
+    state.open()
+    assert state.add("range") is not None and state.Tool == states.TOOL_RANGE and "range" not in keys(state)
+    state.toggle_range()
+    assert state.Tool == ""
+    state.toggle_range()
+    assert state.Tool == states.TOOL_RANGE
+    assert state.range_event() is not None
+
+    first, last = (T0 + 2 * HOUR) // 1000, (T0 + 9 * HOUR) // 1000
+    state.range_taken(json.dumps({"from": first, "to": last}))
+    assert state.Tool == "" and keys(state)[-1] == "range" and not state.Error
+    item = state._active[-1]
+    assert item["params"]["from_ms"] == first * 1000 and "WITA" in state.Legend[-1]["detail"]
+    state.range_taken(json.dumps({"id": item["id"], "from": first, "to": last + 3600}))
+    assert keys(state).count("range") == 1 and state._active[-1]["params"]["to_ms"] == (last + 3600) * 1000
+
+    before = [dict(row) for row in state._active]
+    for text in ("", "bukan json", "[1, 2]", json.dumps({"cancel": True}), json.dumps({"from": first})):
+        state.Tool = states.TOOL_RANGE
+        assert state.range_taken(text) is not None
+        assert state._active == before and state.Tool == "" and not state.Error
+    state.range_taken(json.dumps({"from": "abc", "to": last}))
+    assert state._active == before and state.Error == "Rentang dari chart tidak terbaca."
+    state.range_taken(json.dumps({"from": last, "to": first}))
+    assert state._active == before and "dua candle" in state.Error
+    state.range_taken(json.dumps({"id": "i999", "from": first, "to": last}))
+    assert state._active == before and "tidak terpasang" in state.Error
+
+
+def test_errors_keep_the_page_alive(state, monkeypatch, tmp_path):
+    state.open()
+    head = dict(state.Head)
+    state.chart_ack("ok")
+    assert not state.Error
+    state.chart_ack("need_full")
+    assert "Muat ulang" in state.Error
+    monkeypatch.setattr(sim, "DEFAULT_DATA_DIR", tmp_path)  # candle store kosong
+    sim.clear_cache()
+    assert state.step(1) is None and "tidak ada di store" in state.Error and state.Head == head
+    assert state.Trade_No == 1 and state.Trade_Text == "1"  # nomor tidak maju bila chart gagal digambar
+    assert state.pick("2") is None and state.Trade_No == 1
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("rahasia")
+
+    monkeypatch.setattr(sim, "build", boom)
+    assert state.step(1) is None and state.Error == "Chart simulasi tidak bisa disusun (RuntimeError)."
+    assert "rahasia" not in state.Error and state.Trade_No == 1
+
+    def broken():
+        raise stv.StrategyViewError("Tracker rusak di baris 3.")
+
+    monkeypatch.setattr(stv, "read_records", broken)
+    assert state.open() is None
+    assert state.Error == "Tracker rusak di baris 3." and not state.Runs and not state.Head and state.Total == 0
+    monkeypatch.setattr(stv, "read_records", list)
+    assert state.open() is None and "Belum ada catatan" in state.Error and state.go_date() is None
+
+
+def test_chart_script_waits_for_the_library_and_refuses_nan():
+    script = states.chart_script({"key": "k", "candles": [{"time": 1}]}, states.TOOL_RANGE)
+    assert f'setData("{states.CHART_ID}", ' in script and '"candles": [{"time": 1}]' in script
+    assert f'setTool("{states.CHART_ID}", "range")' in script and "need_full" in script
+    assert f"i < {states.WAIT_TRIES}" in script
+    with pytest.raises(ValueError):
+        states.chart_script({"value": float("nan")})
+    assert states._whole(" 12 ", "x") == 12 and states._whole("12,0", "x") == 12
+
+
+def test_tab_builds_with_at_most_six_cards_and_the_hidden_range_button():
+    assert SUB_TABS[2] == "Simulasi"
+    page = sim_tab()
+    assert isinstance(page, rx.Component)
+    text = str(page)
+    for needle in (
+        states.CHART_ID,
+        states.RANGE_EVENT_ID,
+        "numora-sim-chart-settings",
+        "Indikator",
+        "Profil rentang",
+        "Zoom roda mouse",
+        "Kegunaan, cara baca, batasan",
+        "Trade di layar",
+    ):
+        assert needle in text, needle
+    for title in ("Chart simulasi", "Trade terpilih dan layar"):
+        assert title in text, title
+    assert sim.NO_FOOTPRINT[:30] in text

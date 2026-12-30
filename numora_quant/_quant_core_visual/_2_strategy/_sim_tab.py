@@ -1,0 +1,536 @@
+"""Sub-tab Simulasi halaman Strategy: chart candle dengan trade arsip, indikator dari daftar, dan profil rentang.
+
+Tata letaknya meniru TradingView: tombol "Indikator" membuka daftar; indikator terpasang muncul di kiri atas chart
+dengan ikon mata (sembunyikan), gerigi (setting), dan silang (hapus); setting tampil sebagai panel mengambang di atas
+chart. Chart digambar `assets/numora_live_chart.js` (pustaka yang sama dengan halaman Execution).
+
+Sub-tab ini penampil: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
+"""
+
+import reflex as rx
+
+from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
+
+from ._parts import BORDER, _card, _note, _row, _section, _table
+from ._sim_states import CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
+
+S = Sim_State
+BG = "#131722"
+FLOAT_BG = "rgba(24, 28, 39, 0.97)"
+CHART_HEIGHT = "640px"
+NUMBERS = {"font_variant_numeric": "tabular-nums"}
+LEGEND_TEXT = {"text_shadow": "0 0 3px #131722, 0 0 3px #131722", **NUMBERS}
+LEGEND_LINE = {**LEGEND_TEXT, "white_space": "nowrap", "flex_shrink": "0"}  # satu indikator = satu baris
+LEGEND_CUT = {
+    **LEGEND_TEXT,
+    "white_space": "nowrap",
+    "overflow": "hidden",
+    "text_overflow": "ellipsis",
+    "min_width": "0",
+}
+GUIDE = (
+    "Cara baca: tiap trade arsip digambar sebagai kotak. Area merah = jarak harga masuk ke stop (risiko yang "
+    "dipasang). Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Segitiga = masuk, silang = "
+    "keluar. Trade yang sedang dipilih bergaris tepi lebih terang. Harga masuk dan keluar sudah termasuk slippage; "
+    "hasil bersih sudah dikurangi fee dan funding."
+)
+TABLE_GUIDE = (
+    "Cara baca tabel: satu baris = satu trade yang terlihat di chart. Klik baris untuk menaruh trade itu di tengah "
+    "layar. Bersih = hasil setelah fee, slippage, dan funding (USDT). R = hasil dibagi risiko awal (jarak masuk ke "
+    "stop); -1R berarti kena stop penuh. Biaya = fee + slippage. Lipatan = nomor jendela walk-forward."
+)
+
+
+def _icon_button(icon: str, title: str, on_click, **props) -> rx.Component:
+    return rx.icon_button(
+        rx.icon(icon, size=13), size="1", variant="soft", color_scheme="gray", title=title, on_click=on_click, **props
+    )
+
+
+def _text_input(label: str, name: str, value, width: str, placeholder: str = "") -> rx.Component:
+    """Isian bebas; batasnya diperiksa saat tombolnya ditekan, dan yang salah ditolak dengan pesan."""
+    return rx.vstack(
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.input(
+            value=value,
+            placeholder=placeholder,
+            aria_label=label,
+            size="1",
+            width=width,
+            on_change=lambda v: S.set_text(name, v),
+        ),
+        spacing="1",
+        align="stretch",
+        min_width="0",
+    )
+
+
+# ---------------------------------------------------------------------- kendali di atas chart
+def _controls() -> rx.Component:
+    call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
+    return rx.vstack(
+        rx.flex(
+            rx.vstack(
+                rx.text("Catatan pengujian (yang arsip trade-nya tersimpan)", size="1", color_scheme="gray"),
+                rx.select(S.Runs, value=S.Run, size="1", width="100%", on_change=lambda v: S.set_run(v)),
+                spacing="1",
+                align="stretch",
+                min_width="0",
+                flex="2 1 320px",
+            ),
+            rx.vstack(
+                rx.text("Trade", size="1", color_scheme="gray"),
+                rx.flex(
+                    _icon_button("chevron-left", "Trade sebelumnya", S.step(-1)),
+                    rx.input(
+                        value=S.Trade_Text,
+                        aria_label="Nomor trade",
+                        size="1",
+                        width="70px",
+                        on_change=lambda v: S.set_text("Trade_Text", v),
+                    ),
+                    rx.text("dari ", S.Total, size="1", color_scheme="gray", white_space="nowrap"),
+                    _icon_button("chevron-right", "Trade berikutnya", S.step(1)),
+                    align="center",
+                    spacing="1",
+                ),
+                spacing="1",
+            ),
+            _text_input("Jumlah candle (50 sampai 2000)", "Bars_Text", S.Bars_Text, "150px"),
+            rx.button(
+                "Tampilkan",
+                size="1",
+                variant="soft",
+                on_click=S.go,
+                title="Pakai nomor trade dan jumlah candle",
+            ),
+            _text_input("Lompat ke tanggal (WITA)", "Date_Text", S.Date_Text, "150px", "2024-03-15"),
+            rx.button("Cari", size="1", variant="soft", on_click=S.go_date, title="Trade pertama sejak tanggal itu"),
+            align="end",
+            wrap="wrap",
+            spacing="3",
+            width="100%",
+        ),
+        rx.flex(
+            rx.button(rx.icon("chart-line", size=13), "Indikator", size="1", on_click=S.set_picker(True)),
+            rx.button(
+                rx.icon("square-dashed-mouse-pointer", size=13),
+                rx.cond(S.Tool == TOOL_RANGE, "Seret di chart (klik untuk batal)", "Profil rentang"),
+                size="1",
+                variant=rx.cond(S.Tool == TOOL_RANGE, "solid", "soft"),
+                color_scheme=rx.cond(S.Tool == TOOL_RANGE, "amber", "gray"),
+                title="Volume Profile dan TPO untuk rentang yang kamu seret sendiri di chart",
+                on_click=S.toggle_range,
+            ),
+            rx.flex(
+                _icon_button("zoom-in", "Perbesar", rx.call_script(call.format("zoom", ", 0.7"))),
+                _icon_button("zoom-out", "Perkecil", rx.call_script(call.format("zoom", ", 1.4"))),
+                _icon_button("maximize-2", "Tampilkan semua candle", rx.call_script(call.format("fit", ""))),
+                _icon_button("refresh-cw", "Muat ulang catatan dan gambar lagi", S.open),
+                spacing="1",
+            ),
+            rx.flex(
+                rx.switch(checked=S.Wheel, size="1", on_change=lambda v: S.set_wheel(v)),
+                rx.text("Zoom roda mouse", size="1", color_scheme="gray"),
+                align="center",
+                spacing="2",
+                title="Mati: roda mouse menggulir halaman. Nyala: roda mouse memperbesar dan memperkecil chart.",
+            ),
+            rx.cond(S.Busy, rx.text("Menyusun...", size="1", color_scheme="gray")),
+            align="center",
+            wrap="wrap",
+            spacing="3",
+            width="100%",
+        ),
+        spacing="2",
+        width="100%",
+    )
+
+
+# ---------------------------------------------------------------------- chart, legenda, panel setting
+def _legend_row(row) -> rx.Component:
+    """Satu indikator terpasang di kiri atas chart: nama, nilai di candle bawah kursor, lalu tiga tombol."""
+    shown = row["visible"] == "1"
+    return rx.flex(
+        rx.box(width="8px", height="8px", border_radius="2px", background=row["color"], flex_shrink="0"),
+        rx.text(row["title"], size="1", weight="medium", opacity=rx.cond(shown, "1", "0.45"), style=LEGEND_LINE),
+        rx.text(id=CHART_ID + "-v-" + row["id"], size="1", color_scheme="gray", style=LEGEND_CUT),
+        rx.cond(
+            row["detail"] != "",
+            rx.text(
+                row["detail"],
+                size="1",
+                color_scheme="gray",
+                title=row["detail"],
+                pointer_events="auto",
+                style=LEGEND_CUT,
+            ),
+        ),
+        rx.flex(
+            rx.icon_button(
+                rx.cond(shown, rx.icon("eye", size=12), rx.icon("eye-off", size=12)),
+                size="1",
+                variant="ghost",
+                color_scheme="gray",
+                title="Sembunyikan atau tampilkan",
+                on_click=S.toggle(row["id"]),
+            ),
+            rx.cond(
+                row["settings"] == "1",
+                rx.icon_button(
+                    rx.icon("settings", size=12),
+                    size="1",
+                    variant="ghost",
+                    color_scheme="gray",
+                    title="Setting",
+                    on_click=S.edit(row["id"]),
+                ),
+            ),
+            rx.icon_button(
+                rx.icon("x", size=12),
+                size="1",
+                variant="ghost",
+                color_scheme="gray",
+                title="Hapus dari chart",
+                on_click=S.remove(row["id"]),
+            ),
+            align="center",
+            spacing="2",
+            padding_left="4px",
+            pointer_events="auto",
+            flex_shrink="0",
+        ),
+        align="center",
+        spacing="2",
+        min_height="20px",
+        max_width="100%",
+        padding="0 4px",
+        margin_left="-4px",
+        border_radius="4px",
+        background="rgba(19, 23, 34, 0.6)",  # supaya nama indikator terbaca di atas candle
+    )
+
+
+def _field(row) -> rx.Component:
+    """Satu isian panel setting: saklar untuk pilihan nyala atau mati, selain itu angka bebas."""
+    return rx.box(
+        rx.cond(
+            row["kind"] == ci.BOOL,
+            rx.flex(
+                rx.text(row["label"], size="1"),
+                rx.switch(checked=row["value"] == "1", size="1", on_change=lambda v: S.set_switch(row["key"], v)),
+                justify="between",
+                align="center",
+                spacing="3",
+            ),
+            rx.flex(
+                rx.text(row["label"], size="1"),
+                rx.input(
+                    value=row["value"],
+                    aria_label=row["label"],
+                    size="1",
+                    width="96px",
+                    on_change=lambda v: S.set_field(row["key"], v),
+                ),
+                justify="between",
+                align="center",
+                spacing="3",
+            ),
+        ),
+        rx.cond(row["hint"] != "", rx.text(row["hint"], size="1", color_scheme="gray")),
+        width="100%",
+    )
+
+
+def _about(label: str, text) -> rx.Component:
+    return rx.box(_section(label), rx.text(text, size="1", color_scheme="gray"), width="100%")
+
+
+def _settings_panel() -> rx.Component:
+    """Panel setting mengambang di kanan atas chart (muncul saat ikon gerigi diklik)."""
+    return rx.cond(
+        S.Edit_Id != "",
+        rx.vstack(
+            rx.flex(
+                rx.text(S.Edit["title"], size="2", weight="bold"),
+                rx.icon_button(
+                    rx.icon("x", size=13),
+                    size="1",
+                    variant="ghost",
+                    color_scheme="gray",
+                    title="Tutup",
+                    on_click=S.close_edit,
+                ),
+                justify="between",
+                align="center",
+                width="100%",
+            ),
+            rx.foreach(S.Edit_Fields, _field),
+            rx.cond(S.Edit_Error != "", rx.text(S.Edit_Error, size="1", color_scheme="orange")),
+            rx.flex(
+                rx.button("Terapkan", size="1", on_click=S.apply_edit),
+                rx.button("Bawaan", size="1", variant="soft", color_scheme="gray", on_click=S.reset_edit),
+                spacing="2",
+            ),
+            _about("Kegunaan", S.Edit["use"]),
+            _about("Cara baca", S.Edit["read"]),
+            _about("Batasan", S.Edit["limits"]),
+            _note("Mengubah angka di sini hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian."),
+            id=f"{CHART_ID}-settings",
+            position="absolute",
+            top="8px",
+            right="76px",
+            width="300px",
+            max_width="calc(100% - 90px)",
+            max_height="calc(100% - 16px)",
+            overflow_y="auto",
+            z_index="6",
+            spacing="2",
+            padding="10px 12px",
+            background=FLOAT_BG,
+            border=BORDER,
+            border_radius="10px",
+            box_shadow="0 8px 24px rgba(0,0,0,0.45)",
+        ),
+    )
+
+
+def _chart() -> rx.Component:
+    def line(suffix: str) -> rx.Component:
+        return rx.text(id=f"{CHART_ID}-{suffix}", size="1", color_scheme="gray", style=LEGEND_TEXT)
+
+    return rx.box(
+        rx.box(id=CHART_ID, width="100%", height="100%"),
+        rx.vstack(
+            line("legend"),
+            line("profile"),
+            line("trade"),
+            rx.foreach(S.Legend, _legend_row),
+            position="absolute",
+            top="6px",
+            left="10px",
+            max_width="calc(100% - 90px)",
+            z_index="3",
+            spacing="0",
+            pointer_events="none",
+        ),
+        _settings_panel(),
+        # Diklik oleh chart saat pemilik selesai menyeret profil rentang; lihat `_sim_states.py`.
+        rx.el.button(id=RANGE_EVENT_ID, on_click=S.range_event, style={"display": "none"}, aria_hidden="true"),
+        position="relative",
+        width="100%",
+        height=CHART_HEIGHT,
+        background=BG,
+        border=BORDER,
+        border_radius="10px",
+        overflow="hidden",
+    )
+
+
+# ---------------------------------------------------------------------- daftar indikator
+def _listing_row(row) -> rx.Component:
+    taken = row["taken"] == "1"
+    return rx.box(
+        rx.cond(row["first"] == "1", rx.box(_section(row["group"]), padding="6px 0 2px 0")),
+        rx.box(
+            rx.flex(
+                rx.text(row["name"], size="2", weight="medium"),
+                rx.text(rx.cond(taken, "sudah terpasang", row["where"]), size="1", color_scheme="gray"),
+                justify="between",
+                align="center",
+                spacing="3",
+            ),
+            rx.text(row["use"], size="1", color_scheme="gray"),
+            padding="6px 8px",
+            border_radius="6px",
+            opacity=rx.cond(taken, "0.45", "1"),
+            cursor=rx.cond(taken, "default", "pointer"),
+            _hover={"background": "rgba(255,255,255,0.07)"},
+            on_click=rx.cond(taken, rx.noop(), S.add(row["key"])),
+        ),
+        width="100%",
+    )
+
+
+def _picker() -> rx.Component:
+    """Kotak pilih indikator: kotak cari di atas, daftar terkelompok di bawah. Klik satu baris untuk memasang."""
+    return rx.dialog.root(
+        rx.dialog.content(
+            rx.dialog.title("Indikator", size="3"),
+            rx.dialog.description(
+                "Klik satu indikator untuk memasangnya di chart. Angkanya (periode dan lain-lain) diatur lewat ikon "
+                "gerigi di samping nama indikator pada chart.",
+                size="1",
+                color_scheme="gray",
+            ),
+            rx.input(
+                value=S.Search,
+                placeholder="Cari, mis. ema, profil, volatilitas",
+                aria_label="Cari indikator",
+                size="2",
+                width="100%",
+                margin_top="8px",
+                on_change=lambda v: S.set_search(v),
+            ),
+            rx.box(
+                rx.cond(
+                    S.Listing.length() > 0,
+                    rx.foreach(S.Listing, _listing_row),
+                    _note("Tidak ada indikator yang cocok dengan kata itu."),
+                ),
+                max_height="420px",
+                overflow_y="auto",
+                margin_top="8px",
+                padding_right="6px",
+            ),
+            rx.flex(
+                rx.dialog.close(rx.button("Tutup", size="1", variant="soft", color_scheme="gray")),
+                justify="end",
+                margin_top="10px",
+            ),
+            max_width="520px",
+        ),
+        open=S.Picker_Open,
+        on_open_change=lambda v: S.set_picker(v),
+    )
+
+
+# ---------------------------------------------------------------------- kartu
+def _chart_card() -> rx.Component:
+    return _card(
+        "Chart simulasi",
+        "chart-candlestick",
+        _note(GUIDE),
+        _controls(),
+        rx.cond(S.Error != "", rx.callout(S.Error, icon="triangle-alert", color_scheme="orange", size="1")),
+        _chart(),
+        rx.foreach(S.Notes, _note),
+        _note(sim.NOT_A_TEST),
+    )
+
+
+def _trade_card() -> rx.Component:
+    head = S.Head
+    return _card(
+        "Trade terpilih dan layar",
+        "crosshair",
+        _section("Trade terpilih"),
+        _row("Trade", head["trade"]),
+        _row("Masuk", head["trade_entry"], "Harga masuk sudah termasuk slippage."),
+        _row("Keluar", head["trade_exit"], "Alasan keluar di dalam kurung."),
+        _row("Stop awal", head["trade_stop"]),
+        _row("Hasil bersih", head["trade_result"], "Setelah fee, slippage, dan funding."),
+        _row("Biaya", head["trade_cost"]),
+        _row("Lipatan walk-forward", head["trade_fold"]),
+        _section("Layar"),
+        _row("Catatan", head["record"]),
+        _row("Strategi", head["strategy"]),
+        _row("Jenis uji", head["kind"]),
+        _row("Putusan checklist", head["verdict"], "Putusan tersimpan catatan ini. Bukan rekomendasi."),
+        _row("Simbol", head["symbol"]),
+        _row("Timeframe", head["timeframe"]),
+        _row("Rentang layar", head["window"]),
+        _row("Candle di layar", head["candles"]),
+        _row("Trade di layar", head["trades_window"], "Trade yang terlihat dari semua trade catatan ini."),
+        _row("Hasil bersih trade di layar", head["net_window"], "Jumlah hasil bersih trade yang terlihat saja."),
+        _row("Hasil bersih seluruh catatan", head["net_total"], "Angka yang sama dengan sub-tab Detail."),
+    )
+
+
+def _table_card() -> rx.Component:
+    def line(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["no"]),
+            rx.table.cell(row["side"]),
+            rx.table.cell(row["entry_time"]),
+            rx.table.cell(row["entry"]),
+            rx.table.cell(row["exit_time"]),
+            rx.table.cell(row["exit"]),
+            rx.table.cell(row["reason"]),
+            rx.table.cell(row["held"]),
+            rx.table.cell(row["net"]),
+            rx.table.cell(row["r"]),
+            rx.table.cell(row["cost"]),
+            rx.table.cell(row["fold"]),
+            background=rx.cond(row["selected"] == "1", "rgba(255,255,255,0.08)", "transparent"),
+            cursor="pointer",
+            style=NUMBERS,
+            on_click=S.pick(row["no"]),
+        )
+
+    return _card(
+        "Trade di layar",
+        "table",
+        _note(TABLE_GUIDE),
+        _table(
+            [
+                "No",
+                "Arah",
+                "Masuk (WITA)",
+                "Harga masuk",
+                "Keluar (WITA)",
+                "Harga keluar",
+                "Alasan",
+                "Candle",
+                "Bersih",
+                "R",
+                "Biaya",
+                "Lipatan",
+            ],
+            S.Rows,
+            line,
+            "Tidak ada trade di layar ini.",
+            max_height="360px",
+        ),
+    )
+
+
+def _usage_card() -> rx.Component:
+    return _card(
+        "Kegunaan, cara baca, batasan",
+        "info",
+        _section("Kegunaan"),
+        _note(
+            "Melihat di mana strategi masuk dan keluar pada chart, di samping indikator yang kamu pilih sendiri. "
+            "Dipakai untuk memeriksa apakah trade yang tercatat masuk akal, bukan untuk mencari aturan baru."
+        ),
+        _section("Cara pakai"),
+        _note(
+            "Tombol Indikator membuka daftar; klik satu untuk memasang. Di kiri atas chart, ikon mata menyembunyikan, "
+            "gerigi membuka setting (periode dan lain-lain), silang menghapus. Tombol Profil rentang lalu seret di "
+            "chart membuat Volume Profile dan TPO untuk rentang itu; seret tepinya untuk mengubah, seret batang di "
+            "dasar kotaknya untuk memindahkan."
+        ),
+        _section("Batasan"),
+        _note(
+            "Garis strategi pada walk-forward memakai parameter lipatan yang jendela ujinya memuat candle itu, jadi "
+            "di batas lipatan garis bisa melompat. Volume Profile dan TPO dihitung dari candle 1 menit, bukan dari "
+            "tiap transaksi. Mencocokkan indikator dengan trade yang sudah terjadi mudah menghasilkan pola yang "
+            "kebetulan: aturan baru tetap harus diuji lewat backtest yang tercatat."
+        ),
+        _note(sim.NO_FOOTPRINT),
+    )
+
+
+def sim_tab() -> rx.Component:
+    """Isi sub-tab Simulasi. `on_mount` memicu pembacaan catatan dan gambar pertama."""
+    return rx.vstack(
+        _chart_card(),
+        rx.cond(
+            S.Total > 0,
+            rx.grid(
+                _trade_card(),
+                _table_card(),
+                columns=rx.breakpoints(initial="1", lg="minmax(0, 1fr) minmax(0, 2fr)"),
+                spacing="3",
+                width="100%",
+            ),
+        ),
+        _usage_card(),
+        _picker(),
+        spacing="3",
+        width="100%",
+        align="stretch",
+        on_mount=S.open,
+    )

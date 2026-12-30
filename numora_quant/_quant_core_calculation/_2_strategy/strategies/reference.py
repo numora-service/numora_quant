@@ -53,6 +53,24 @@ def donchian_breakout(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataF
     return out
 
 
+def donchian_plots(bars: pd.DataFrame, params: Mapping[str, Any]) -> dict[str, pd.Series]:
+    """Garis yang dibandingkan `donchian_breakout` dengan close candle t: channel candle SEBELUM t.
+
+    Nilai di candle t sudah digeser satu candle, sama persis dengan yang dipakai sinyal, jadi close yang tutup
+    di luar garis masuk = sinyal masuk di candle itu (bila ATR sudah ada).
+    """
+    entry_period = int(params["entry_period"])
+    exit_period = int(params["exit_period"])
+    entry = batch_donchian(bars, entry_period)
+    leave = batch_donchian(bars, exit_period)
+    return {
+        f"Masuk LONG: high {entry_period} candle": entry["dc_upper"].shift(1),
+        f"Masuk SHORT: low {entry_period} candle": entry["dc_lower"].shift(1),
+        f"Keluar LONG: low {exit_period} candle": leave["dc_lower"].shift(1),
+        f"Keluar SHORT: high {exit_period} candle": leave["dc_upper"].shift(1),
+    }
+
+
 def random_entry(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
     """Masuk acak dengan peluang `probability` per candle, arah acak, stop `atr_mult` x ATR.
 
@@ -88,6 +106,7 @@ DONCHIAN_BREAKOUT = register_strategy(
         defaults={"entry_period": 20, "exit_period": 10, "atr_period": 14, "atr_mult": 2.0, "allow_short": True},
         description="Masuk searah saat harga tutup menembus level tertinggi atau terendah N candle terakhir.",
         note="Strategi acuan untuk menguji mesin backtest. Belum terbukti menutup biaya.",
+        plots=donchian_plots,
     )
 )
 

@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 30 Des 2026 (sesi jawaban pemilik: arsip per catatan, tab Risk dengan Monte Carlo, peringkat dan replay).
+Pembaruan terakhir: 31 Des 2026 dini hari (Risk: batang sebaran Monte Carlo; Strategy: sub-tab Simulasi dengan indikator dan profil rentang).
 
 ## Status milestone
 
@@ -1868,6 +1868,94 @@ Cabang `feat/monte-carlo-distribution`, di atas `main` @ `fab7295`.
 - Pekerjaan chart simulasi strategi (indikator gaya TradingView, profil rentang) masih berjalan di cabang
   `feat/strategy-sim-chart`, belum di-push.
 
+## Strategy: sub-tab Simulasi, indikator gaya TradingView, profil rentang (31 Des 2026 dini hari)
+
+Cabang `feat/strategy-sim-chart`, di atas `main` @ `fab7295` dan sudah memuat cabang PR #44 (digabung supaya
+`PROGRESS.md` dan `index.py` tidak bentrok). Urutan merge: PR #44 dulu, lalu PR ini.
+
+### Permintaan pemilik (31 Des 2026, 00.25 sampai 00.30 WITA)
+
+- "di strategy aku sama sekali tidak bisa melihat simulasinya dichart, bisakah kamu menambahkan simulasi chartnya?"
+- "indikator pada research harusnya ada juga di strategy"
+- "seperti trading view, klik indikator > muncul list > lalu aku pilih, terus ada floating setting seperti periode"
+- "TPO dan VP bukan cuma indikator tapi bisa dilihat secara dinamis dengan mendrag area seperti layaknya trading view"
+- "bisa gambar juga ngga?" (belum dikerjakan, lihat bawah)
+
+### Yang selesai
+
+- **Katalog indikator (calculation).** `_2_strategy/chart_indicators.py`: 17 indikator di 7 kelompok (Strategi,
+  Tren, Volatilitas, Momentum, Order flow, Profil, Level). Tiap indikator membawa kegunaan, cara baca, batasan,
+  dan batas angka; isian di luar batas ditolak dengan pesan. Rumus tidak ditulis ulang: garis memanggil fungsi
+  batch M2, EMA dan VWAP memakai fungsi lama di `features/_examples`.
+- **Garis strategi.** `StrategySpec.plots` (baru, opsional): `donchian_breakout` dan `tsmom` mendaftarkan garis
+  yang dibandingkan dengan harga tutup; strategi meta-labeling memakai garis strategi dasarnya. Backtest dan
+  engine live tidak memanggil `plots`.
+- **Profil rentang.** `live_profile.range_profile`: Volume Profile dan TPO untuk rentang bebas lewat
+  `Segmented_TPO`. Rentang lebih dari 24 jam = gabungan potongan 24 jam, POC dan value area dihitung dari
+  jumlahnya (`Generate_Value_Area`). Paling panjang 31 hari.
+- **Penyusun layar.** `_3_backtest_n_optimizing/sim_view.py`: membaca trade ARSIP (`research/runs/`) dan candle
+  1 menit dari store, menggabungnya ke timeframe catatan, lalu menyusun kotak trade, penanda masuk dan keluar,
+  garis indikator, profil harian, dan profil rentang. Garis strategi walk-forward memakai parameter tiap lipatan.
+  Aturan yang sama dengan sub-tab Detail: catatan yang menyentuh holdout tidak tampil; candle di holdout tidak
+  dibaca.
+- **Layar.** Sub-tab "Simulasi" di halaman Strategy (`_sim_states.py`, `_sim_tab.py`), 4 kartu: chart, trade
+  terpilih, tabel trade di layar (panduan baca di atasnya), kegunaan dan batasan. Tombol Indikator membuka
+  daftar terkelompok dengan pencarian; panel setting mengambang di chart (isian angka bebas, Terapkan, Bawaan,
+  tiga keterangan). Legenda di kiri atas chart: mata, gerigi, silang. Navigasi: trade sebelumnya dan
+  berikutnya, nomor trade, tanggal WITA, jumlah candle 50 sampai 2000, klik baris tabel. Saklar "Zoom roda
+  mouse" sama dengan Execution.
+- **Chart.** `assets/numora_live_chart.js` (dipakai juga Execution) mendapat garis indikator, panel indikator,
+  kotak trade arsip, dan alat seret rentang (`setTool`, `takeRange`). Atribusi TradingView tetap.
+- Potongan tampilan bersama halaman Strategy dipindah apa adanya dari `index.py` ke `_parts.py`.
+- Dokumen: `docs/SIMULATION_CHART.md` (cara pakai, cara baca, dan cara menambah indikator untuk pemula
+  Python), `docs/STRATEGY_UI.md`, `AGENTS.md`.
+
+### Tes
+
+- 46 tes baru, tanpa jaringan: `test_chart_indicators.py` (15, termasuk 6 kasus isian salah),
+  `test_sim_view.py` (18), `test_strategy_sim.py` (9), tambahan `test_live_profile.py` (4). Satu harapan lama
+  (`SUB_TABS`) diperbarui.
+- Tanpa look-ahead diperiksa langsung: untuk SETIAP indikator garis di katalog, nilai di candle t tidak berubah
+  bila candle sesudah t dibuang. Garis Donchian diperiksa terhadap sinyal: setiap sinyal LONG jatuh di candle
+  yang tutup di atas garis masuk LONG, dan garisnya tidak memuat candle itu sendiri.
+- Profil rentang satu hari penuh sama persis dengan profil harian; rentang tiga potong sama dengan jumlah
+  tiga profilnya.
+- Seluruh tes sesudah cabang PR #44 digabung: 3.136 lulus, 1 dilewati, di Python 3.14 (cakupan 91,30%) dan
+  Python 3.12. `ruff check`, `ruff format --check`, dan `mypy` (209 berkas) lulus.
+
+### Yang ditemukan dan diperbaiki oleh tes
+
+- Bila test tracker tidak terbaca, pesan sebabnya tertimpa pesan "Belum ada catatan". Sekarang pesan asli
+  yang tampil.
+- Bila chart gagal disusun (mis. candle tidak ada di store), nomor trade di layar tetap maju padahal chart
+  masih trade lama. Sekarang nomor kembali ke trade yang sedang tampil.
+
+### Uji browser (sandbox)
+
+- `meta_impas_donchian` (T000023, 631 trade, 60 menit): chart tampil (300 candle, kotak trade, 4 garis
+  strategi, volume, Volume Profile harian 13 profil). Trade #100 lewat isian. RSI dipasang dari daftar, panel
+  setting terbuka; periode 0 ditolak, periode 5 diterapkan. Mata menyembunyikan, silang menghapus. Profil
+  rentang: seret membuat rentang (gabungan 3 potong 24 jam), seret tepi kanan memperlebar (5 potong). Lebar
+  640 piksel tanpa gulir mendatar. Halaman Execution dengan sesi `demo` tetap tampil benar.
+- Diulang sesudah cabang PR #44 digabung ke cabang ini: sub-tab Simulasi tampil sama (300 candle, 5 kotak
+  trade, 13 profil harian). Profil rentang dibuat dengan menyeret, lalu dipindah dengan menyeret pita di
+  dasarnya: rentang 4 sampai 6 Jan pindah ke 7 sampai 9 Jan 2021 dan profilnya dihitung ulang. Tab Risk:
+  simulasi 1.000 jalur `donchian_breakout` menampilkan batang sebaran di kanan dan blok "Analisis sebaran
+  hasil akhir" (4,4% jalur berakhir untung, 95,6% rugi atau impas; ini bukan pengujian).
+- Yang tidak diuji di browser: layar sentuh, dan menyeret rentang melewati tepi data yang dimuat.
+
+### Yang TIDAK dilakukan dan batasan
+
+- **Bukan pengujian.** Tidak ada strategi yang dijalankan, tidak ada catatan tracker baru. Hitungan tetap
+  2.646. Holdout tidak dibuka. Semua strategi masih BELUM LAYAK; chart ini tidak mengubah itu.
+- **Alat gambar (garis, kotak, teks) belum ada.** Bisa dibuat, dijadwalkan sesudah PR ini.
+- **Stop dan take profit yang bisa diseret belum ada.** Menunggu jawaban pertanyaan (av).
+- **Footprint tidak ada di Simulasi**: aggTrades hanya tersimpan beberapa hari. Footprint tetap fitur penuh di
+  Research dan Execution.
+- TPO, Volume Profile, Aggression, dan Footprint sebagai MASUKAN sinyal strategi belum ada; itu pekerjaan
+  riset (pengujian baru, perlu pra-registrasi), bukan tampilan.
+- Pilihan indikator tidak disimpan: hilang saat halaman dimuat ulang. Belum ada "setting bernama" untuk chart ini.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1983,6 +2071,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   strategi. Hitungan tetap 2.646. Holdout tidak dibuka.
 - Risk: batang sebaran hasil akhir (31 Des 2026 dini hari): Monte Carlo mengacak trade arsip, bukan pengujian.
   Hitungan tetap 2.646. Holdout tidak dibuka.
+- Strategy: sub-tab Simulasi (31 Des 2026 dini hari): menggambar trade arsip dan indikator, bukan pengujian.
+  Hitungan tetap 2.646. Holdout tidak dibuka; catatan dan candle di holdout tidak dibaca oleh sub-tab ini.
 
 ## Keputusan
 
@@ -2275,3 +2365,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    di atas candle, tombol Indikator dengan daftar dan setting mengambang, Volume Profile dan TPO untuk rentang
    yang ditarik dengan mouse). Alat gambar (garis, kotak) sesudah itu. Masih terbuka: (av), (au), (an), (af),
    dan perbaikan order bursa yang telat sekitar satu menit.
+30. Strategy: sub-tab Simulasi (31 Des 2026 dini hari): pemilik me-merge PR #44 dulu, lalu PR ini, menarik
+   `main`, dan membuka Strategy > Simulasi. Yang perlu dicek pemilik di Mac: chart tampil untuk catatan yang
+   candle 1 menitnya ada di store, daftar Indikator, panel setting, dan seret profil rentang. Berikutnya (pilih
+   satu): alat gambar (garis, kotak) di chart Simulasi; menyimpan pilihan indikator sebagai setting bernama;
+   atau kembali ke jalur testnet (hasil `tn2`, order bursa yang telat sekitar satu menit). Masih terbuka: (av),
+   (au), (an), (af).

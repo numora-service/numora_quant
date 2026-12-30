@@ -28,6 +28,7 @@ BAR_COLUMNS = ("open_time", "open", "high", "low", "close", "volume")
 
 SignalFunction = Callable[[pd.DataFrame, Mapping[str, Any]], pd.DataFrame]
 HistoryFunction = Callable[[Mapping[str, Any]], int]
+PlotFunction = Callable[[pd.DataFrame, Mapping[str, Any]], Mapping[str, pd.Series]]
 
 
 class SignalError(ValueError):
@@ -92,6 +93,10 @@ class StrategySpec:
         min_history: Fungsi `(params) -> jumlah candle` paling sedikit yang harus dilihat strategi supaya
             sinyal baris terakhir sama dengan sinyal pada riwayat penuh. Kosong = tidak ada syarat. Dipakai
             engine live, yang hanya menyimpan sejumlah candle terakhir.
+        plots: Fungsi `(bars, params) -> {nama garis: deret harga}` untuk chart simulasi (sub-tab Simulasi di
+            halaman Strategy): garis yang dibandingkan strategi dengan harga, mis. batas channel. Hanya untuk
+            ditampilkan; backtest dan engine live tidak pernah memanggilnya. Kosong = strategi tidak punya
+            garis di panel harga.
     """
 
     name: str
@@ -100,6 +105,20 @@ class StrategySpec:
     description: str = ""
     note: str = ""
     min_history: HistoryFunction | None = None
+    plots: PlotFunction | None = None
+
+    def chart_lines(self, bars: pd.DataFrame, overrides: Mapping[str, Any] | None = None) -> dict[str, pd.Series]:
+        """Garis strategi untuk chart simulasi. Kosong bila strategi tidak mendaftarkan `plots`.
+
+        Tiap deret harus sepanjang `bars` dengan indeks yang sama, supaya garis jatuh di candle yang benar.
+        """
+        if self.plots is None:
+            return {}
+        lines = {str(name): series for name, series in self.plots(bars, self.params(overrides)).items()}
+        for name, series in lines.items():
+            if len(series) != len(bars) or not series.index.equals(bars.index):
+                raise SignalError(f"Garis '{name}' strategi '{self.name}' tidak sepanjang tabel candle.")
+        return lines
 
     def history_needed(self, overrides: Mapping[str, Any] | None = None) -> int:
         """Jumlah candle paling sedikit yang dibutuhkan strategi dengan parameter ini. 0 = tidak ada syarat."""
