@@ -379,6 +379,7 @@ def _ml_status_badge() -> rx.Component:
         S.ML["status"],
         (mv.STATUS_OK, _badge("Tersedia", "green")),
         (mv.STATUS_STALE, _badge("Perkiraan usang", "orange")),
+        (mv.STATUS_NO_OPEN, _badge("Awal session tidak ada", "orange")),
         (mv.STATUS_HOLDOUT, _badge("Rentang holdout", "orange")),
         (mv.STATUS_CORRUPT, _badge("Berkas rusak", "orange")),
         _badge("Belum ada berkas", "gray"),

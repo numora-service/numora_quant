@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ import pandas as pd
 import pytest
 
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 
 
 def _utc_ms(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> int:
@@ -37,8 +39,10 @@ def _write_tab_parquet(path, rows: list[dict]) -> None:
 @pytest.fixture(autouse=True)
 def _clean_cache():
     mv.clear_cache()
+    sv.clear_cache()
     yield
     mv.clear_cache()
+    sv.clear_cache()
 
 
 def test_hand_calculation_m5_forecast_and_progress(tmp_path):
@@ -255,7 +259,7 @@ def test_session_rollover_at_00_00_utc_08_00_wita(tmp_path):
     assert mv.session_date_utc(at_rollover) == "2026-12-30"
 
     candles = [
-        {"open_time": _utc_ms(2026, 12, 29, 10, 0), "open": 80_000.0, "high": 85_000.0, "low": 78_000.0},
+        {"open_time": _utc_ms(2026, 12, 29, 0, 0), "open": 80_000.0, "high": 85_000.0, "low": 78_000.0},
         {"open_time": before_rollover, "open": 82_000.0, "high": 83_000.0, "low": 81_000.0},
         {"open_time": at_rollover, "open": 82_500.0, "high": 83_000.0, "low": 82_000.0},
     ]
@@ -309,7 +313,7 @@ def test_session_rollover_at_00_00_utc_08_00_wita(tmp_path):
 
 def test_no_look_ahead_candles(tmp_path):
     """Nilai pada waktu t tidak berubah saat candle masa depan (> t) ditambah atau diubah ekstrem."""
-    t0 = _utc_ms(2026, 12, 30, 1, 0)
+    t0 = _utc_ms(2026, 12, 30, 0, 0)
     t1 = _utc_ms(2026, 12, 30, 2, 0)
     t_future = _utc_ms(2026, 12, 30, 5, 0)
 
@@ -323,6 +327,8 @@ def test_no_look_ahead_candles(tmp_path):
 
     s1 = mv.session_stats_from_candles(past, as_of_ms=t1)
     s2 = mv.session_stats_from_candles(with_future, as_of_ms=t1)
+    assert s1["has_session_open"] is True
+    assert s1["open_price"] == pytest.approx(100_000.0)
     assert s1 == s2
 
 
@@ -349,3 +355,140 @@ def test_load_ml_for_view(tmp_path):
     snap = mv.load_ml_for_view(view, data_dir=tmp_path, now_ms=_utc_ms(2026, 12, 30, 1, 30))
     assert snap["status"] == mv.STATUS_OK
     assert snap["used_of_forecast_pct"] == pytest.approx(62.0, rel=1e-9)
+
+
+def _write_session_folder(folder, base_rows: list[dict], *, tf_minutes: int = 5) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    state = {
+        "engine": {
+            "identity": {
+                "strategy": "donchian_breakout",
+                "symbol": "BTCUSDT",
+                "timeframe_minutes": tf_minutes,
+                "base_minutes": 1,
+                "params": {},
+                "initial_equity": 10_000.0,
+                "fee_rate": 0.0005,
+                "slippage_rate": 0.0,
+            },
+            "broker": {"cash": 10_000.0, "position": None},
+            "counters": {"live_bars": len(base_rows), "warmup_bars": 0, "entry_signals": 0},
+            "last_equity": 10_000.0,
+            "risk": {},
+        }
+    }
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (folder / "base.jsonl").write_text(
+        "\n".join(json.dumps(row) for row in base_rows) + ("\n" if base_rows else ""),
+        encoding="utf-8",
+    )
+    (folder / "bars.jsonl").write_text("", encoding="utf-8")
+    (folder / "trades.jsonl").write_text("", encoding="utf-8")
+    (folder / "journal.jsonl").write_text("", encoding="utf-8")
+
+
+def test_regression_load_view_max_bars_truncation_keeps_true_session_open(tmp_path):
+    """Regresi: setelah >500 candle 1m (lewat ~16.20 WITA), buka 00.00 UTC dan range penuh tetap akurat."""
+    day_start = _utc_ms(2026, 12, 30, 0, 0)
+    base_rows = []
+    for i in range(600):
+        ts = day_start + i * 60_000
+        if i == 0:
+            # Awal sesi 00.00 UTC: open 100.000, lonjakan ke 106.000 -> range sesi sesungguhnya 6,00%.
+            o, h, lo, c = 100_000.0, 106_000.0, 100_000.0, 102_000.0
+        else:
+            # 500 candle terakhir sempit di sekitar 102.000 (range jendela chart hanya ~0,98%).
+            o, h, lo, c = 102_000.0, 102_500.0, 101_500.0, 102_000.0
+        base_rows.append(
+            {
+                "open_time": ts,
+                "open": o,
+                "high": h,
+                "low": lo,
+                "close": c,
+                "volume": 10.0,
+                "taker_buy_volume": 5.0,
+                "equity": 10_000.0,
+            }
+        )
+
+    session_folder = tmp_path / "runtime" / "live" / "s1"
+    _write_session_folder(session_folder, base_rows)
+    vol_dir = tmp_path / "data" / "BTCUSDT" / "analysis" / "vol"
+    _write_m5_parquet(
+        vol_dir / mv.FORECASTS_FILE,
+        [
+            {
+                "target_date": pd.Timestamp("2026-12-30"),
+                "Gabungan HAR-X + LightGBM": math.log(0.04),
+                "outer": math.log(0.06),
+            }
+        ],
+    )
+
+    view = sv.load_view(session_folder, chart_minutes=1, max_bars=500)
+    # Bukti candle chart benar-benar dipotong ke 500 (candle 00.00 UTC sudah terbuang dari view["candles"]).
+    assert len(view["candles"]) == 500
+    assert view["candles"][0]["open_time"] > day_start
+    assert view["session_ohlc"]["has_session_open"] is True
+    assert view["session_ohlc"]["open_price"] == pytest.approx(100_000.0)
+    assert view["session_ohlc"]["high_price"] == pytest.approx(106_000.0)
+    assert view["session_ohlc"]["low_price"] == pytest.approx(100_000.0)
+
+    snap = mv.load_ml_for_view(view, data_dir=tmp_path / "data", now_ms=day_start + 600 * 60_000)
+    assert snap["status"] == mv.STATUS_OK
+    assert snap["session_open"] == pytest.approx(100_000.0)
+    assert snap["realized_range_pct"] == pytest.approx(6.0, rel=1e-9)
+    assert snap["used_of_forecast_pct"] == pytest.approx(150.0, rel=1e-9)
+    assert snap["upper_bound_price"] == pytest.approx(106_000.0, rel=1e-9)
+    assert snap["lower_bound_price"] == pytest.approx(94_000.0, rel=1e-9)
+    assert len(snap["lines"]) == 2
+
+
+def test_regression_missing_session_open_returns_no_open_and_no_lines(tmp_path):
+    """Regresi: sesi dimulai tengah hari (tidak ada candle 00.00 UTC) -> tidak menebak, angka '-', tanpa garis."""
+    start_midday = _utc_ms(2026, 12, 30, 6, 0)
+    base_rows = [
+        {
+            "open_time": start_midday + i * 60_000,
+            "open": 102_000.0,
+            "high": 102_500.0,
+            "low": 101_500.0,
+            "close": 102_100.0,
+            "volume": 10.0,
+            "taker_buy_volume": 5.0,
+            "equity": 10_000.0,
+        }
+        for i in range(20)
+    ]
+
+    session_folder = tmp_path / "runtime" / "live" / "midday"
+    _write_session_folder(session_folder, base_rows)
+    vol_dir = tmp_path / "data" / "BTCUSDT" / "analysis" / "vol"
+    _write_m5_parquet(
+        vol_dir / mv.FORECASTS_FILE,
+        [
+            {
+                "target_date": pd.Timestamp("2026-12-30"),
+                "Gabungan HAR-X + LightGBM": math.log(0.04),
+                "outer": math.log(0.06),
+            }
+        ],
+    )
+
+    view = sv.load_view(session_folder, chart_minutes=1, max_bars=500)
+    assert view["session_ohlc"]["has_session_open"] is False
+    assert view["session_ohlc"]["open_price"] is None
+
+    snap = mv.load_ml_for_view(view, data_dir=tmp_path / "data", now_ms=start_midday + 30 * 60_000)
+    assert snap["status"] == mv.STATUS_NO_OPEN
+    assert snap["range_pct"] is None
+    assert snap["lines"] == []
+    assert "Awal session tidak ada di data, garis batas tidak digambar" in snap["message"]
+
+    fields = mv.display_ml_fields(snap)
+    assert fields["status"] == mv.STATUS_NO_OPEN
+    assert fields["range_text"] == "-"
+    assert fields["bound_text"] == "-"
+    assert fields["progress_text"] == "-"
+    assert fields["regime_text"] == "-"

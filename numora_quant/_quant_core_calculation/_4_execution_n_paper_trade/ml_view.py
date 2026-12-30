@@ -33,6 +33,7 @@ STATUS_MISSING = "missing"
 STATUS_STALE = "stale"
 STATUS_CORRUPT = "corrupt"
 STATUS_HOLDOUT = "holdout"
+STATUS_NO_OPEN = "no_open"
 
 STATUS_LABELS: dict[str, str] = {
     STATUS_OK: "Tersedia",
@@ -40,7 +41,10 @@ STATUS_LABELS: dict[str, str] = {
     STATUS_MISSING: "Belum ada berkas",
     STATUS_CORRUPT: "Berkas rusak",
     STATUS_HOLDOUT: "Rentang holdout",
+    STATUS_NO_OPEN: "Awal session tidak ada",
 }
+
+NO_OPEN_MESSAGE = "Awal session tidak ada di data, garis batas tidak digambar."
 
 USAGE_TEXT: dict[str, str] = {
     "kegunaan": (
@@ -152,6 +156,7 @@ def session_stats_from_candles(
     if not items:
         return {
             "session_date": session_date_utc(as_of_ms) if as_of_ms is not None else None,
+            "has_session_open": False,
             "open_price": None,
             "high_price": None,
             "low_price": None,
@@ -166,6 +171,19 @@ def session_stats_from_candles(
     day_end = day_start + DAY_MS
     day_items = [item for item in items if day_start <= item[0] < day_end]
 
+    has_session_open = bool(day_items) and day_items[0][0] == day_start
+    if not has_session_open:
+        return {
+            "session_date": session_date_utc(latest_ts),
+            "has_session_open": False,
+            "open_price": None,
+            "high_price": None,
+            "low_price": None,
+            "realized_range_price": None,
+            "realized_range_pct": None,
+            "candle_count": len(day_items),
+        }
+
     open_price = day_items[0][1]
     high_price = max(item[2] for item in day_items)
     low_price = min(item[3] for item in day_items)
@@ -174,6 +192,7 @@ def session_stats_from_candles(
 
     return {
         "session_date": session_date_utc(latest_ts),
+        "has_session_open": True,
         "open_price": open_price,
         "high_price": high_price,
         "low_price": low_price,
@@ -291,6 +310,7 @@ def load_session_ml_forecast(
     session_open: float | None = None,
     session_high: float | None = None,
     session_low: float | None = None,
+    has_session_open: bool = True,
     data_dir: str | Path | None = None,
     path: str | Path | None = None,
     now_ms: int | None = None,
@@ -404,6 +424,18 @@ def load_session_ml_forecast(
             ),
         )
 
+    if not has_session_open:
+        return _empty_snapshot(
+            status=STATUS_NO_OPEN,
+            symbol=sym,
+            session_date=session_date,
+            source_file=resolved.name,
+            created_ms=created_ms,
+            age_seconds=age_seconds,
+            latest_date=latest_date,
+            message=NO_OPEN_MESSAGE,
+        )
+
     row = matches.iloc[-1]
     range_cols = _M5_RANGE_COLS if fmt == "m5" else _TAB_RANGE_COLS
     model_used, range_log = _pick_first_finite(row, range_cols)
@@ -507,20 +539,29 @@ def load_ml_for_view(
     now_ms: int | None = None,
     holdout: HoldoutPolicy | None = PROJECT_HOLDOUT,
 ) -> dict[str, Any]:
-    """Baca perkiraan ML untuk sesi berjalan yang sedang tampil di `session_view.load_view`."""
+    """Baca perkiraan ML untuk sesi berjalan yang sedang tampil di `session_view.load_view`.
+
+    Memakai `view["session_ohlc"]` (OHLC utuh satu hari UTC sebelum dipotong `max_bars`) bila tersedia,
+    agar harga buka 00.00 UTC dan range berjalan tetap tepat meskipun jendela chart lebih pendek dari 1 hari.
+    """
     identity = view.get("identity") or {}
     symbol = str(identity.get("symbol") or "BTCUSDT")
-    candles = view.get("candles") or []
-    forming = view.get("forming")
-    stats = session_stats_from_candles(candles, forming)
+    ohlc = view.get("session_ohlc")
+    if isinstance(ohlc, Mapping):
+        stats: Mapping[str, Any] = ohlc
+    else:
+        candles = view.get("candles") or []
+        forming = view.get("forming")
+        stats = session_stats_from_candles(candles, forming)
     now_val = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    session_date = stats["session_date"] or session_date_utc(now_val)
+    session_date = str(stats.get("session_date") or session_date_utc(now_val))
     return load_session_ml_forecast(
         symbol,
         session_date=session_date,
-        session_open=stats["open_price"],
-        session_high=stats["high_price"],
-        session_low=stats["low_price"],
+        session_open=_finite_float(stats.get("open_price")),
+        session_high=_finite_float(stats.get("high_price")),
+        session_low=_finite_float(stats.get("low_price")),
+        has_session_open=bool(stats.get("has_session_open", False)),
         data_dir=data_dir,
         path=path,
         now_ms=now_val,
