@@ -174,10 +174,13 @@ Aturan keselamatan penutupan:
 1. Hanya order MARKET `reduceOnly=true`. Ukuran dan sisi diambil dari posisi BURSA yang baru dicek (bukan
    catatan): posisi positif ditutup SELL, negatif BUY. `reduceOnly` membuat bursa menolak order yang akan
    membuka atau membalik posisi.
-2. Order stop TIDAK dibatalkan sebelum posisi bursa dipastikan nol, jadi alur ini tidak pernah membuat posisi
-   tanpa stop. Satu pengecualian: bila bursa menolak order penutup dengan -2022 (order reduce-only bertabrakan
-   dengan order terbuka), order take profit dibatalkan dulu sebelum percobaan berikutnya, karena take profit
-   bukan pelindung. Setelah posisi nol: take profit lalu stop dibatalkan dan dipastikan.
+2. Order stop TIDAK dibatalkan sebelum posisi bursa dipastikan nol, kecuali bursa menolak order penutup dengan
+   -2022 (order reduce-only bertabrakan dengan order terbuka). Urutannya saat -2022: order take profit
+   dibatalkan dulu sebelum percobaan berikutnya, karena take profit bukan pelindung. Bila masih ditolak -2022,
+   atau take profit memang tidak ada, order stop dibatalkan TEPAT sebelum order penutup berikutnya dikirim
+   (keputusan pemilik 30 Des 2026: "boleh"). Akibatnya: bila order penutup itu gagal lagi, posisi tanpa stop
+   sampai percobaan berikutnya berhasil; tiap langkah dicatat di `flatten_try`. Penolakan dengan kode lain
+   tidak pernah membuat stop dibatalkan. Setelah posisi nol: take profit lalu stop dibatalkan dan dipastikan.
 3. Satu order penutup paling banyak per pengecekan (tiap candle dan tiap `--reconcile-seconds`; tanpa loop
    cepat). Nomor order buatan klien deterministik: `nq-<sid>-<waktu mulai penutupan>-f<n>`. Order yang nasibnya
    tidak jelas atau belum berstatus akhir ditanyakan dulu ke bursa sebelum ada order baru; tidak ada order ganda.
@@ -206,7 +209,7 @@ Tabel keputusan selama sesi berjalan:
 | Order stop atau take profit terpicu lalu selesai dengan sisa posisi, atau posisi tidak bisa dicek | Berhenti | Sisa ditutup, lalu berhenti |
 | Take profit atau stop tidak bisa dibatalkan saat order keluar | Berhenti, order keluar ditahan | Penutupan menggantikan order keluar; stop tetap sampai posisi nol |
 | Order pengaman lama belum dipastikan batal saat entry baru | Berhenti, entry tidak dikirim | Berhenti; order pengaman itu dibereskan tiap pengecekan sampai pasti batal |
-| Order stop atau take profit terpicu tetapi belum selesai | Berhenti, ditunggu | Sama (bursa sedang menutup; dicek lagi) |
+| Order stop atau take profit terpicu tetapi belum selesai (ditanya ulang beberapa kali dulu; bawaan 5 kali berjarak 0,5 detik) | Berhenti, ditunggu | Berhenti; sisa posisi bursa LANGSUNG ditutup `reduceOnly` (keputusan pemilik 30 Des 2026: "langsung tutup kalau sudah terpicu"). Bila bursa sudah menutupnya sendiri, tidak ada order yang dikirim |
 | Masalah pemasangan take profit (tidak diketahui, berbeda, status aneh) | Berhenti, stop tetap | Sama (stop tetap melindungi) |
 | Posisi bursa berbeda dari catatan, atau ada order bersyarat milik pihak lain | Berhenti | Sama: bisa menyangkut posisi yang dibuka tangan, jadi tidak ditutup otomatis |
 | Posisi yatim saat mulai atau `--resume` | Berhenti tanpa menutup | Sama |
@@ -343,10 +346,10 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 ## Batasan yang perlu diketahui
 
 - Penutupan `--on-reject close` hanya diuji dengan bursa tiruan. Belum pasti: apakah MARKET `reduceOnly`
-  ditolak -2022 selama order stop `closePosition` masih terpasang (bila ya, take profit dibatalkan, tetapi
-  order stop tidak; cermin lalu terus mencoba tiap pengecekan dan pemilik perlu menutup sendiri), kode error
-  bila posisi sudah nol, dan apakah `find_order` di Demo Trading selalu mengenali order yang nasibnya tidak
-  jelas.
+  ditolak -2022 selama order stop `closePosition` masih terpasang (bila ya, take profit dibatalkan dulu, lalu
+  order stop dibatalkan tepat sebelum order penutup berikutnya), kode error bila posisi sudah nol, apakah
+  order `reduceOnly` yang dikirim saat order stop sedang dieksekusi bursa diterima atau ditolak, dan apakah
+  `find_order` di Demo Trading selalu mengenali order yang nasibnya tidak jelas.
 - Belum pernah dijalankan ke server Binance. Sandbox pengembangan tidak bisa menjangkau Binance (HTTP 451),
   jadi semuanya diuji dengan bursa tiruan. Uji pertama ke Demo Trading dilakukan pemilik.
 - Order terlambat sekitar satu candle dasar. Engine baru melihat candle setelah candle itu tutup, jadi order

@@ -53,8 +53,12 @@ Analisis berat ini dihitung sekali lalu disimpan ke
 sehingga aplikasi tinggal membaca. Jalankan dari akar repo:
 
 ```bash
-python scripts/build_profile_similarity.py --start 2020-01-01 --end 2026-04-30
+python scripts/build_profile_similarity.py --start 2020-01-01 --end 2026-04-30 --k 20
 ```
+
+Arsip di repo dibangun dengan `--k 20` (keputusan pemilik 30 Des 2026), jadi isian "Jumlah sesi mirip (k)" di
+halaman bisa diisi 1 sampai 20. Tanpa `--k`, skrip menyimpan 5. Menaikkan k hanya menambah panjang daftar sesi
+mirip; jarak, persentil, dan lima sesi teratas tidak berubah.
 
 Opsi tambahan (`--bins`, `--window`, `--same-day-window`, `--k`, `--data-dir`, `--out-dir`) dapat dilihat lewat
 `python scripts/build_profile_similarity.py --help`. Perintah ini tidak menulis ke `research/test_tracker.jsonl`.
