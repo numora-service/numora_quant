@@ -65,7 +65,7 @@ from .engine import (
     EngineStateError,
     LiveEngine,
 )
-from .exchange_mirror import ORDERS_FILE, Exchange, ExchangeMirror, MirrorError
+from .exchange_mirror import ON_REJECT_CHOICES, ON_REJECT_CLOSE, ORDERS_FILE, Exchange, ExchangeMirror, MirrorError
 from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
 from .replay import RecordingConnection, ReplayFinished, replay_bars
 from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
@@ -165,6 +165,17 @@ def build_parser() -> argparse.ArgumentParser:
             "Jangan pasang order take profit di bursa. Bawaan: bila trade punya take profit, satu order "
             "TAKE_PROFIT_MARKET dipasang di harga take profit akun paper setelah order stop aktif. Take profit yang "
             "gagal dipasang hanya peringatan; order stop tetap terpasang. Mati bersama --no-exchange-stop"
+        ),
+    )
+    t.add_argument(
+        "--on-reject",
+        default=None,
+        choices=ON_REJECT_CHOICES,
+        help=(
+            "Sikap saat bursa menolak order atau perlindungan gagal selama sesi berjalan. Bawaan close: catat, tutup "
+            "posisi testnet sesi ini dengan order MARKET reduceOnly (dicoba tiap pengecekan sampai nol), bereskan "
+            "order stop dan take profit, lalu cermin berhenti. halt: langsung berhenti dan biarkan posisi untuk "
+            "diperiksa. Posisi yatim saat mulai atau --resume tidak pernah ditutup otomatis"
         ),
     )
     t.add_argument(
@@ -867,6 +878,8 @@ def _paper_session(
         raise ValueError("--no-exchange-stop hanya untuk --mode testnet")
     if args.no_exchange_take_profit and not testnet:
         raise ValueError("--no-exchange-take-profit hanya untuk --mode testnet")
+    if args.on_reject is not None and not testnet:
+        raise ValueError("--on-reject hanya untuk --mode testnet")
     if not args.session or not args.session.strip():
         raise ValueError(f"--mode {args.mode} butuh --session NAMA")
     if args.heartbeat_seconds < 0:
@@ -923,6 +936,7 @@ def _paper_session(
             tick=config.filters.tick_size,
             use_stop=not args.no_exchange_stop,
             use_take_profit=not args.no_exchange_stop and not args.no_exchange_take_profit,
+            on_reject=args.on_reject or ON_REJECT_CLOSE,
         )
         mirrors.append(mirror)
     label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"

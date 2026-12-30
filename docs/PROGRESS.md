@@ -1558,6 +1558,58 @@ kosongkan dulu".
   logikanya dengan data buatan di tes.
 - Tidak ada tes render DOM untuk halaman Kemiripan profil; yang diuji adalah logika murni dan pemilihan data.
 
+## Testnet: penolakan ditutup dan dicatat, harga terlewati tetap ditutup (30 Des 2026 malam)
+
+Cabang `feat/testnet-reject-close`, di atas PR #38. Menjawab butir 1 dan 3 dari jawaban pemilik 18.09 WITA:
+"tutup penolakan dan dicatat" dan "harus ada order, jadi meskipun terlewati harus close". Hanya menyangkut
+`--mode testnet` (uang simulasi). **Belum pernah dijalankan ke Binance**; semua diuji dengan bursa tiruan.
+
+### Yang selesai
+
+- Pilihan CLI `--on-reject {close,halt}` (hanya `--mode testnet`). Bawaan `close`. `halt` = perilaku lama:
+  berhenti dan membiarkan posisi bursa untuk pemilik.
+- Mode `close`: saat ada masalah yang meninggalkan posisi bursa tanpa pelindung pasti, kejadiannya dicatat di
+  `orders.jsonl` (`flatten`), lalu posisi bursa ditutup dengan order MARKET `reduceOnly` sebesar posisi yang
+  baru dicek (nomor `nq-<sid>-<waktu>-f<n>`). Paling banyak satu order per pengecekan, dicoba lagi tiap
+  pengecekan sampai posisi nol (`flatten_try`). Order stop dan take profit baru dibatalkan SETELAH posisi nol
+  (`flat`), lalu cermin berhenti. Order `reduceOnly` tidak bisa membuka atau membalik posisi.
+- Harga take profit sudah terlewati saat dipasang (`tp_crossed`, kode -2021 atau -4142): dulu hanya peringatan.
+  Sekarang, pada mode `close`, posisi ditutup saat itu juga lewat satu order MARKET `reduceOnly` (`tp_close`,
+  nomor berakhiran `-p`); order stop dibatalkan setelah posisi nol dan cermin jalan terus, sama seperti jalur
+  `stop_close` untuk harga stop yang terlewati. Bila order penutup itu gagal, penutupan berulang di atas
+  mengambil alih.
+
+| Kejadian saat sesi berjalan | `close` (bawaan) |
+| --- | --- |
+| Order masuk ditolak, tidak diketahui, atau tidak terisi | Dicatat, berhenti; posisi bursa (bila ada) ditutup |
+| Order keluar ditolak, tidak diketahui, atau terisi sebagian | Dicatat, posisi ditutup `reduceOnly`, berhenti |
+| Order stop ditolak, tidak diketahui, hilang, atau berbeda | Dicatat, posisi ditutup, berhenti |
+| Harga stop terlewati | Posisi ditutup sekarang (`stop_close`), cermin jalan terus |
+| Harga take profit terlewati | Posisi ditutup sekarang (`tp_close`), cermin jalan terus |
+| Stop atau take profit terpicu, selesai dengan sisa posisi | Sisa ditutup, berhenti |
+| Stop atau take profit terpicu tetapi belum selesai | Berhenti dan menunggu (bursa sedang menutup) |
+| Masalah pemasangan take profit selain "terlewati" | Peringatan atau berhenti; stop tetap melindungi |
+| Posisi bursa berbeda dari catatan, atau ada order pihak lain | Berhenti, TIDAK ditutup otomatis |
+| Posisi yatim saat mulai atau `--resume` | Berhenti, TIDAK ditutup otomatis |
+
+Tabel lengkap dua mode ada di `docs/TESTNET.md`.
+
+### Yang belum pasti (hanya bisa dijawab oleh Binance Demo Trading)
+
+- Apakah order MARKET `reduceOnly` ditolak (-2022) selama `STOP_MARKET closePosition` masih terpasang. Kode
+  sekarang tidak membatalkan stop sebelum posisi nol; bila bursa menolak karena itu, penutupan tidak akan
+  berhasil dan cermin hanya berhenti sambil terus mencoba. Lihat pertanyaan (aq).
+- Kode galat yang dipakai bursa untuk "harga sudah terlewati" pada order take profit. Bila bukan -2021 atau
+  -4142, `tp_close` tidak berjalan dan yang muncul hanya peringatan `tp_rejected`.
+- Kode galat `reduceOnly` saat posisi sudah nol, dan perilaku pencarian order di Demo Trading.
+- Dari sandbox ini `demo-fapi.binance.com` menjawab HTTP 451 (lokasi dibatasi), jadi uji ke bursa hanya bisa
+  dilakukan di mesin pemilik (panduan `docs/TESTNET.md`).
+
+### Yang TIDAK dilakukan
+
+- Tidak ada order ke bursa, tidak ada API key, tidak ada sesi testnet. Tidak ada mode uang sungguhan.
+- Tidak ada pengujian strategi; hitungan tetap 2.644. Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1654,6 +1706,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Portofolio dan Kemiripan profil (30 Des 2026 malam): tidak ada pengujian strategi; hitungan tetap 2.644 (23
   catatan). Arsip kemiripan profil berakhir 30 Apr 2026. Rata-rata jarak per nama hari dan persentil adalah
   angka deskriptif, bukan hasil strategi. Holdout tidak dibuka.
+- Testnet penolakan dan harga terlewati (30 Des 2026 malam): tidak ada pengujian strategi, tidak ada sesi
+  testnet, tidak ada order; hitungan tetap 2.644. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1909,3 +1963,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    sengaja kosong sampai ada dua strategi LAYAK. Pertanyaan (ap): arsip kemiripan profil menyimpan 5 sesi
    paling mirip per sesi; perlu dinaikkan (misalnya 20) supaya isian k bebas sampai 20? Itu hanya memperbesar
    parquet, bukan pengujian.
+24. Testnet penolakan dan harga terlewati (30 Des 2026 malam): pemilik me-merge PR ini paling akhir, lalu
+   menjalankan satu sesi testnet di mesin sendiri (`docs/TESTNET.md`) karena sandbox ditolak Binance (HTTP 451).
+   Pertanyaan (aq): bila order penutup ditolak -2022 karena order stop masih terpasang, bolehkah stop
+   dibatalkan tepat sebelum order penutup dikirim? (ar): posisi bursa yang berbeda dari catatan atau order
+   milik pihak lain ikut ditutup, atau tetap berhenti saja? (as): stop atau take profit yang terpicu tetapi
+   belum selesai: ditunggu atau ditutup? (at): posisi yatim saat mulai atau `--resume` ikut ditutup? (au):
+   masalah baru saat sesi sedang berhenti perlu satu percobaan penutupan?
