@@ -112,7 +112,9 @@ METHODS: tuple[MethodSpec, ...] = (
         limits=(
             "Saat harga bolak-balik di sekitar titik awal, sinyal sering berganti dan tiap pergantian membayar "
             "biaya. Versi ini memakai stop ATR dan satu aset, jadi tidak sama dengan makalah aslinya (banyak aset, "
-            "tanpa stop, diseimbangkan tiap bulan). Bukti di literatur juga diperdebatkan."
+            "tanpa stop, diseimbangkan tiap bulan). Bukti di literatur juga diperdebatkan. Diuji dua kali, "
+            "keduanya BELUM LAYAK: T000016 tanpa funding (+21,78%, 681 trade) dan T000020 dengan funding historis "
+            "(+17,94%, 680 trade, funding 357,83 USDT, p terkoreksi 1,0, PBO 0,63)."
         ),
         data="Candle futures BTCUSDT (sudah ada).",
         modules=(f"{_ROOT}/_2_strategy/strategies/tsmom.py",),
@@ -165,16 +167,22 @@ METHODS: tuple[MethodSpec, ...] = (
             "diambil atau dilewati'. Tujuannya membuang sinyal yang cenderung gagal."
         ),
         reading=(
-            "Strategi meta_tsmom dan meta_donchian memakai sinyal strategi dasarnya, lalu model memberi peluang "
-            "'trade ini untung setelah biaya'. Peluang di bawah ambang 0,5 berarti sinyal dibatalkan. Bandingkan "
-            "hasilnya dengan strategi dasar pada rentang yang sama, dan lihat berapa sinyal yang dibatalkan."
+            "Model memberi peluang 'trade ini untung setelah biaya' untuk tiap sinyal strategi dasar. Rancangan "
+            "pertama (meta_tsmom, meta_donchian) membatalkan sinyal bila peluang di bawah 0,5. Rancangan kedua "
+            "(meta_impas_tsmom, meta_impas_donchian) memakai ambang titik impas yang dihitung dari hasil latih: rugi "
+            "rata-rata dibagi (untung rata-rata + rugi rata-rata); menang 3 banding kalah 1 berarti ambang 0,25. "
+            "Bandingkan dengan strategi dasar pada rentang dan biaya yang sama."
         ),
         limits=(
             "Sudah diuji sekali untuk tiap strategi dasar (T000018 di atas tsmom, T000019 di atas donchian_breakout) "
             "dan tidak membantu: model membatalkan hampir semua sinyal, sehingga hanya 43 dan 15 trade yang tersisa "
             "dan 17 dari 21 jendela uji tidak berdagang. Penyebabnya: strategi ikut tren hanya menang sekitar 1 dari "
             "4 trade, jadi peluang menang jarang melewati 0,5, padahal hasilnya datang dari sedikit trade besar. "
-            "Mengganti ambang atau label adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung."
+            "Rancangan kedua (ambang titik impas, funding historis) juga BELUM LAYAK: T000022 di atas tsmom +24,23% "
+            "dari 531 trade (tsmom pada biaya sama, T000020: +17,94% dari 680 trade), T000023 di atas "
+            "donchian_breakout -6,62% dari 631 trade (dasarnya, T000021: -24,80%). p terkoreksi keduanya 1,0 dan PBO "
+            "0,64 dan 0,67, jadi selisih itu belum bisa dibedakan dari kebetulan. Rancangan ketiga pada data yang "
+            "sama adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung."
         ),
         data="Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.",
         modules=(
@@ -187,7 +195,7 @@ METHODS: tuple[MethodSpec, ...] = (
             f"{_ROOT}/_2_strategy/tests/test_methods_triple_barrier.py",
             f"{_ROOT}/_2_strategy/tests/test_meta_model.py",
         ),
-        strategy="meta_tsmom",
+        strategy="meta_impas_tsmom",
         references=(
             Reference(f"{_AFML}, bab 3 bagian 3.6 dan 3.7", _AFML_URL),
             Reference(
@@ -319,8 +327,9 @@ METHODS: tuple[MethodSpec, ...] = (
         status=STATUS_AVAILABLE,
         purpose=(
             "Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data "
-            "sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Dipanggil dari Python (`compute_pbo`); "
-            "belum ada tombol di layar."
+            "sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Walk-forward sekarang menyimpan return "
+            "harian semua kombinasi grid di jendela uji (`grid_returns.parquet`) dan mencatat PBO-nya; angkanya "
+            "tampil di sub-tab Detail, bagian Signifikansi."
         ),
         reading=(
             "Angka 0 sampai 1, makin kecil makin baik. Sekitar 0,5 berarti memilih kombinasi terbaik di data latih "
@@ -328,12 +337,13 @@ METHODS: tuple[MethodSpec, ...] = (
             "Kemiringan negatif berarti makin bagus di data latih, makin buruk sesudahnya."
         ),
         limits=(
-            "BELUM dinilai pada data asli proyek. Butuh return per periode dari SEMUA kombinasi yang dicoba; "
-            "arsip sekarang hanya menyimpan kurva modal kombinasi yang terpilih, sehingga angka PBO untuk pengujian "
-            "lama belum bisa dihitung. Membuang kombinasi yang kalah membuat angkanya terlalu bagus. PBO rendah "
-            "tidak berarti strategi layak setelah biaya."
+            "Hanya diagnostik: tidak mengubah putusan dan tidak menambah hitungan pengujian. Catatan sampai T000019 "
+            "tidak menyimpan return semua kombinasi, jadi PBO-nya kosong. Dengan 6 kombinasi dan 8 blok angkanya "
+            "kasar (70 pembagian). PBO rendah tidak berarti strategi layak setelah biaya: donchian_breakout "
+            "(T000021) PBO 0,14 tetapi semua kombinasinya rugi. Membuang kombinasi yang kalah membuat angkanya "
+            "terlalu bagus. Tidak dibuat saat holdout dibuka."
         ),
-        data="Return per periode tiap kombinasi parameter pada rentang yang sama (belum diarsipkan).",
+        data="Return harian tiap kombinasi grid di jendela uji (diarsipkan sejak T000020).",
         modules=(f"{_ROOT}/_3_backtest_n_optimizing/pbo.py",),
         tests=(f"{_ROOT}/_3_backtest_n_optimizing/tests/test_pbo.py",),
         references=(
@@ -440,8 +450,9 @@ METHODS: tuple[MethodSpec, ...] = (
         limits=(
             "Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua "
             "kali biaya, dan mesin backtest belum mendukung dua kaki sekaligus. Pembayaran funding di backtest "
-            "memakai harga buka candle, bukan harga mark bursa. Strategi lama BELUM dijalankan ulang dengan funding "
-            "historis."
+            "memakai harga buka candle, bukan harga mark bursa. tsmom dan donchian_breakout sudah dijalankan ulang "
+            "dengan funding historis (T000020, T000021): funding yang dibayar 357,83 dan 240,20 USDT dari modal "
+            "10.000 selama lima tahun, keduanya tetap BELUM LAYAK."
         ),
         data=(
             "Riwayat funding rate BTCUSDT 1 Jan 2020 sampai 30 Apr 2026 (sudah ada) dan candle spot (sudah ada). "
