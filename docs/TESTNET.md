@@ -201,6 +201,7 @@ Tabel keputusan selama sesi berjalan:
 | Order keluar ditolak, tidak diketahui, belum selesai, atau hanya terisi sebagian | Berhenti, posisi tertinggal | Posisi ditutup `reduceOnly`, lalu berhenti |
 | Order stop ditolak, tidak diketahui, harganya tidak sah, atau jawaban bursa berbeda | Berhenti, posisi tanpa stop | Posisi ditutup, lalu berhenti |
 | Harga stop terlewati dan penutupan langsung gagal | Berhenti | Ditutup lagi tiap pengecekan, lalu berhenti |
+| Harga take profit sudah terlewati saat dipasang (-2021 atau -4142) | Hanya peringatan; posisi menunggu order keluar akun paper | Posisi ditutup sekarang dengan MARKET `reduceOnly` (`tp_close`), order stop dibatalkan setelah posisi nol, cermin jalan terus. Bila order penutup itu gagal: ditutup lagi tiap pengecekan, lalu berhenti |
 | Order stop hilang atau statusnya tidak dikenal saat pencocokan | Berhenti | Posisi ditutup, lalu berhenti |
 | Order stop atau take profit terpicu lalu selesai dengan sisa posisi, atau posisi tidak bisa dicek | Berhenti | Sisa ditutup, lalu berhenti |
 | Take profit atau stop tidak bisa dibatalkan saat order keluar | Berhenti, order keluar ditahan | Penutupan menggantikan order keluar; stop tetap sampai posisi nol |
@@ -252,9 +253,10 @@ Cara kerja:
 Keputusan berhenti atau peringatan (dipilih yang paling aman; order stop tidak pernah dibatalkan karena take
 profit gagal):
 
-- Hanya PERINGATAN, cermin jalan terus: take profit ditolak bursa (`tp_rejected`), harganya sudah terlewati
-  (`tp_crossed`, -2021 atau -4142), harga take profit akun paper tidak sah, take profit langsung batal atau
-  belakangan hilang (`tp_lost`). Alasannya: posisi tetap dilindungi order stop, dan akun paper tetap keluar
+- Hanya PERINGATAN, cermin jalan terus: take profit ditolak bursa (`tp_rejected`), harga take profit akun
+  paper tidak sah, take profit langsung batal atau belakangan hilang (`tp_lost`). Harga yang sudah terlewati
+  (`tp_crossed`, -2021 atau -4142) hanya peringatan pada `--on-reject halt`; pada `--on-reject close` (bawaan)
+  posisi ditutup sekarang lewat order (`tp_close`), sesuai keputusan pemilik "meskipun terlewati harus close". Alasannya: posisi tetap dilindungi order stop, dan akun paper tetap keluar
   saat take profit-nya tercapai; yang hilang hanya take profit saat program mati.
 - BERHENTI (file `KILL`): nasib pemasangan take profit tidak diketahui (`tp_unknown`), jawaban bursa berbeda
   dari yang diminta, status yang tidak dikenal, take profit terpicu tetapi belum selesai, selesai dengan sisa
@@ -290,10 +292,10 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 | `kind` | Arti |
 |---|---|
-| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim pada sesi lama, `c` tutup karena stop terlewati, `s` order stop, `t` order take profit, `f<n>` order penutup ke-n dari `--on-reject close`) |
+| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim pada sesi lama, `c` tutup karena stop terlewati, `p` tutup karena take profit terlewati, `s` order stop, `t` order take profit, `f<n>` order penutup ke-n dari `--on-reject close`) |
 | `start` | Keadaan akun saat mulai atau lanjut: catatan, posisi bursa, order terbuka, saldo bebas |
 | `intent` | Niat order, ditulis sebelum dikirim: sisi, qty, `reduce_only`, harga acuan paper |
-| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, `stop_close` (penutupan karena harga stop sudah terlewati), atau `flatten` (order penutup `--on-reject close`). Catatan sesi lama bisa memuat `orphan` (penutupan otomatis posisi yatim, sudah tidak dipakai) |
+| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, `stop_close` (penutupan karena harga stop sudah terlewati), `tp_close` (penutupan karena harga take profit sudah terlewati, hanya `--on-reject close`), atau `flatten` (order penutup `--on-reject close`). Catatan sesi lama bisa memuat `orphan` (penutupan otomatis posisi yatim, sudah tidak dipakai) |
 | `rejected` | Bursa menyatakan order tidak dijalankan (kode error Binance ikut dicatat) |
 | `unknown` | Nasib order tidak diketahui dan bursa tidak menemukannya saat ditanya |
 | `resolved` | Niat dari sesi sebelumnya yang tidak ditemukan di bursa saat ditanyakan lagi; atau (`superseded: true`) yang isiannya sudah tercakup catatan posisi yang dicek ke bursa sesudahnya, jadi tidak ditambahkan lagi |
@@ -323,7 +325,7 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 | `tp_triggered` | Order take profit terpicu tetapi belum selesai |
 | `tp_filled` | Order take profit terpicu dan selesai: nomor dan harga isi order hasil pemicuan, posisi sebelum dan sesudah |
 | `tp_rejected` | Bursa menolak pemasangan take profit; hanya peringatan, order stop tetap |
-| `tp_crossed` | Harga take profit sudah terlewati saat dipasang (-2021 atau -4142); hanya peringatan |
+| `tp_crossed` | Harga take profit sudah terlewati saat dipasang (-2021 atau -4142); `--on-reject close`: posisi ditutup sekarang (`tp_close`); `halt`: hanya peringatan |
 | `tp_unknown` | Nasib pemasangan take profit tidak diketahui; cermin berhenti, order stop tetap |
 | `tp_lost` | Saat pencocokan: order take profit tidak lagi aktif; hanya peringatan |
 | `tp_skipped` | Take profit tidak dipasang (trade tanpa take profit, harganya tidak sah, atau sudah pernah dikirim) |
@@ -360,7 +362,9 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 - Order take profit di bursa belum terverifikasi di Demo Trading, termasuk apakah `STOP_MARKET` dan
   `TAKE_PROFIT_MARKET` yang sama-sama `closePosition` boleh terpasang bersamaan, kode error yang dipakai saat
   harga take profit sudah terlewati (-2021 atau -4142), dan urutan status take profit yang terpicu. Bila
-  bursa menolaknya, hanya peringatan; pakai `--no-exchange-take-profit` bila perlu.
+  bursa menolaknya dengan kode lain, hanya peringatan; pakai `--no-exchange-take-profit` bila perlu. Bila kode
+  "sudah terlewati" di Demo Trading ternyata berbeda dari dua kode itu, penutupan `tp_close` tidak berjalan dan
+  yang muncul hanya peringatan `tp_rejected`.
 - Take profit bursa terpicu oleh harga testnet, sedangkan akun paper menilai take profit dari candle pasar asli
   setelah candle tutup; keduanya bisa keluar di waktu berbeda.
 - Yang tidak dijelaskan dokumentasi dan karena itu tidak diandalkan: apakah order stop `closePosition` batal

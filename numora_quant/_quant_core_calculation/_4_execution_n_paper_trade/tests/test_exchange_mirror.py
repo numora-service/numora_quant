@@ -3060,3 +3060,59 @@ def test_masalah_baru_saat_sesi_berhenti_tidak_memulai_penutupan(tmp_path):
     mirror.reconcile()  # pencocokan akhir menemukan stop hilang
     assert mirror.halted and "TANPA stop" in mirror.reason
     assert flats(ex) == [] and ex.position == Decimal("0.010") and "flatten" not in kinds(tmp_path)
+
+
+# ---------------------------------------------------------------------- take profit terlewati (on_reject="close")
+def tp_crossed(code=-2021):
+    def refuse(ex, call):
+        raise OrderRejected("Order would immediately trigger.", code=code, status=400)
+
+    return refuse
+
+
+@pytest.mark.parametrize("code", [-2021, -4142])
+def test_harga_take_profit_terlewati_posisi_ditutup_dengan_order(tmp_path, code):
+    mirror, ex = tmake(tmp_path, on_reject="close")
+    ex.tp_reply = tp_crossed(code)
+    mirror.handle([tentry()])
+    assert [call["reduce_only"] for call in ex.sent] == [False, True]
+    close = ex.sent[-1]
+    assert close["side"] == "SELL" and close["quantity"] == "0.010" and close["client_id"].endswith("-p")
+    assert mirror.held == 0 and ex.position == 0
+    assert mirror.tp is None and mirror.stop is None  # order stop dibatalkan SETELAH posisi nol
+    assert mirror.state == STATE_OK and not kill(tmp_path) and flats(ex) == []
+    (row,) = of(tmp_path, "tp_crossed")
+    assert row["code"] == code
+    assert [row["event"] for row in of(tmp_path, "intent")] == ["entry", "tp_close"]
+    mirror.handle([exit_()])  # keluar akun paper menyusul: tidak ada order lagi
+    assert len(ex.sent) == 2
+    assert of(tmp_path, "skipped")[-1]["reason"] == "posisi sudah ditutup lebih dulu di bursa (take profit terlewati)"
+
+
+def test_take_profit_terlewati_mode_halt_tetap_hanya_peringatan(tmp_path):
+    mirror, ex = tmake(tmp_path, on_reject="halt")
+    ex.tp_reply = tp_crossed()
+    mirror.handle([tentry()])
+    assert len(ex.sent) == 1 and mirror.held == Decimal("0.010")
+    assert mirror.state == STATE_OK and warned(mirror) and mirror.stop["status"] == "NEW"
+
+
+def test_take_profit_terlewati_order_penutup_ditolak_diteruskan_penutupan_berulang(tmp_path):
+    mirror, ex = tmake(tmp_path, on_reject="close")
+    ex.tp_reply = tp_crossed()
+    ex.reply = refuse_reduce(times=1)
+    mirror.handle([tentry()])
+    # Order `tp_close` ditolak: dicatat, lalu `_flatten` menutup posisi di pengecekan yang sama dan cermin berhenti.
+    assert [row["event"] for row in of(tmp_path, "rejected")] == ["tp_close"]
+    assert len(flats(ex)) == 1 and ex.position == 0 and mirror.held == 0
+    assert mirror.stop is None and mirror.tp is None
+    assert mirror.halted and kill(tmp_path) and "sudah DITUTUP" in mirror.reason
+
+
+def test_take_profit_ditolak_kode_lain_tidak_menutup_posisi(tmp_path):
+    mirror, ex = tmake(tmp_path, on_reject="close")
+    ex.tp_reply = tp_crossed(code=-1111)
+    mirror.handle([tentry()])
+    assert len(ex.sent) == 1 and mirror.held == Decimal("0.010")
+    assert mirror.state == STATE_OK and warned(mirror) and mirror.stop["status"] == "NEW"
+    assert of(tmp_path, "tp_rejected") and not of(tmp_path, "tp_crossed")

@@ -1345,8 +1345,10 @@ class ExchangeMirror:
     def _place_tp(self, *, event_time: int, price: Any) -> None:
         """Pasang order take profit untuk posisi yang dipegang, hanya bila order stop sudah dipastikan aktif.
 
-        Kegagalan yang pasti (ditolak, harga tidak sah, harga sudah terlewati) hanya peringatan. Nasib yang tidak
-        diketahui menghentikan cermin. Order stop tidak pernah disentuh di sini.
+        Kegagalan yang pasti (ditolak, harga tidak sah) hanya peringatan. Harga yang sudah terlewati: dengan
+        `on_reject="close"` posisi ditutup sekarang lewat `_tp_crossed_close`; dengan `"halt"` hanya peringatan
+        (perilaku lama). Nasib yang tidak diketahui menghentikan cermin. Order stop tidak disentuh selama posisi
+        masih ada.
         """
         if not self.use_take_profit or self.held == _ZERO or self.tp is not None:
             return
@@ -1395,7 +1397,9 @@ class ExchangeMirror:
                 message=str(exc)[:300],
                 event="take_profit",
             )
-            if crossed:
+            if crossed and self.on_reject == ON_REJECT_CLOSE:
+                self._tp_crossed_close(event_time=event_time, side=side, trigger=trigger, code=exc.code)
+            elif crossed:
                 self._tp_warn(f"harga {_text(trigger)} sudah terlewati di bursa (kode {exc.code}); tidak dipasang")
             else:
                 self._tp_warn(f"ditolak bursa (kode {exc.code}); tidak dipasang")
@@ -1423,6 +1427,35 @@ class ExchangeMirror:
             self._tp_warn(f"order {client_id} langsung berstatus {found.status} di bursa")
         elif outcome == _STUCK:
             self.halt(f"order take profit {client_id} berstatus {found.status} yang tidak dikenal")
+
+    def _tp_crossed_close(self, *, event_time: int, side: str, trigger: Decimal, code: int | None) -> None:
+        """Harga take profit sudah terlewati saat order dipasang (`on_reject="close"`): posisi ditutup sekarang.
+
+        Keputusan pemilik 30 Des 2026: penutupan harus lewat order, juga bila harganya sudah terlewati. Satu order
+        MARKET `reduceOnly` sebesar posisi yang dipegang. Order stop TIDAK dibatalkan sebelum posisi nol, supaya
+        posisi tidak pernah tanpa pelindung. Bila order penutup gagal, `_send` memanggil `_fail` dan penutupan
+        diteruskan `_flatten` di pengecekan berikutnya.
+        """
+        self._out(
+            f"[testnet] harga take profit {_text(trigger)} sudah terlewati di bursa (kode {code}); posisi ditutup "
+            "sekarang."
+        )
+        self._send(
+            event="tp_close", tag="p", side=side, qty=abs(self.held), reduce_only=True, source={"time_ms": event_time}
+        )
+        if self.held != _ZERO:
+            if not self.halted:  # terisi sebagian tanpa kegagalan yang dilaporkan `_send`
+                self._fail(
+                    f"posisi {_text(self.held)} belum tertutup setelah harga take profit terlewati; order stop tetap "
+                    "terpasang"
+                )
+            return
+        self._stopped_out, self._closed_by = True, "take profit terlewati"
+        if self.stop is not None and self._clear_stop() == _STUCK and self.stop is not None:
+            self._fail(
+                f"order stop {self.stop['client_id']} tidak bisa dibatalkan atau dicek setelah posisi ditutup; "
+                "mungkin masih terpasang di bursa"
+            )
 
     def _tp_live(self, found: StopResult) -> None:
         """Order take profit dipastikan terpasang dan menunggu. Jawaban yang bertentangan = tidak pasti."""
