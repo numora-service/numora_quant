@@ -339,6 +339,11 @@ dan tidak memakai jaringan.
 
 ## Tes
 
+Catatan tampilan (uji browser 30 Des 2026): garis batas memakai cara gambar yang sama dengan garis posisi
+(garis harga putus-putus), jadi tidak ikut memperlebar skala harga. Bila satu batas berada di luar rentang harga
+yang sedang tampil, garis itu tidak terlihat sampai chart digeser atau skala harga ditarik; angkanya tetap ada di
+baris "Batas atas gerak (90%)".
+
 - `_4_execution_n_paper_trade/tests/test_ml_view.py`: pembacaan `forecasts.parquet` (M5) dan `result.parquet`
   (tab ML), berkas tidak ada, perkiraan usang, berkas rusak, penolakan tanggal holdout, pergantian sesi tepat
   00.00 UTC (08.00 WITA), hitungan tangan "sudah X% dari tebakan", bukti tanpa look-ahead, serta uji impor

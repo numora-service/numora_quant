@@ -1397,6 +1397,52 @@ Dasar: jawaban pemilik (ae) "lakukan semuanya". Cabang `feat/funding-tier2`, di 
   sama; sidik deret kejadian (`funding_events_sha256`) tetap sama, sidik berkas bisa berbeda. Karena itu berkas
   hasil unduhan ini yang di-commit.
 
+## Volatilitas ML di halaman Execution dan take profit di bursa (30 Des 2026 sore)
+
+Dasar: jawaban pemilik (ae) "lakukan semuanya" (sisa M7: tampilan ML), (t) take profit di bursa "yes", (p)
+posisi yatim tidak ditutup otomatis, (s) pemicu stop = harga stop paper apa adanya. Cabang
+`feat/execution-ml-tp`, di atas PR funding dan tier 2.
+
+### Yang selesai
+
+- `_4_execution_n_paper_trade/ml_view.py` (hitungan murni): membaca perkiraan volatilitas yang SUDAH tersimpan
+  (`forecasts.parquet` dari M5, lalu `result.parquet` dari tab ML) untuk SATU sesi berjalan. Tidak melatih ulang,
+  tidak memakai jaringan, menolak tanggal holdout. Status: Tersedia, Perkiraan usang, Belum ada berkas, Berkas
+  rusak, Rentang holdout, Awal session tidak ada.
+- Kartu "Indikator chart" kini punya dua sub-tab: "Profil harian" (isi lama, tidak diubah) dan "Volatilitas ML"
+  (tebakan range, "sudah X% dari tebakan", batas atas gerak 90%, rezim HMM bila tersimpan, berkas dan umurnya,
+  saklar "Garis batas gerak (bukan target)", lalu kegunaan, cara baca, batasan). Jumlah kartu tetap 6.
+- `session_view.load_view` mengisi `session_ohlc` (OHLC satu hari UTC utuh sebelum dipotong `max_bars`), supaya
+  harga buka 08.00 WITA tetap benar walau jendela chart pendek.
+- Take profit di bursa (testnet): `place_take_profit` (`TAKE_PROFIT_MARKET`, `closePosition=true`), dipasang
+  hanya sesudah order stop dipastikan aktif; pemicu dibulatkan menjauhi harga masuk. Bisa dimatikan dengan
+  `--no-exchange-take-profit`. Order stop tidak pernah dibatalkan karena alur take profit gagal.
+- Posisi yatim saat `--resume`: tidak ada order yang dikirim; cermin berhenti, file `KILL` ditulis, layar
+  menulis langkah manualnya (tutup sendiri di Binance Demo Trading, hapus `KILL`, `--resume --adopt-position`).
+- Pemicu stop di bursa memakai harga stop akun paper apa adanya (sudah begitu; kini tertulis sebagai keputusan).
+
+### Uji browser (sandbox, sesi `demo` dengan candle buatan)
+
+- Enam kartu: Sesi & koneksi, Akun & posisi, Risiko & tombol darurat, Setting chart, Indikator chart, Order flow.
+- Data asli: `result.parquet` terakhir berisi tebakan untuk sesi 27 Des 2026, jadi status "Perkiraan usang",
+  semua angka "-", dan saklar garis yang dinyalakan tidak menggambar apa pun. Garis Masuk dan Stop serta Volume
+  Profile dan TPO tetap tampil.
+- Jalur "Tersedia" diuji dengan satu berkas `forecasts.parquet` BUATAN (tebakan 4%, batas 5,8%) yang dihapus
+  sesudah uji: tebakan 4,00% (3.293,79), "sudah 87% dari tebakan (3,48% / 2.865,71)", batas 77.568,85 sampai
+  87.120,86, cocok dengan hitungan tangan dari harga buka sesi 82.344,86. Garis batas atas muncul dengan label
+  "Batas atas gerak ML (bukan target)"; garis posisi tidak terganggu.
+- Temuan: garis batas tidak memperlebar skala harga, jadi batas yang berada di luar rentang tampil tidak
+  terlihat sampai chart digeser (dicatat di `docs/LIVE_UI.md`).
+
+### Yang TIDAK dilakukan dan batasan
+
+- Tidak ada sesi testnet yang dijalankan dan tidak ada order yang dikirim ke Binance dari sandbox; alur take
+  profit hanya diuji dengan bursa tiruan. Urutan status nyata Binance saat pasangan order `closePosition`
+  dibatalkan belum terverifikasi.
+- Tidak ada pengujian strategi; hitungan tracker tetap 2.640 (19 catatan). Holdout tidak dibuka.
+- Perkiraan volatilitas tidak diperbarui otomatis; berkas harus dibuat ulang dari tab ML atau skrip M5.
+- Batas conformal tidak dipakai (gagal lulus penilaian M5).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1482,6 +1528,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Funding, Wasserstein, PBO (30 Des 2026 sore): tidak ada pengujian strategi; hitungan tetap 2.640 (19
   catatan). Data funding yang diunduh berakhir 30 Apr 2026 16.00 UTC; `sync_funding.py` menolak rentang holdout.
   Holdout tidak dibuka. Ringkasan funding per tahun adalah angka deskriptif, bukan hasil strategi.
+- Volatilitas ML di Execution dan take profit bursa (30 Des 2026 sore): tidak ada pengujian strategi dan tidak
+  ada sesi testnet; hitungan tetap 2.640. Tampilan ML menolak tanggal holdout. Satu berkas perkiraan buatan
+  dipakai untuk uji tampilan lalu dihapus; tidak ada angka darinya yang dipakai untuk menilai apa pun.
 
 ## Keputusan
 
@@ -1720,3 +1769,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    harus ditulis dulu di pra-registrasi. Pertanyaan (ak): return semua kombinasi grid diarsipkan supaya PBO bisa
    dihitung untuk pengujian berikutnya? Pertanyaan (al): Wasserstein diberi tampilan di tab Research (sesi
    paling mirip) atau cukup sebagai fungsi dulu?
+21. Volatilitas ML di Execution dan take profit bursa (30 Des 2026 sore): pemilik review dan merge PR-nya
+   paling akhir. Di mesin sendiri: `git pull`, `reflex run`, buka `/terminal/execution`, kartu "Indikator chart",
+   sub-tab "Volatilitas ML". Agar statusnya "Tersedia", perbarui perkiraan dulu di tab Machine Learning.
+   Pertanyaan (am): saat sesi berjalan, penutupan otomatis tetap ada di dua jalur (stop terlewati lalu
+   `stop_close` reduceOnly; take profit macet membuat cermin berhenti). Boleh, atau jalur itu juga harus
+   berhenti tanpa order seperti posisi yatim? Pertanyaan (an): garis batas ML perlu ikut memperlebar skala harga
+   supaya dua-duanya selalu terlihat?
