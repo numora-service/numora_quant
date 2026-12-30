@@ -104,11 +104,14 @@ def test_replay_on_strategy_candles_matches_the_backtest_command(store, tmp_path
     other = tmp_path / "bt.jsonl"
     argv = ["--data-dir", str(store), "--tracker", str(other), "--strategy", "donchian_breakout", "--tf", "60"]
     argv += ["--start", "2024-01-01", "--end", "2024-01-10", *HYPOTHESIS, *args]
+    argv += ["--runs-dir", str(tmp_path / "runs")]
     assert backtest_main(argv, out=lines.append, now=NOW) == 0
     replay, backtest = tracker.records()[0], TestTracker(other).records()[0]
     assert replay["max_history"] is None
     assert "Riwayat untuk sinyal: semua candle strategi" in text
     skip = {"id", "kind", "engine", "base_minutes", "max_history", "recorded_at"}
+    # Isian reproduksi yang hanya ditulis run_backtest.py (aturan bursa, rentang muat, versi kode).
+    skip |= {"filters", "max_hold_bars", "load_start", "load_end", "git_commit", "git_dirty"}
     assert {k: v for k, v in replay.items() if k not in skip} == {k: v for k, v in backtest.items() if k not in skip}
     assert replay["n_trades"] >= 3
 

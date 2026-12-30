@@ -15,13 +15,14 @@ from typing import Any
 import pandas as pd
 
 from .._2_strategy.strategies.base import StrategySpec
+from .archive import parse_record_time
 from .checklist import Checklist, ChecklistRules, evaluate_checklist
 from .engine import BacktestConfig, BacktestResult, run_backtest
 from .holdout import format_ms
 from .lookahead import LookaheadReport, check_no_lookahead
 from .metrics import daily_returns, period_breakdown, stability, summarize
 from .stats import bonferroni, deflated_sharpe_ratio
-from .tracker import KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker
+from .tracker import KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker, _clean
 from .walkforward import Fold, WalkForwardResult, walk_forward
 
 
@@ -209,6 +210,7 @@ def run_strategy(
     has_tests: bool | None = None,
     has_docs: bool | None = None,
     rules: ChecklistRules | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> RunReport:
     """Satu backtest dengan satu set parameter, dicatat sebagai 1 pengujian.
 
@@ -238,7 +240,7 @@ def run_strategy(
         has_tests=has_tests,
         has_docs=has_docs,
         rules=rules,
-        extra={},
+        extra=dict(extra or {}),
     )
 
 
@@ -261,11 +263,13 @@ def run_walk_forward(
     has_tests: bool | None = None,
     has_docs: bool | None = None,
     rules: ChecklistRules | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> RunReport:
     """Walk-forward, dicatat sebagai 1 pengujian (hasil gabungan jendela uji).
 
     Pemilihan parameter terjadi di jendela latih, jadi kombinasi yang dicoba di sana tidak menambah hitungan
-    pengujian; jumlahnya tetap dicatat di `n_configs` dan `n_train_runs` supaya terlihat.
+    pengujian; jumlahnya tetap dicatat di `n_configs` dan `n_train_runs` supaya terlihat. `extra` ditambahkan
+    ke catatan (mis. aturan bursa dan rentang muat), tetapi tidak bisa menimpa isian walk-forward di atas.
     """
     if not hypothesis.strip():
         raise ValueError("hypothesis wajib diisi sebelum pengujian dijalankan")
@@ -295,6 +299,7 @@ def run_walk_forward(
         has_docs=has_docs,
         rules=rules,
         extra={
+            **dict(extra or {}),
             "n_configs": wf.n_configs,
             "n_train_runs": wf.n_train_runs,
             "objective": objective,
@@ -304,3 +309,93 @@ def run_walk_forward(
         },
         wf=wf,
     )
+
+
+@dataclass
+class Reproduction:
+    """Hasil menjalankan ulang satu catatan lama. BUKAN pengujian baru dan tidak pernah dicatat.
+
+    Attributes:
+        result: Hasil backtest (walk-forward: gabungan jendela uji), siap diarsipkan.
+        problems: Perbedaan dengan catatan di luar angka ringkas (penolakan, lipatan); kosong = cocok.
+        walk_forward: Rincian walk-forward; kosong untuk backtest tunggal.
+    """
+
+    result: BacktestResult
+    problems: list[str]
+    walk_forward: WalkForwardResult | None = None
+
+
+def record_folds(record: Mapping[str, Any]) -> list[Fold]:
+    """Bangun ulang lipatan walk-forward dari tanggal per lipatan di catatan.
+
+    Catatan tidak menyimpan akhir jendela latih. CLI tidak punya jeda (embargo) antara latih dan uji, jadi akhir
+    latih = awal uji. Lipatan diambil dari tanggal tersimpan, bukan dihitung ulang dari `train_days`, supaya
+    rentang muat data tidak mengubah lipatannya.
+    """
+    rows = record.get("folds")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"Catatan {record.get('id')} tidak berisi daftar lipatan")
+    folds: list[Fold] = []
+    for row in rows:
+        test_start = parse_record_time(row["test_start"])
+        folds.append(
+            Fold(
+                index=int(row["fold"]),
+                train_start_ms=parse_record_time(row["train_start"]),
+                train_end_ms=test_start,
+                test_start_ms=test_start,
+                test_end_ms=parse_record_time(row["test_end"]),
+            )
+        )
+    return folds
+
+
+def _same(name: str, new: Any, old: Any, problems: list[str]) -> None:
+    if _clean(new) != _clean(old):
+        problems.append(f"{name}: hasil ulang {_clean(new)!r}, catatan {_clean(old)!r}")
+
+
+def reproduce_record(
+    bars: pd.DataFrame, spec: StrategySpec, record: Mapping[str, Any], config: BacktestConfig
+) -> Reproduction:
+    """Jalankan ulang catatan `backtest` atau `walk_forward` dengan parameter dan lipatan yang tercatat.
+
+    Ini REPRODUKSI untuk membuat arsip catatan lama, bukan pengujian baru: tidak ada yang ditulis ke tracker
+    dan hitungan pengujian tidak berubah. Uji potong data tidak diulang karena sudah lulus saat catatan dibuat.
+    Selain angka ringkas (diperiksa `archive.check_against_record`), penolakan risk engine dan, untuk
+    walk-forward, parameter terpilih serta jumlah trade per lipatan ikut dibandingkan; perbedaannya ada di
+    `problems`. Pemanggil wajib menolak menyimpan arsip bila `problems` tidak kosong.
+    """
+    if spec.name != record.get("strategy"):
+        raise ValueError(f"Strategi {spec.name!r} bukan strategi catatan ({record.get('strategy')!r})")
+    params = record.get("params")
+    if not isinstance(params, Mapping):
+        raise ValueError(f"Catatan {record.get('id')} tidak berisi params")
+    problems: list[str] = []
+    wf: WalkForwardResult | None = None
+    if record.get("kind") == KIND_BACKTEST:
+        result = run_backtest(bars, spec.signals(bars, spec.params(params)), config)
+    elif record.get("kind") == KIND_WALK_FORWARD:
+        grid = {name: list(values) for name, values in params.items()}
+        folds = record_folds(record)
+        wf = walk_forward(
+            bars,
+            spec,
+            grid,
+            config,
+            folds,
+            objective=str(record.get("objective", "net_return_pct")),
+            min_train_trades=int(record.get("min_train_trades", 30)),
+        )
+        result = wf.combined
+        _same("n_configs", wf.n_configs, record.get("n_configs"), problems)
+        _same("n_train_runs", wf.n_train_runs, record.get("n_train_runs"), problems)
+        rows = wf.folds.to_dict(orient="records")
+        for row, old in zip(rows, record["folds"], strict=True):
+            _same(f"lipatan {row['fold']} params", row["params"], old.get("params"), problems)
+            _same(f"lipatan {row['fold']} test_trades", row["test_trades"], old.get("test_trades"), problems)
+    else:
+        raise ValueError(f"Catatan {record.get('id')} berjenis {record.get('kind')!r}; tidak bisa direproduksi")
+    _same("rejections", result.rejections, record.get("rejections", {}), problems)
+    return Reproduction(result=result, problems=problems, walk_forward=wf)

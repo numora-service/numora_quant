@@ -6,14 +6,16 @@ diambil dari `STRATEGY_REGISTRY`. Karena itu membuka halaman Strategy tidak mena
 
 Aturan pemilihan bukti:
 
-- Hasil yang ditampilkan untuk satu strategi adalah catatan TERAKHIR (urutan tulis) berjenis `backtest`,
-  `walk_forward`, atau `replay` yang bertanda `touches_holdout = false`. Tidak ada pemilihan "hasil terbaik";
-  bila catatan terakhir tidak lengkap, isian yang kosong ditulis "-" dan catatan lain tidak dipakai sebagai
-  gantinya.
+- Hasil yang ditampilkan untuk satu strategi adalah catatan TERAKHIR (urutan tulis) berjenis `backtest` atau
+  `walk_forward` yang bertanda `touches_holdout = false`. Tidak ada pemilihan "hasil terbaik"; bila catatan
+  terakhir tidak lengkap, isian yang kosong ditulis "-" dan catatan lain tidak dipakai sebagai gantinya.
+- Catatan `replay` (candle tersimpan diputar lewat engine live) DIPISAH: tidak dipakai sebagai hasil historis,
+  tidak ikut peringkat, dan tidak ikut Bandingkan (keputusan pemilik 30 Des 2026). Ia hanya ikut dihitung dan
+  muncul di riwayat catatan.
 - Catatan yang menyentuh holdout, atau yang tidak punya tanda itu, tidak pernah dipakai sebagai hasil dan
   angkanya tidak dikirim ke layar. Hitungan pengujiannya tetap dijumlahkan. Tanda saja tidak dipercaya:
   catatan bertanda `false` yang rentang datanya jelas bersinggungan dengan `PROJECT_HOLDOUT` juga ditolak.
-- Sesi paper, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
+- Sesi paper, replay, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
   ikut dihitung dan muncul di riwayat catatan.
 - Kosong bukan nol: angka yang tidak tercatat ditulis "-".
 - Putusan dan checklist diambil dari catatan (dihitung saat pengujian dijalankan), tidak dihitung ulang di
@@ -22,8 +24,9 @@ Aturan pemilihan bukti:
 Peringkat di Daftar memakai skor komposit 0 sampai 100 (`composite_score`), yang hanya menggabungkan angka
 yang sudah tersimpan di catatan. Skor mengurutkan, tidak memutuskan: layak atau tidak tetap ditentukan
 checklist. Strategi yang rugi setelah biaya mendapat skor 0.
-Strategi dengan kurang dari `MIN_RANK_TRADES` trade diberi peringatan dan tidak diberi nomor peringkat, karena
-dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan.
+Strategi dengan kurang dari `MIN_RANK_TRADES` trade tetap diberi nomor peringkat, tetapi dengan peringatan:
+dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan (keputusan pemilik 30 Des 2026: cukup
+peringatan).
 
 Waktu ditampilkan dalam WITA (UTC+8). `data_start` dan `data_end` di catatan adalah teks UTC; `data_end`
 bersifat eksklusif (candle pada waktu itu tidak ikut).
@@ -53,7 +56,7 @@ from .tracker import (
     TrackerError,
 )
 
-RESULT_KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD, KIND_REPLAY)
+RESULT_KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD)
 KIND_LABEL = {
     KIND_BACKTEST: "Backtest",
     KIND_WALK_FORWARD: "Walk-forward",
@@ -158,7 +161,14 @@ def _utc_moment(text: Any) -> datetime | None:
     try:
         return datetime.strptime(text.strip(), _TEXT_TIME).replace(tzinfo=UTC)
     except ValueError:
+        pass
+    # Bentuk lain yang masih jelas maknanya (tanggal saja, ISO dengan detik atau zona) ikut dikenali. Tanpa ini
+    # catatan bertanggal `2026-05-02` lolos dari pemeriksaan holdout hanya karena tidak menulis jam.
+    try:
+        moment = datetime.fromisoformat(text.strip())
+    except ValueError:
         return None
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
 def wita_text(text: Any) -> str:
@@ -421,6 +431,8 @@ def _history_row(record: Mapping[str, Any]) -> Text:
             use = "Hasil historis"
         else:
             use = "Tidak ditampilkan (menyentuh holdout atau tanpa tanda holdout)"
+    elif kind == KIND_REPLAY:
+        use = "Replay engine live; dipisah dari hasil historis"
     elif kind == KIND_PAPER:
         use = "Catatan mulai sesi; hasilnya ada di halaman Execution"
     elif kind == KIND_PARITY:
@@ -570,7 +582,8 @@ def few_trades(record: Mapping[str, Any] | None) -> bool:
 def _ranked(entries: list[Any]) -> list[tuple[Any, float | None, int | None]]:
     """Urutan Daftar: berperingkat dulu (skor tertinggi di atas, seri urut nama), sisanya urut nama.
 
-    Nomor peringkat hanya untuk strategi yang punya skor dan punya minimal `MIN_RANK_TRADES` trade.
+    Nomor peringkat untuk tiap strategi yang punya skor dan jumlah trade yang sah. Kurang dari
+    `MIN_RANK_TRADES` trade tidak menghapus nomornya; peringatannya ditampilkan di samping (`few_trades`).
     """
     scored: list[tuple[Any, float]] = []
     rest: list[tuple[Any, float | None]] = []
@@ -578,7 +591,7 @@ def _ranked(entries: list[Any]) -> list[tuple[Any, float | None, int | None]]:
         record = entry["record"]
         score = composite_score(record)
         trades = _trade_count(record)
-        if score is not None and trades is not None and trades >= MIN_RANK_TRADES:
+        if score is not None and trades is not None:
             scored.append((entry, score))
         else:
             rest.append((entry, score))

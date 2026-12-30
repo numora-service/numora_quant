@@ -1,27 +1,35 @@
 """Perintah backtest dan walk-forward pada candle tersimpan. Dijalankan lewat `scripts/run_backtest.py`.
 
 Setiap kali dijalankan, satu catatan ditambahkan ke test tracker. Tidak ada pilihan untuk menjalankan tanpa
-mencatat, karena pengujian yang tidak tercatat membuat koreksi pengujian berganda menjadi salah.
+mencatat, karena pengujian yang tidak tercatat membuat koreksi pengujian berganda menjadi salah. Sesudah catatan
+ditulis, daftar trade dan kurva modal harian diarsipkan ke `research/runs/<ID>/` (lewati dengan `--no-archive`).
+
+`--rearchive ID` membuat arsip untuk catatan LAMA: pengujiannya dijalankan ulang dengan isian catatan, hasilnya
+dicocokkan dengan catatan, dan arsip hanya disimpan bila cocok. Itu reproduksi, bukan pengujian baru: tidak ada
+catatan baru dan hitungan pengujian tidak bertambah.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from .._2_strategy.risk import RiskConfig, SymbolFilters, load_symbol_filters
 from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
-from .bars import DEFAULT_DATA_DIR, BarError, load_bars
+from .archive import DEFAULT_RUNS_ROOT, ArchiveError, check_against_record, parse_record_time, save_run, validate_id
+from .bars import DAY_MS, DEFAULT_DATA_DIR, BarError, load_bars
 from .engine import BacktestConfig
-from .holdout import HoldoutError, HoldoutPermit
+from .holdout import HoldoutError, HoldoutPermit, format_ms
+from .metrics import summarize
 from .report import format_report
-from .runner import LookaheadError, RunReport, run_strategy, run_walk_forward
-from .tracker import DEFAULT_TRACKER_PATH, TestTracker, TrackerError
+from .runner import LookaheadError, RunReport, reproduce_record, run_strategy, run_walk_forward
+from .tracker import DEFAULT_TRACKER_PATH, KIND_BACKTEST, KIND_WALK_FORWARD, TestTracker, TrackerError
 from .walkforward import OBJECTIVES, make_folds
 
 
@@ -30,18 +38,16 @@ def build_parser() -> argparse.ArgumentParser:
         prog="run_backtest",
         description="Backtest atau walk-forward satu strategi pada candle tersimpan. Hasilnya dicatat ke test tracker.",
     )
-    p.add_argument("--strategy", required=True, help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}")
-    p.add_argument(
-        "--hypothesis", required=True, help="Apa yang diharapkan dan kriteria lulusnya. Ditulis sebelum diuji"
-    )
+    p.add_argument("--strategy", help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}. Wajib")
+    p.add_argument("--hypothesis", help="Apa yang diharapkan dan kriteria lulusnya. Ditulis sebelum diuji. Wajib")
     p.add_argument(
         "--family", default=None, help="Keluarga hipotesis untuk koreksi pengujian berganda. Kosong = nama strategi"
     )
     p.add_argument("--symbol", default="BTCUSDT")
     p.add_argument("--market", default="futures", choices=("futures", "spot"))
-    p.add_argument("--tf", type=int, required=True, help="Timeframe dalam menit, angka bebas (mis. 15, 45, 60, 240)")
-    p.add_argument("--start", required=True, help="Tanggal awal UTC (YYYY-MM-DD)")
-    p.add_argument("--end", required=True, help="Tanggal akhir UTC, termasuk (YYYY-MM-DD)")
+    p.add_argument("--tf", type=int, help="Timeframe dalam menit, angka bebas (mis. 15, 45, 60, 240). Wajib")
+    p.add_argument("--start", help="Tanggal awal UTC (YYYY-MM-DD). Wajib")
+    p.add_argument("--end", help="Tanggal akhir UTC, termasuk (YYYY-MM-DD). Wajib")
     p.add_argument(
         "--param", action="append", default=[], metavar="NAMA=NILAI", help="Parameter strategi; boleh diulang"
     )
@@ -90,7 +96,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--open-holdout", action="store_true", help="Izinkan rentang yang menyentuh holdout (evaluasi final saja)"
     )
     o.add_argument("--holdout-reason", default="", help="Alasan membuka holdout; wajib bersama --open-holdout")
+    o.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_ROOT, help="Folder akar arsip (research/runs)")
+    o.add_argument("--no-archive", action="store_true", help="Jangan simpan arsip trade dan kurva modal")
+
+    a = p.add_argument_group(
+        "arsip catatan lama (reproduksi, BUKAN pengujian baru; tracker tidak ditambah)",
+        "Strategi, parameter, lipatan, risiko, biaya, ekuitas, dan timeframe diambil dari catatan. Aturan bursa dan "
+        "--max-hold-bars diisi seperti jalur biasa bila catatan tidak menyimpannya. --start/--end menimpa rentang "
+        "muat yang diturunkan dari catatan.",
+    )
+    a.add_argument("--rearchive", metavar="ID", default=None, help="Nomor catatan, mis. T000016")
+    a.add_argument("--overwrite-archive", action="store_true", help="Ganti arsip yang sudah ada")
     return p
+
+
+_REQUIRED = ("strategy", "hypothesis", "tf", "start", "end")
+# Isian yang di jalur --rearchive diambil dari catatan; mengisinya di baris perintah ditolak supaya tidak
+# disangka dipakai. (--equity dan --funding-pct punya nilai bawaan, jadi tidak bisa diperiksa; keduanya diabaikan.)
+_FROM_RECORD = (
+    "strategy", "hypothesis", "family", "tf", "risk_pct", "daily_loss_pct", "max_dd_pct", "max_leverage",
+    "fee_pct", "slippage_pct", "out",
+)  # fmt: skip
 
 
 def parse_value(text: str) -> Any:
@@ -153,14 +179,217 @@ def _filters(args: argparse.Namespace) -> SymbolFilters:
     return stored[args.symbol]
 
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def git_state(root: Path = REPO_ROOT) -> dict[str, Any]:
+    """Hash commit dan apakah working tree kotor, untuk dicatat bersama pengujian.
+
+    Tanpa git (atau bukan repo), isinya kosong (`git_commit` "" dan `git_dirty` None); pengujian tidak gagal
+    karena itu.
+    """
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True, timeout=10
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"git_commit": "", "git_dirty": None}
+    return {"git_commit": commit, "git_dirty": bool(status.strip())}
+
+
+def _display(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _archive(report: RunReport, args: argparse.Namespace, out: Callable[[str], None]) -> int:
+    """Simpan arsip pengujian yang baru dicatat. Gagal = kode 1; catatannya sudah tertulis dan tetap berlaku."""
+    record = report.record
+    try:
+        path = save_run(
+            args.runs_dir,
+            record,
+            report.result.trades,
+            report.result.equity,
+            allow_holdout=record.get("touches_holdout") is True and record.get("holdout_permit") is not None,
+            tracker_path=args.tracker,
+        )
+    except (ArchiveError, OSError) as exc:
+        out(
+            f"Arsip GAGAL: {exc}. Catatan {record['id']} SUDAH tersimpan di tracker dan tetap berlaku "
+            f"(jangan jalankan pengujiannya lagi). Ulangi arsipnya dengan: "
+            f"python scripts/run_backtest.py --rearchive {record['id']} (ditambah aturan bursa yang sama)."
+        )
+        return 1
+    out(f"Arsip: {_display(path)}")
+    return 0
+
+
+def _default_range(record: dict[str, Any]) -> tuple[str, str]:
+    """Rentang muat (tanggal UTC, akhir termasuk) untuk catatan yang tidak menyimpan `load_start`/`load_end`.
+
+    Backtest: `data_start` sampai `data_end` dikurangi satu hari (`data_end` tidak termasuk). Walk-forward:
+    awal latih lipatan pertama sampai akhir uji lipatan terakhir. Batas yang bukan 00:00 UTC berarti ada candle
+    tepi yang dibuang; rentang aslinya tidak bisa diketahui, jadi diminta lewat --start/--end.
+    """
+    if record.get("load_start") and record.get("load_end"):
+        return str(record["load_start"]), str(record["load_end"])
+    if record["kind"] == KIND_WALK_FORWARD:
+        start_ms = parse_record_time(record["folds"][0]["train_start"])
+        end_ms = parse_record_time(record["folds"][-1]["test_end"])
+    else:
+        start_ms = parse_record_time(record["data_start"])
+        end_ms = parse_record_time(record["data_end"])
+    if start_ms % DAY_MS or end_ms % DAY_MS:
+        raise ValueError(
+            f"Rentang catatan {record['id']} tidak mulai/berakhir pukul 00:00 UTC; isi --start dan --end sendiri."
+        )
+    day = datetime.fromtimestamp
+    return (
+        day(start_ms / 1000, tz=UTC).strftime("%Y-%m-%d"),
+        day((end_ms - DAY_MS) / 1000, tz=UTC).strftime("%Y-%m-%d"),
+    )
+
+
+def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
+    """Buat arsip catatan lama dengan menjalankannya ulang. Reproduksi, BUKAN pengujian baru.
+
+    Tidak ada yang ditulis ke tracker. Hasil ulang harus cocok dengan catatan (`check_against_record`, penolakan
+    risk engine, untuk walk-forward parameter terpilih serta trade per lipatan, dan cakupan data: awal sama,
+    akhir sama dengan `data_end` untuk backtest atau minimal akhir uji lipatan terakhir untuk walk-forward);
+    bila tidak, kode 2 dan tidak ada yang disimpan. Catatan yang menyentuh holdout ditolak.
+    """
+    record_id = validate_id(args.rearchive)
+    given = [name for name in _FROM_RECORD if getattr(args, name) is not None]
+    switches = (
+        ("--param", args.param), ("--grid", args.grid), ("--walk-forward", args.walk_forward),
+        ("--open-holdout", args.open_holdout), ("--no-archive", args.no_archive),
+    )  # fmt: skip
+    if given or any(on for _, on in switches):
+        flags = [f"--{name.replace('_', '-')}" for name in given]
+        flags += [flag for flag, on in switches if on]
+        raise ValueError(f"{', '.join(flags)} tidak dipakai bersama --rearchive; isiannya diambil dari catatan")
+    records = {r["id"]: r for r in TestTracker(args.tracker).records()}
+    if record_id not in records:
+        raise ValueError(f"Catatan {record_id} tidak ada di {args.tracker}")
+    record = records[record_id]
+    if record.get("kind") not in (KIND_BACKTEST, KIND_WALK_FORWARD):
+        raise ValueError(f"Catatan {record_id} berjenis {record.get('kind')!r}; hanya backtest/walk_forward")
+    if record.get("touches_holdout"):
+        raise ValueError(f"Catatan {record_id} menyentuh holdout; tidak dibuat ulang lewat --rearchive")
+    spec = get_strategy(str(record["strategy"]))
+    args.symbol = str(record["symbol"])
+    if record.get("filters") and all(
+        v is None for v in (args.step, args.min_qty, args.min_notional, args.filters_file)
+    ):
+        filters = SymbolFilters.from_dict(record["filters"])
+    else:
+        filters = _filters(args)
+    start, end = (args.start, args.end) if args.start and args.end else _default_range(record)
+    start, end = args.start or start, args.end or end
+    max_hold = args.max_hold_bars if args.max_hold_bars is not None else record.get("max_hold_bars")
+    minutes = int(record["timeframe_minutes"])
+    bars, info = load_bars(args.symbol, minutes, start, end, market=str(record["market"]), data_dir=args.data_dir)
+    config = BacktestConfig(
+        filters=filters,
+        symbol=args.symbol,
+        initial_equity=float(record["initial_equity"]),
+        risk=RiskConfig.from_dict(record["risk"]),
+        bar_ms=minutes * 60_000,
+        max_hold_bars=max_hold,
+        funding_rate_8h=float(record["funding_rate_8h"]),
+        strategy_id=spec.name,
+    )
+    rerun = reproduce_record(bars, spec, record, config)
+    result = rerun.result
+    problems = list(rerun.problems)
+    expected_start = (
+        parse_record_time(record["folds"][0]["train_start"])
+        if record["kind"] == KIND_WALK_FORWARD
+        else parse_record_time(record["data_start"])
+    )
+    if info["start_ms"] != expected_start:
+        problems.append(
+            f"awal data {format_ms(info['start_ms'])} tidak sama dengan awal catatan {format_ms(expected_start)}"
+        )
+    if record["kind"] == KIND_WALK_FORWARD:
+        needed_end = parse_record_time(record["folds"][-1]["test_end"])
+        if info["end_ms"] < needed_end:
+            problems.append(
+                f"data hanya sampai {format_ms(info['end_ms'])}, kurang dari akhir uji lipatan terakhir "
+                f"{format_ms(needed_end)}"
+            )
+    elif info["end_ms"] != parse_record_time(record["data_end"]):
+        problems.append(f"akhir data {format_ms(info['end_ms'])} tidak sama dengan akhir catatan {record['data_end']}")
+    numbers = summarize(result)
+    summary = {
+        "id": record_id,
+        "strategy": spec.name,
+        "kind": record["kind"],
+        "n_trades": numbers["n_trades"],
+        "initial_equity": result.initial_equity,
+        "final_equity": numbers["final_equity"],
+        "total_cost": numbers["total_cost"],
+        "net_return_pct": numbers["net_return_pct"],
+        "touches_holdout": result.touches_holdout,
+    }
+    problems += check_against_record(summary, record)
+    if problems:
+        out(f"Reproduksi {record_id} TIDAK cocok dengan catatannya; arsip tidak disimpan.")
+        for problem in problems:
+            out(f"- {problem}")
+        return 2
+    try:
+        path = save_run(
+            args.runs_dir,
+            record,
+            result.trades,
+            result.equity,
+            overwrite=args.overwrite_archive,
+            tracker_path=args.tracker,
+        )
+    except OSError as exc:
+        out(f"Reproduksi {record_id} cocok, tetapi arsip GAGAL ditulis: {exc}. Tidak ada catatan baru; ulangi nanti.")
+        return 1
+    out(
+        f"Reproduksi {record_id} cocok dengan catatan ({result.n_trades} trade). "
+        "Bukan pengujian baru; tracker tidak ditambah."
+    )
+    out(f"Arsip: {_display(path)}")
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     out: Callable[[str], None] = print,
     now: datetime | None = None,
 ) -> int:
-    """Kode keluar: 0 selesai (apa pun hasilnya), 2 masukan salah atau pengujian tidak bisa dijalankan."""
-    args = build_parser().parse_args(argv)
+    """Kode keluar: 0 selesai (apa pun hasilnya), 1 arsip gagal ditulis (catatan pengujiannya sudah tersimpan;
+    untuk --rearchive: reproduksi cocok tetapi penulisan gagal), 2 masukan salah atau pengujian tidak bisa
+    dijalankan (termasuk reproduksi yang tidak cocok)."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.rearchive is not None:
+        try:
+            return rearchive(args, out)
+        except (ValueError, KeyError, BarError, HoldoutError, TrackerError, ArchiveError) as exc:
+            message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+            out(f"Tidak bisa dijalankan: {message}")
+            return 2
+    missing = [f"--{name}" for name in _REQUIRED if getattr(args, name) is None]
+    if missing:
+        parser.error(f"argumen wajib belum diisi: {', '.join(missing)}")
     try:
         spec = get_strategy(args.strategy)
         params = {name: parse_value(value) for name, value in _pairs(args.param, "--param").items()}
@@ -193,6 +422,13 @@ def main(
             strategy_id=spec.name,
         )
         note = args.note
+        extra: dict[str, Any] = {
+            "filters": filters.to_dict(),
+            "max_hold_bars": args.max_hold_bars,
+            "load_start": args.start,
+            "load_end": args.end,
+            **git_state(),
+        }
         if info["source_gaps"] or info["incomplete_dropped"]:
             gap_note = (
                 f"lubang data 1m: {info['source_gaps']}; candle tidak lengkap dibuang: {info['incomplete_dropped']}"
@@ -211,6 +447,9 @@ def main(
                 step_days=args.step_days,
                 anchored=args.anchored,
             )
+            extra.update(
+                train_days=args.train_days, test_days=args.test_days, step_days=args.step_days, anchored=args.anchored
+            )
             report = run_walk_forward(
                 bars,
                 spec,
@@ -226,6 +465,7 @@ def main(
                 market=args.market,
                 now=now,
                 note=note,
+                extra=extra,
             )
         else:
             if grid:
@@ -242,6 +482,7 @@ def main(
                 market=args.market,
                 now=now,
                 note=note,
+                extra=extra,
             )
     except (ValueError, KeyError, BarError, HoldoutError, TrackerError, LookaheadError) as exc:
         message = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
@@ -260,4 +501,6 @@ def main(
         report.result.equity.to_parquet(args.out / "equity.parquet", index=False)
         (args.out / "record.json").write_text(json.dumps(report.record, ensure_ascii=False, indent=2), encoding="utf-8")
         out(f"Tersimpan di {args.out}: trades.parquet, equity.parquet, record.json")
-    return 0
+    if args.no_archive:
+        return 0
+    return _archive(report, args, out)

@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 30 Des 2026 (sesi M9 tier 1: Method Library, dan pelengkap M8: skor komposit).
+Pembaruan terakhir: 30 Des 2026 (sesi jawaban pemilik: arsip per catatan, tab Risk dengan Monte Carlo, peringkat dan replay).
 
 ## Status milestone
 
@@ -16,7 +16,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi M9 tier 1: Method Library, dan pelengkap M
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
-| M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada (butuh kurva modal per catatan) |
+| M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada. Tambahan 30 Des siang (PR jawaban pemilik): kurang dari 30 trade cukup peringatan (tetap berperingkat), replay dipisah dari hasil historis, Detail menampilkan kurva modal dari arsip, tab Risk berisi Monte Carlo urutan trade |
 | M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 selesai di PR #32 (menunggu merge): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Satu walk-forward TSMOM dijalankan (T000016): BELUM LAYAK. GARCH dan meta-labeling belum dinilai pada data asli. Tier 2 sampai 5 baru dikatalogkan |
 
 ## Yang sudah ada (jangan ditulis ulang)
@@ -1202,6 +1202,101 @@ Batasan:
 - Portofolio belum ada. State halaman tetap tanpa tes otomatis; diuji lewat browser.
 - Rujukan diverifikasi dengan membuka halamannya (30 Des 2026), tetapi isi makalah tidak dibaca seluruhnya.
 
+## Jawaban pemilik, arsip per catatan, tab Risk (30 Des 2026 siang)
+
+Pemilik menjawab pertanyaan butir 14 sampai 17 di "Langkah berikutnya" dan meminta semua pekerjaan lanjutan
+dikerjakan. Pekerjaan dibagi ke beberapa PR kecil berurutan; bagian ini mencatat PR pertama.
+
+### Jawaban pemilik (30 Des 2026, 12.56 WITA)
+
+| Pertanyaan | Jawaban | Tindak lanjut |
+|---|---|---|
+| (y) bobot dan rumus skor komposit | Sementara sesuai | Tidak diubah |
+| (z) kurang dari 30 trade | Peringatan saja | Nomor peringkat tetap diberi; peringatan tetap tampil (PR ini) |
+| (aa) definisi tier | Sementara sesuai | Tidak diubah |
+| (ab) GARCH sebagai pembanding model volatilitas | Tunda | Tidak dijalankan |
+| (ac) meta-labeling pada data asli | Uji di atas `tsmom` DAN `donchian_breakout`, pemilik memilih | PR pengujian baru |
+| (ad) arsip kurva modal per catatan | Buatkan | PR ini |
+| (ae) berikutnya | Lakukan semuanya | Tier 2, funding, tab Risk + Monte Carlo, tampilan ML: PR berikutnya |
+| (o) tiap penolakan order menghentikan cermin | Pemilik bertanya "apa maksudnya?" | Dijelaskan ulang dengan bahasa sederhana; kode tidak diubah sampai dijawab |
+| (p) penutupan otomatis posisi yatim saat `--resume` | Tidak | PR testnet |
+| (r) order stop di bursa aktif sebagai bawaan | "Ditentukan oleh risk management" | ASUMSI: tetap aktif, karena tiap order masuk wajib punya stop dari risk engine; `--no-exchange-stop` tetap ada. Menunggu konfirmasi |
+| (s) harga pemicu stop | Harga stop akun paper apa adanya | Sudah begitu; ditegaskan di PR testnet |
+| (t) take profit di bursa | Ya | PR testnet |
+| (u) catatan replay | Dipisah | PR ini |
+| (v) `random_entry` walk-forward rentang sama | "Pilih yang terbaik" | KEPUTUSAN agen: dijalankan (1 pengujian baru), supaya ada pembanding acak pada rentang dan lipatan yang sama. PR pengujian baru |
+
+### Yang selesai di PR ini
+
+- Peringkat: strategi dengan kurang dari 30 trade tetap diberi nomor peringkat dan tetap diberi peringatan.
+- Replay dipisah: catatan `replay` bukan lagi hasil historis. Tidak ikut Daftar, peringkat, atau Bandingkan;
+  hanya muncul di Riwayat. Angka hasil replay belum punya tampilan sendiri.
+- Tanggal catatan tanpa jam (`2026-05-02`) atau berformat ISO kini ikut dicek terhadap holdout. Sebelumnya
+  hanya `YYYY-MM-DD HH:MM` yang dikenali, sehingga bentuk lain lolos dari pemeriksaan (temuan tinjauan).
+- Arsip per catatan (`_3_backtest_n_optimizing/archive.py`): `research/runs/<ID>/` berisi `trades.parquet`,
+  `equity.parquet` (titik harian UTC), dan `meta.json` (skema 2, sha256 kedua berkas, rentang data). Backtest
+  dan walk-forward baru mengarsip otomatis (`--no-archive` untuk mematikan). Isi arsip dicocokkan dengan
+  catatannya saat disimpan; saat disimpan dan dibaca semua waktu trade dan kurva harus berada di dalam rentang
+  catatan dan tidak menyentuh holdout.
+- `--rearchive ID`: membuat arsip catatan lama dengan menjalankannya ulang. Ini reproduksi, bukan pengujian
+  baru: tidak menulis tracker, dan hanya disimpan bila jumlah trade, ekuitas akhir, biaya, return, penolakan
+  risk engine, dan (walk-forward) parameter terpilih serta trade per lipatan cocok dengan catatan.
+- Catatan baru kini juga menyimpan aturan ukuran order, `max_hold_bars`, rentang muat data, pengaturan
+  walk-forward, dan hash commit git (utang M4 "git sha di tracker" lunas untuk catatan baru).
+- Monte Carlo (`monte_carlo.py`): mengacak ulang urutan trade dari arsip, per trade (iid) atau per blok
+  berurutan. Keluaran: sebaran hasil akhir, drawdown terdalam, rugi beruntun terpanjang, dan peluang mencapai
+  batas kill switch. Tidak menjalankan backtest dan tidak menambah hitungan pengujian.
+- Tab Risk (dulu kosong): pengaturan simulasi (input angka bebas), fan chart, tabel persentil, tabel peluang,
+  dan kartu kegunaan, cara baca, batasan. Sub-tab Detail: kartu Kurva modal (ekuitas dan drawdown harian).
+
+### Reproduksi arsip pada data asli (bukan pengujian baru)
+
+| Catatan | Strategi | Hasil reproduksi | Catatan |
+|---|---|---|---|
+| T000005 | `random_entry`, backtest | Cocok persis, 72 trade | Butuh `--max-hold-bars 24` (dipakai saat M4, tidak tersimpan di catatan lama). Tanpa itu hasilnya 15 trade dan ditolak |
+| T000006 | `donchian_breakout`, walk-forward | Cocok persis, 637 trade | |
+| T000016 | `tsmom`, walk-forward | Cocok persis, 681 trade | |
+
+Tracker tetap 16 catatan, 2.637 pengujian. Ukuran `research/runs/` sekitar 340 KB. Aturan ukuran order yang
+dipakai: `--step 0.001 --min-qty 0.001 --min-notional 50`.
+
+Contoh keluaran tab Risk untuk `tsmom` (T000016), 1.000 jalur, blok 9 trade, seed 0. Ini bukan pengujian dan
+bukan bukti untung; strateginya tetap BELUM LAYAK:
+
+| Ukuran | P5 | P50 | P95 | Urutan asli |
+|---|---|---|---|---|
+| Hasil akhir | -14,26% | +20,47% | +80,75% | +21,78% |
+| Drawdown terdalam (dilihat per trade) | 7,84% | 13,71% | 24,44% | 14,89% |
+| Rugi beruntun terpanjang | 13 | 18 | 26 | 13 |
+
+Peluang hasil akhir rugi atau impas 19,9%; peluang drawdown mencapai 10% (batas kill switch) 81,7%; peluang
+rugi beruntun mencapai 3 trade 100%. Drawdown di sini dilihat saat trade selesai, jadi lebih dangkal dari
+drawdown catatan (17,62%, per candle).
+
+### Tinjauan rekan dan tindak lanjut
+
+Peninjau terpisah membaca diff PR ini. Yang ditemukan dan diperbaiki sebelum PR dibuka:
+
+1. Arsip tidak memeriksa waktu isinya: arsip dengan waktu di holdout atau di luar rentang catatan bisa tampil.
+   Diperbaiki (lihat di atas); arsip dibuat ulang dengan skema 2.
+2. Menimpa arsip bisa menghapus berkas lain bila folder tujuan bertabrakan dengan berkas tracker, dan tidak ada
+   pemulihan bila langkah akhir gagal. Diperbaiki: folder tujuan hanya boleh berisi tiga berkas arsip, dan
+   arsip lama dipulihkan bila gagal.
+3. `--rearchive` hanya membandingkan awal data. Diperbaiki: akhir data ikut dibandingkan.
+4. Galat disk (mis. penuh) lolos tanpa pesan. Diperbaiki: pesan menyebut nomor catatan yang sudah tersimpan.
+5. Peringkat persentil urutan asli salah bila semua jalur bernilai sama (selisih pembulatan). Diperbaiki.
+6. Memori sementara Monte Carlo bisa sekitar 1,28 GB pada bentuk tertentu. Diperbaiki: sekitar 65 sampai 75
+   MB di luar kurva hasil; hasil untuk seed yang sama tidak berubah.
+7. Tanggal tanpa jam lolos dari cek holdout di halaman Strategy. Diperbaiki.
+
+### Batasan dan yang belum
+
+- Kurva modal arsip berupa titik harian. Drawdown resmi tetap angka di catatan (per candle).
+- Monte Carlo menganggap trade masa lalu mewakili masa depan dan tidak menerapkan kill switch di dalam jalur.
+- Catatan lama tidak menyimpan `max_hold_bars` dan aturan ukuran order; reproduksinya bergantung pada dokumen.
+- Portofolio belum ditulis. PBO butuh kurva modal SEMUA kombinasi parameter; arsip hanya menyimpan hasil akhir.
+- Belum dijalankan di mesin pemilik.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1277,6 +1372,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M9 tier 1 (30 Des 2026): satu pengujian strategi dijalankan, walk-forward `tsmom` (T000016), pada data 1 Jan
   2020 sampai 30 Apr 2026. Hitungan naik dari 2.636 menjadi 2.637 (16 catatan); keluarga `setup 1 jam` dari 6
   menjadi 7. Holdout tidak dibuka. GARCH dan meta-labeling tidak dijalankan pada data asli.
+- Arsip dan tab Risk (30 Des 2026 siang): tidak ada pengujian strategi. Tiga catatan lama (T000005, T000006,
+  T000016) dijalankan ulang hanya untuk membuat arsip; hasilnya cocok persis dengan catatan dan tracker tidak
+  ditambah (tetap 16 catatan, 2.637). Monte Carlo mengacak trade yang sudah tercatat dan tidak dihitung
+  sebagai pengujian; ia tidak boleh dipakai untuk memilih strategi atau parameter. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -1493,3 +1592,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    catatan dibuat dulu supaya portofolio, PBO, dan chart di Detail bisa dikerjakan; (ae) berikutnya tier 2
    (Wasserstein pada profile), tier 3 (unduh riwayat funding untuk carry/basis), tab Risk dan Monte Carlo,
    atau sisa M7 (tampilan ML).
+18. Jawaban pemilik (30 Des 2026 siang): butir 14 sampai 17 sudah dijawab (tabel di bagian "Jawaban pemilik").
+   Pemilik: review dan merge PR jawaban pemilik + arsip + tab Risk. Di mesin sendiri: `git pull`, `reflex run`,
+   buka `/terminal/strategy_n_risk`, sub-tab Detail (kartu Kurva modal), lalu tab Risk dan tekan "Jalankan
+   simulasi". Yang masih terbuka: (o) dijelaskan ulang, menunggu jawaban: saat bursa menolak satu order,
+   program berhenti mengirim order ke bursa untuk sesi itu (akun paper tetap jalan) sampai pemilik memeriksa;
+   sudah sesuai, atau penolakan ringan cukup dicatat lalu lanjut; (r) konfirmasi tafsir "ditentukan oleh risk
+   management" = order stop di bursa tetap aktif sebagai bawaan; (af) replay perlu tampilan angka sendiri atau
+   cukup di Riwayat; (ag) portofolio (gabungan strategi) dikerjakan atau menunggu ada strategi yang layak.

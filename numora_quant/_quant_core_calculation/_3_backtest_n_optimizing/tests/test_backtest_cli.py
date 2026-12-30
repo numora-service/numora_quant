@@ -35,7 +35,7 @@ def store(tmp_path_factory):
 def run(store, tmp_path, *extra, base=True):
     lines: list[str] = []
     tracker_path = tmp_path / "tracker.jsonl"
-    argv = ["--data-dir", str(store), "--tracker", str(tracker_path)]
+    argv = ["--data-dir", str(store), "--tracker", str(tracker_path), "--runs-dir", str(tmp_path / "runs")]
     if base:
         argv += ["--strategy", "donchian_breakout", "--tf", "60", "--start", "2024-01-01", "--end", "2024-02-29"]
         argv += ["--hypothesis", "Breakout menutup biaya; lulus bila checklist LAYAK"]

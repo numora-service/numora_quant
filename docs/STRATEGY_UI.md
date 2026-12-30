@@ -1,16 +1,16 @@
 # Halaman Strategy: daftar, detail, perbandingan (M8), metode (M9)
 
-Alamat: `http://localhost:3000/terminal/strategy_n_risk` (tab Strategy). Tab Risk di halaman yang sama belum
-diisi.
+Alamat: `http://localhost:3000/terminal/strategy_n_risk` (tab Strategy). Tab Risk di halaman yang sama
+menyediakan simulasi Monte Carlo dari trade yang diarsipkan.
 
-Halaman ini PENAMPIL. Ia membaca dua hal dan tidak menulis apa pun:
+Halaman ini membaca tiga sumber dan tidak menulis apa pun:
 
-- daftar strategi terdaftar (`STRATEGY_REGISTRY`), dan
-- catatan pengujian di `research/test_tracker.jsonl`.
+- daftar strategi terdaftar (`STRATEGY_REGISTRY`),
+- catatan pengujian di `research/test_tracker.jsonl`, dan
+- arsip per nomor catatan di `research/runs/` bila tersedia.
 
 Membuka halaman tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah jumlah pengujian. Semua
-angka adalah angka yang tersimpan saat pengujian dijalankan (`scripts/run_backtest.py`); tidak ada yang
-dihitung ulang. Angka masa lalu bukan janji hasil ke depan.
+hasil historis berasal dari catatan tersimpan, bukan pengujian ulang. Angka masa lalu bukan janji hasil ke depan.
 
 ## Empat sub-tab
 
@@ -68,8 +68,9 @@ Aturan:
    di luar 0 sampai 1 (catatan rusak), atau jumlah trade bukan bilangan bulat (tanpa nomor peringkat).
 4. Peringkat 1 = skor tertinggi. Skor sama diurutkan menurut nama.
 5. Strategi dengan kurang dari 30 trade diberi peringatan "Kurang dari 30 trade: angka belum bisa dipegang"
-   dan TIDAK diberi nomor peringkat. Skornya tetap ditampilkan. Strategi tanpa nomor peringkat berada di
-   bawah, urut nama.
+   dan TETAP diberi nomor peringkat (keputusan pemilik 30 Des 2026: cukup peringatan). Baca nomornya dengan
+   hati-hati: dengan trade sesedikit itu urutan lebih banyak ditentukan kebetulan. Strategi tanpa nomor
+   peringkat (tanpa hasil, tanpa skor, atau jumlah trade tidak tercatat) berada di bawah, urut nama.
 6. Skor memakai catatan yang sama dengan kolom lain (catatan hasil terakhir). Catatan yang menyentuh holdout
    tidak pernah diberi skor.
 
@@ -79,14 +80,16 @@ dengan metode atau rentang data berbeda tidak setara; sub-tab Bandingkan menampi
 
 ## Aturan pemilihan bukti
 
-1. Hasil satu strategi adalah catatan TERAKHIR berjenis `backtest`, `walk_forward`, atau `replay`. Tidak ada
+1. Hasil satu strategi adalah catatan TERAKHIR berjenis `backtest` atau `walk_forward`. Catatan `replay`
+   dipisah (keputusan pemilik 30 Des 2026): tidak menjadi hasil historis, tidak ikut peringkat, dan tidak ikut
+   Bandingkan; ia hanya dihitung dan muncul di Riwayat dengan label Replay. Tidak ada
    pemilihan hasil terbaik. Bila catatan terakhir tidak lengkap, isian yang kosong ditulis `-`; catatan lain
    tidak dipakai sebagai gantinya.
 2. Catatan yang menyentuh holdout tidak pernah ditampilkan. Yang ditolak: catatan bertanda
    `touches_holdout = true`, catatan tanpa tanda itu, dan catatan bertanda `false` yang rentang datanya atau
    rentang salah satu lipatannya jelas bersinggungan dengan holdout proyek (1 Mei sampai 25 Des 2026).
    Hitungan pengujiannya tetap dijumlahkan, dan catatannya tetap muncul di Riwayat tanpa angka.
-3. Sesi paper, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
+3. Sesi paper, replay, cek paritas mesin, riset lama, dan penilaian model bukan hasil historis strategi. Mereka hanya
    ikut dihitung dan muncul di Riwayat. Hasil sesi paper dan testnet ada di halaman Execution.
 4. Bila file catatan rusak atau ada hitungan yang tidak sah, halaman menampilkan pesan dan mengosongkan semua
    angka. Jumlah pengujian parsial tidak pernah ditampilkan.
@@ -101,10 +104,11 @@ dari periode atau metode, bukan dari strateginya.
 ## Batasan
 
 - Saat ini ada tiga strategi (`donchian_breakout`, `random_entry`, `tsmom`) dan ketiganya `BELUM LAYAK`.
-- Portofolio (gabungan beberapa strategi) belum ada: butuh kurva modal per catatan, yang belum diarsipkan.
-- Hanya ringkasan yang tersimpan di tracker. Kurva modal dan daftar trade tidak disimpan per nomor catatan,
-  jadi tidak ada chart di halaman ini.
-- Catatan `replay` diperlakukan sama dengan backtest (diberi label Replay).
+- Portofolio (gabungan beberapa strategi) belum ada. Bahannya (return harian per catatan) sudah tersedia lewat
+  arsip `research/runs/<ID>/`, tetapi penggabungannya belum ditulis.
+- Kurva modal dan daftar trade hanya ada untuk catatan yang punya arsip. Titiknya harian (UTC), jadi penurunan
+  di tengah hari tidak terlihat; angka drawdown resmi tetap yang ada di tabel (dihitung per candle).
+- Catatan `replay` hanya muncul di Riwayat. Angka hasilnya belum punya tampilan sendiri di halaman ini.
 - Keterangan butir checklist disalin apa adanya dari catatan, jadi angka di dalamnya memakai titik desimal.
 - Di layar sempit (ponsel) menu samping memakan sebagian besar lebar; tabel digulir ke samping.
 
@@ -129,3 +133,37 @@ python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024
 
 Setiap kali perintah ini dijalankan, jumlah pengujian bertambah dan p terkoreksi makin berat. Tulis hipotesis
 dan kriteria lulusnya sebelum menjalankan.
+
+## Kurva modal
+
+Buka **Strategy › Detail** lalu pilih strategi. Kurva selalu memakai nomor catatan hasil historis terakhir
+di Detail. Jika arsip itu belum ada, layar menunjukkan perintah dasar untuk membuatnya. Untuk catatan lama,
+sertakan juga aturan bursa yang dulu dipakai, sesuai [panduan arsip ulang](BACKTEST.md). Tidak ada penggantian
+dengan hasil lama. Arsip rusak, tidak cocok atau bertanda holdout ditolak.
+
+Grafik atas menunjukkan modal dalam USDT, mulai dari modal awal lalu titik terakhir tiap hari UTC. Waktu
+tampil dalam WITA (batas hari pukul 08.00). Untuk walk-forward, hanya jendela uji yang disambung. Grafik
+bawah menunjukkan penurunan dari puncak sampai saat itu: dari 100 ke 90 berarti turun 10%. Titik harian
+bisa melewatkan penurunan di tengah hari, jadi angka ini bisa berbeda dari penurunan per candle di tabel.
+
+## Tab Risk
+
+Pilih strategi yang punya arsip terakhir. Isi jumlah jalur (100 sampai 100.000, maksimal 20 juta trade
+simulasi), metode, panjang blok bila dipakai, dan seed (bilangan bulat tak negatif untuk mengulang acakan).
+Tekan **Jalankan simulasi**. Mengubah isian menghapus hasil lama. Jika arsip baru dibuat, tekan **Muat ulang**.
+
+Monte Carlo mengambil sampel dari hasil bersih trade lama. Tiap jalur sepanjang jumlah trade asli, tetapi
+satu trade bisa terambil berkali-kali atau tidak sama sekali. Metode iid mengambil satu trade tiap kali.
+Metode blok mengambil beberapa trade berurutan agar sebagian rentetan rugi tetap ada. Jika mencapai ujung
+arsip, urutan berlanjut dari awal. Simulasi tidak menjalankan backtest, menulis tracker, menambah jumlah
+pengujian, atau mengubah putusan strategi.
+
+Garis putih adalah urutan asli, garis biru nilai tengah tiap nomor trade. Pita P25 sampai P75 memuat
+50% tengah dan P5 sampai P95 memuat 90% tengah pada titik itu, bukan jaminan satu jalur akan tetap di dalam
+pita. Untuk melihat skenario buruk, periksa P5 hasil akhir dan P95 drawdown. Peluang menyatakan bagian jalur
+yang mengalami kejadian tersebut. Tanda `-` berarti batas tidak tercatat, bukan peluang nol.
+
+Penurunan dihitung saat tiap trade selesai, jadi kerugian saat posisi masih terbuka tidak terlihat dan angka
+biasanya lebih dangkal daripada penurunan per candle. Jalur terus berjalan sesudah melewati batas kill switch.
+Aturan risiko tidak diterapkan ulang. Simulasi tidak memodelkan perubahan pasar di masa depan. Terutama bila
+trade kurang dari 30, angka belum bisa dipegang. Ini bukan bukti strategi untung.

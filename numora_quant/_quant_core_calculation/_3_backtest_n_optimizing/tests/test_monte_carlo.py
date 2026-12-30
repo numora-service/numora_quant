@@ -1,0 +1,411 @@
+"""Monte Carlo risiko jalur: hitungan tangan, seed, kedua metode, kasus tepi, batas memori, kecepatan."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import time
+import tracemalloc
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import monte_carlo as mc
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.metrics import (
+    longest_losing_streak,
+    max_drawdown,
+)
+
+
+def hand_path(seq):
+    """Hitungan tangan satu jalur: hasil akhir %, drawdown %, rugi beruntun."""
+    equity = [1.0]
+    for r in seq:
+        equity.append(equity[-1] * (1.0 + r))
+    peak, dd = equity[0], 0.0
+    for e in equity:
+        peak = max(peak, e)
+        dd = max(dd, (peak - e) / peak)
+    streak = best = 0
+    for r in seq:
+        streak = streak + 1 if r < 0 else 0
+        best = max(best, streak)
+    return round((equity[-1] - 1.0) * 100.0, 9), round(dd * 100.0, 9), best
+
+
+def path_keys(res):
+    return {
+        (round(f, 9), round(d, 9), int(s))
+        for f, d, s in zip(res.final_return_pct, res.max_drawdown_pct, res.longest_losing_streak, strict=True)
+    }
+
+
+# --- trade_returns -----------------------------------------------------------
+
+
+def test_trade_returns_uses_equity_before_and_exit_order():
+    trades = pd.DataFrame(
+        {
+            "exit_time": [300, 100, 200],
+            "net_pnl": [-50.0, 100.0, 220.0],
+            "equity_before": [10_320.0, 10_000.0, 10_100.0],
+        }
+    )
+    out = mc.trade_returns(trades, 10_000.0)
+    np.testing.assert_allclose(out, [100 / 10_000, 220 / 10_100, -50 / 10_320])
+
+
+def test_trade_returns_rebuilds_equity_without_column_and_accepts_records():
+    records = [{"exit_time": 2, "net_pnl": -100.0}, {"exit_time": 1, "net_pnl": 200.0}]
+    out = mc.trade_returns(records, 1_000.0)
+    np.testing.assert_allclose(out, [0.2, -100 / 1_200])
+    assert mc.trade_returns(pd.DataFrame(columns=["net_pnl"]), 1_000.0).size == 0
+
+
+def test_trade_returns_compound_matches_final_equity():
+    # Ekuitas berpindah hanya lewat trade: produk (1 + r) = ekuitas akhir / awal.
+    net = [120.0, -80.0, 45.0, -10.0]
+    before = list(np.cumsum([1_000.0, *net[:-1]]))
+    trades = pd.DataFrame({"exit_time": [1, 2, 3, 4], "net_pnl": net, "equity_before": before})
+    r = mc.trade_returns(trades, 1_000.0)
+    assert np.prod(1 + r) == pytest.approx((1_000.0 + sum(net)) / 1_000.0)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pd.DataFrame({"pnl": [1.0]}),
+        pd.DataFrame({"net_pnl": [np.nan]}),
+        pd.DataFrame({"net_pnl": [1.0], "equity_before": [0.0]}),
+    ],
+)
+def test_trade_returns_rejects_bad_tables(frame):
+    with pytest.raises(ValueError):
+        mc.trade_returns(frame, 1_000.0)
+
+
+def test_trade_returns_rejects_bad_initial_equity():
+    with pytest.raises(ValueError, match="initial_equity"):
+        mc.trade_returns(pd.DataFrame({"net_pnl": [1.0]}), 0.0)
+
+
+# --- hitungan tangan ---------------------------------------------------------
+
+
+def test_iid_two_trades_hand_computation():
+    r = [0.10, -0.20]
+    res = mc.simulate(r, n_paths=4_000, seed=1)
+    # Empat urutan mungkin: ++, +-, -+, --.
+    expected = {hand_path(seq) for seq in itertools.product(r, repeat=2)}
+    assert expected == {(21.0, 0.0, 0), (-12.0, 20.0, 1), (-36.0, 36.0, 2)}
+    assert path_keys(res) == expected
+    # +- dan -+ sama hasil akhir dan drawdown-nya: 1,1 x 0,8 = 0,88; puncak 1,1 -> 0,88 = 20%; 1 -> 0,8 = 20%.
+    finals = np.round(res.final_return_pct, 9)
+    assert np.mean(finals == 21.0) == pytest.approx(0.25, abs=0.03)
+    assert np.mean(finals == -12.0) == pytest.approx(0.50, abs=0.03)
+    assert np.mean(finals == -36.0) == pytest.approx(0.25, abs=0.03)
+
+
+def test_iid_three_trades_all_sequences():
+    r = [0.05, -0.10, 0.02]
+    res = mc.simulate(r, n_paths=6_000, seed=2)
+    expected = {hand_path(seq) for seq in itertools.product(r, repeat=3)}
+    assert path_keys(res) == expected  # 27 urutan; semua muncul dengan 6.000 jalur
+
+
+def test_block_full_length_gives_rotations():
+    r = [0.05, -0.10, 0.02]
+    res = mc.simulate(r, n_paths=600, seed=3, method="block", block=3)
+    rotations = [r[i:] + r[:i] for i in range(3)]
+    expected = {hand_path(seq) for seq in rotations}
+    assert path_keys(res) == expected
+    # Tiap jalur memang rotasi deret asli (cek kurva lengkap).
+    curves = {tuple(np.round(row, 12)) for row in res.equity}
+    hand_curves = {tuple(np.round(np.r_[1.0, np.cumprod(1 + np.array(seq))], 12)) for seq in rotations}
+    assert curves == hand_curves
+    # Semua permutasi (bukan hanya rotasi) punya hasil akhir sama; hanya drawdown yang berbeda.
+    finals = {hand_path(p)[0] for p in itertools.permutations(r)}
+    assert len(finals) == 1
+
+
+def test_block_paths_are_contiguous_circular_runs():
+    r = np.arange(1, 11) / 1_000.0  # return unik, jadi indeksnya bisa dibaca ulang
+    res = mc.simulate(r, n_paths=50, seed=4, method="block", block=4, horizon=12)
+    steps = res.equity[:, 1:] / res.equity[:, :-1] - 1.0
+    idx = np.rint(steps * 1_000.0).astype(int) - 1
+    for row in idx:
+        for b in range(3):
+            chunk = row[b * 4 : (b + 1) * 4]
+            assert np.all((np.diff(chunk) % 10) == 1)
+
+
+def test_drawdown_and_streak_match_project_functions():
+    rng = np.random.default_rng(5)
+    r = rng.normal(0.0, 0.03, 60)
+    res = mc.simulate(r, n_paths=30, seed=6)
+    steps = res.equity[:, 1:] / res.equity[:, :-1] - 1.0
+    for i in range(res.n_paths):
+        assert res.max_drawdown_pct[i] == pytest.approx(max_drawdown(res.equity[i]) * 100.0, rel=1e-12, abs=1e-12)
+        assert res.longest_losing_streak[i] == longest_losing_streak(steps[i])
+    actual = mc.actual_path(r)
+    curve = np.r_[1.0, np.cumprod(1 + r)]
+    assert actual["max_drawdown_pct"] == pytest.approx(max_drawdown(curve) * 100.0)
+    assert actual["longest_losing_streak"] == longest_losing_streak(r)
+    assert actual["final_return_pct"] == pytest.approx((curve[-1] - 1) * 100.0)
+
+
+# --- seed, metode, kasus tepi -----------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["iid", "block"])
+def test_same_seed_same_paths_and_different_seed_differs(method):
+    r = np.random.default_rng(7).normal(0.001, 0.02, 80)
+    a = mc.simulate(r, n_paths=200, seed=11, method=method)
+    b = mc.simulate(r, n_paths=200, seed=11, method=method)
+    c = mc.simulate(r, n_paths=200, seed=12, method=method)
+    np.testing.assert_array_equal(a.equity, b.equity)
+    assert not np.array_equal(a.equity, c.equity)
+    assert a.block == (1 if method == "iid" else mc.default_block(80))
+
+
+@pytest.mark.parametrize("method", ["iid", "block"])
+def test_path_prefix_unchanged_when_horizon_extended(method):
+    # Trade ke-1..k tiap jalur (diambil acak dari SELURUH daftar trade) dan kurva sampai k tidak berubah bila
+    # horizon diperpanjang, jadi pita fan di nomor trade k hanya bergantung pada langkah jalur 1..k.
+    r = np.random.default_rng(8).normal(0.0, 0.02, 50)
+    short = mc.simulate(r, n_paths=300, seed=9, method=method, block=5, horizon=20)
+    long = mc.simulate(r, n_paths=300, seed=9, method=method, block=5, horizon=45)
+    np.testing.assert_array_equal(short.equity, long.equity[:, :21])
+    np.testing.assert_array_equal(mc.fan(short)["p50"], mc.fan(long, max_points=1_000)["p50"][:21])
+
+
+@pytest.mark.parametrize("method", ["iid", "block"])
+def test_constant_returns_all_paths_equal(method):
+    res = mc.simulate([0.01] * 30, n_paths=100, seed=0, method=method)
+    assert np.all(res.equity == res.equity[0])
+    assert res.final_return_pct[0] == pytest.approx((1.01**30 - 1) * 100.0)
+    assert np.all(res.max_drawdown_pct == 0.0)
+    s = mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=3)
+    assert len(set(s["percentiles"]["final_return_pct"].values())) == 1
+
+
+def test_all_losses_probability_one():
+    res = mc.simulate([-0.01, -0.02, -0.005], n_paths=500, seed=1, method="block", block=2, horizon=10)
+    s = mc.summary(res, dd_limit_pct=50.0, loss_streak_limit=10)
+    assert s["prob_loss_pct"] == 100.0
+    assert s["prob_streak_limit_pct"] == 100.0
+    assert s["prob_dd_limit_pct"] == 0.0
+
+
+def test_summary_hand_numbers():
+    r = [0.10, -0.20]
+    res = mc.simulate(r, n_paths=4_000, seed=1)
+    s = mc.summary(res, dd_limit_pct=20.0, loss_streak_limit=2, actual=mc.actual_path(r))
+    finals = res.final_return_pct
+    assert s["prob_loss_pct"] == pytest.approx(np.mean(finals <= 0) * 100.0)
+    # Drawdown >= 20% pada +-, -+, -- (tepat 20% ikut, seperti kill switch).
+    assert s["prob_dd_limit_pct"] == pytest.approx(np.mean(finals < 0) * 100.0)
+    assert s["prob_streak_limit_pct"] == pytest.approx(np.mean(np.round(finals, 9) == -36.0) * 100.0)
+    assert s["percentiles"]["final_return_pct"]["50"] == pytest.approx(-12.0)
+    # Urutan asli +-: hasil -12% = jalur tengah; persentil = (n_kurang + n_sama / 2) / n.
+    n_less = np.count_nonzero(np.round(finals, 9) < -12.0)
+    n_equal = np.count_nonzero(np.round(finals, 9) == -12.0)
+    assert s["actual_rank"]["final_return_pct"] == pytest.approx((n_less + 0.5 * n_equal) / finals.size * 100.0)
+    assert s["actual"]["max_drawdown_pct"] == pytest.approx(20.0)
+
+
+def test_summary_and_fan_are_simple_types():
+    res = mc.simulate(np.random.default_rng(3).normal(0, 0.01, 40), n_paths=100, seed=0)
+    s = mc.summary(res, dd_limit_pct=5.0, loss_streak_limit=3, actual={"max_drawdown_pct": 4.0, "x": 1.0})
+    assert set(s["actual_rank"]) == {"max_drawdown_pct"}
+    f = mc.fan(res, max_points=10)
+    assert len(f["trade"]) == 10 and f["trade"][0] == 0 and f["trade"][-1] == 40
+    assert set(f) == {"trade", "p5", "p25", "p50", "p75", "p95"}
+    assert all(isinstance(v, float) for v in f["p50"])
+    assert all(a <= b for a, b in zip(f["p5"], f["p95"], strict=True))
+    assert f["p50"][0] == 0.0
+    full = mc.fan(res)
+    assert len(full["trade"]) == 41
+    np.testing.assert_allclose(full["p50"], (np.percentile(res.equity, 50, axis=0) - 1) * 100)
+
+
+def test_text_rows_use_indonesian_format():
+    r = [0.10, -0.20]
+    res = mc.simulate(r, n_paths=400, seed=1)
+    s = mc.summary(res, dd_limit_pct=12.5, loss_streak_limit=2, actual=mc.actual_path(r))
+    rows = mc.summary_rows(s)
+    assert [row["ukuran"] for row in rows] == [mc.METRIC_LABELS[m] for m in mc.METRICS]
+    assert rows[0]["p50"] == "-12,00%"
+    assert rows[1]["asli"].startswith("20,00% (persentil ")
+    assert rows[2]["p95"] == "2"
+    prob = mc.probability_rows(s)
+    assert "12,5%" in prob[1]["peristiwa"]
+    assert prob[0]["peluang"].endswith("%") and "," in prob[0]["peluang"]
+    assert mc.settings_text(s).startswith("400 jalur, 2 trade per jalur")
+    no_actual = mc.summary_rows(mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=2))
+    assert all(row["asli"] == "-" for row in no_actual)
+
+
+# --- masukan rusak dan batas ------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [[], [0.01, math.nan], [0.01, math.inf], [0.01, -1.0], [-1.5]])
+def test_bad_returns_rejected(bad):
+    with pytest.raises(ValueError):
+        mc.simulate(bad, n_paths=10)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"n_paths": 0},
+        {"horizon": 0},
+        {"method": "shuffle"},
+        {"method": "block", "block": 0},
+        {"method": "block", "block": 6},
+    ],
+)
+def test_bad_settings_rejected(kwargs):
+    with pytest.raises(ValueError):
+        mc.simulate([0.01, -0.02, 0.03, 0.0, 0.01], **kwargs)
+
+
+def test_bad_summary_and_fan_settings_rejected():
+    res = mc.simulate([0.01, -0.02], n_paths=10)
+    with pytest.raises(ValueError):
+        mc.summary(res, dd_limit_pct=0.0, loss_streak_limit=3)
+    with pytest.raises(ValueError):
+        mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=0)
+    with pytest.raises(ValueError):
+        mc.fan(res, max_points=1)
+    with pytest.raises(ValueError):
+        mc.fan(res, quantiles=(150,))
+
+
+def test_memory_limit_message():
+    with pytest.raises(ValueError, match="melebihi batas"):
+        mc.simulate([0.01, -0.01], n_paths=100_000, horizon=mc.MAX_CELLS // 100_000 + 1)
+
+
+def test_default_block_rule():
+    assert mc.default_block(1) == 1
+    assert mc.default_block(8) == 2
+    assert mc.default_block(700) == 9
+
+
+def test_speed_10k_paths_700_trades():
+    r = np.random.default_rng(0).normal(0.001, 0.01, 700)
+    for method in ("iid", "block"):
+        start = time.perf_counter()
+        res = mc.simulate(r, n_paths=10_000, seed=0, method=method)
+        mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=5, actual=mc.actual_path(r))
+        mc.fan(res)
+        elapsed = time.perf_counter() - start
+        assert elapsed < 5.0, f"{method}: {elapsed:.2f} detik"
+
+
+# --- peringkat nilai kembar, potongan memori, regresi seed -----------------
+
+
+def test_actual_rank_full_rotation_ties_with_rounding():
+    # block = n: semua jalur rotasi deret asli, jadi hasil akhirnya sama secara matematis. Urutan perkalian
+    # membuat digit terakhir berbeda; peringkat tetap harus tepat di tengah (50).
+    r = np.random.default_rng(681).normal(0.0005, 0.01, 681)
+    res = mc.simulate(r, n_paths=400, seed=0, method="block", block=681)
+    assert np.unique(res.final_return_pct).size > 1  # memang ada beda pembulatan
+    s = mc.summary(res, dd_limit_pct=10.0, loss_streak_limit=5, actual=mc.actual_path(r))
+    assert s["actual_rank"]["final_return_pct"] == pytest.approx(50.0)
+
+
+def test_percentile_rank_tolerance_and_strict_less():
+    values = np.array([1.0, 2.0, 2.0 * (1 + 1e-12), 2.0 * (1 - 1e-12), 3.0, 0.0])
+    # Tiga kembar untuk x = 2 (2 dan dua tetangga pembulatan); yang lebih kecil hanya 1.0 dan 0.0.
+    assert mc._percentile_rank(values, 2.0) == pytest.approx((2 + 0.5 * 3) / 6 * 100)
+    assert mc._percentile_rank(values, 0.0) == pytest.approx(0.5 / 6 * 100)
+    assert mc._percentile_rank(values, 2.1) == pytest.approx(5 / 6 * 100)
+
+
+def reference_simulate(r, n_paths, seed, block, horizon):
+    """Cara lama (satu tarikan penuh, tanpa potongan) sebagai pembanding regresi."""
+    r = np.asarray(r, dtype=float)
+    n = r.size
+    rng = np.random.default_rng(seed)
+    n_blocks = -(-horizon // block)
+    starts = rng.integers(0, n, size=(n_blocks, n_paths)).T
+    index = ((starts[:, :, None] + np.arange(block)) % n).reshape(n_paths, n_blocks * block)[:, :horizon]
+    steps = r[index]
+    equity = np.empty((n_paths, horizon + 1))
+    equity[:, 0] = 1.0
+    np.cumprod(1.0 + steps, axis=1, out=equity[:, 1:])
+    peak = np.maximum.accumulate(equity, axis=1)
+    max_dd = np.max((peak - equity) / peak, axis=1) * 100.0
+    streak = np.array([longest_losing_streak(row) for row in steps])
+    return equity, (equity[:, -1] - 1.0) * 100.0, max_dd, streak
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 64, 1_000, 10_000_000])
+@pytest.mark.parametrize(
+    "method,block,horizon", [("iid", None, 37), ("block", 5, 37), ("block", 4, 83), ("block", 57, 57)]
+)
+def test_chunking_does_not_change_results(monkeypatch, chunk, method, block, horizon):
+    r = np.random.default_rng(42).normal(0.0, 0.02, 57)
+    monkeypatch.setattr(mc, "CHUNK_CELLS", chunk)
+    res = mc.simulate(r, n_paths=23, seed=5, method=method, block=block, horizon=horizon)
+    ref = reference_simulate(r, 23, 5, res.block, horizon)
+    np.testing.assert_array_equal(res.equity, ref[0])
+    np.testing.assert_array_equal(res.final_return_pct, ref[1])
+    np.testing.assert_array_equal(res.max_drawdown_pct, ref[2])
+    np.testing.assert_array_equal(res.longest_losing_streak, ref[3])
+
+
+@pytest.mark.parametrize(
+    "kwargs,final,dd,streak,eq17",
+    [
+        (
+            {"method": "iid"},
+            [27.202771247480605, 3.879715952244678, -1.7261116780568186],
+            [4.986144777936621, 6.772658621217416, 16.876639304840246],
+            [3, 3, 5],
+            1.0387971595224468,
+        ),
+        (
+            {"method": "block"},
+            [37.42504536595605, -0.8326552602674342, 0.8966584531252098],
+            [4.6135163902211875, 7.1065286696688625, 13.791932765070092],
+            [3, 5, 7],
+            0.9916734473973257,
+        ),
+        (
+            {"method": "block", "block": 5, "horizon": 83},
+            [34.37710180182953, 1.4501453233350725, -2.0015354152714493],
+            [8.068200090104373, 9.08635086932286, 17.626706562463607],
+            [4, 6, 5],
+            1.0145014532333507,
+        ),
+    ],
+)
+def test_seed_regression_fixed_values(kwargs, final, dd, streak, eq17):
+    # Angka dicatat dari versi sebelum pemotongan per sel; seed yang sama harus memberi angka yang sama.
+    r = np.random.default_rng(42).normal(0.001, 0.02, 57)
+    res = mc.simulate(r, n_paths=40, seed=123, **kwargs)
+    rows = [0, 17, 39]
+    np.testing.assert_allclose(res.final_return_pct[rows], final, rtol=1e-13)
+    np.testing.assert_allclose(res.max_drawdown_pct[rows], dd, rtol=1e-13)
+    assert res.longest_losing_streak[rows].tolist() == streak
+    assert res.equity[17, -1] == pytest.approx(eq17, rel=1e-14)
+
+
+@pytest.mark.parametrize("shape", [(5_000, 200), (100, 10_000)])
+def test_temporary_memory_bounded_by_chunk(shape):
+    # Memori sementara (di luar kurva hasil) dibatasi ukuran potongan, bukan oleh bentuk n_paths x horizon.
+    n_paths, horizon = shape
+    r = np.random.default_rng(0).normal(0.0, 0.01, 500)
+    tracemalloc.start()
+    try:
+        res = mc.simulate(r, n_paths=n_paths, seed=0, method="iid", horizon=horizon)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    extra = peak - res.equity.nbytes
+    assert extra < 12 * 8 * mc.CHUNK_CELLS + 64 * n_paths  # sekitar 100 MB batas atas longgar

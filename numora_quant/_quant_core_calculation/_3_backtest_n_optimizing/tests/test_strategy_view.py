@@ -354,12 +354,38 @@ def test_jenis_tidak_dikenal_tidak_menjadi_hasil():
     assert entry(cat)["history"][0]["use"] == "Bukan hasil historis strategi"
 
 
-def test_replay_dipakai_bila_tidak_menyentuh_holdout():
-    cat = catalog(record("T1"), record("T2", kind="replay", metrics={"net_return_pct": 1.5}))
-    assert entry(cat)["record"]["id"] == "T2" and row(cat)["evidence"] == "T2 · Replay"
+def test_replay_dipisah_tidak_menjadi_hasil_historis():
+    """Keputusan pemilik 30 Des 2026: replay dipisah dari backtest dan walk-forward."""
+    replay = record("T2", kind="replay", metrics={"net_return_pct": 1.5})
+    cat = catalog(record("T1"), replay)
+    assert entry(cat)["record"]["id"] == "T1" and row(cat)["evidence"] == "T1 · Backtest"
+    assert entry(cat)["n_results"] == 1 and entry(cat)["n_hidden"] == 0 and entry(cat)["n_tests"] == 2
+    history = {line["id"]: line for line in entry(cat)["history"]}
+    assert (
+        history["T2"]["kind"] == "Replay" and history["T2"]["use"] == "Replay engine live; dipisah dari hasil historis"
+    )
+    only = catalog(replay)
+    assert entry(only)["record"] is None and row(only)["verdict"] == sv.NO_RESULT and row(only)["score"] == "-"
+    assert sv.score_parts(replay) is None  # replay juga tidak diberi skor bila dipanggil langsung
 
 
-@pytest.mark.parametrize("kind", ["backtest", "walk_forward", "replay"])
+@pytest.mark.parametrize("flag", [True, None, "missing", "false", 0], ids=["true", "none", "hilang", "teks", "nol"])
+def test_replay_yang_menyentuh_holdout_juga_tidak_bocor(flag):
+    risky = secret("T2", kind="replay", n_tests=5)
+    if flag == "missing":
+        del risky["touches_holdout"]
+    else:
+        risky["touches_holdout"] = flag
+    for records in ([record("T1"), risky], [risky]):
+        cat = catalog(*records)
+        item = entry(cat)
+        assert item["record"] is None or item["record"]["id"] == "T1"
+        assert item["n_tests"] == sum(r["n_tests"] for r in records)
+        shown = [sv.list_rows(cat), sv.detail(cat, "alpha"), sv.compare(cat, "alpha", "beta"), item["history"]]
+        assert not leaked(dump(shown))
+
+
+@pytest.mark.parametrize("kind", ["backtest", "walk_forward"])
 @pytest.mark.parametrize("flag", [True, None, "missing", "false", 0], ids=["true", "none", "hilang", "teks", "nol"])
 def test_catatan_hasil_yang_menyentuh_holdout_tidak_bocor(kind, flag):
     risky = secret("T2", kind=kind, n_tests=5)
@@ -483,7 +509,9 @@ def test_detail_tidak_mengubah_katalog():
         ("2026-05-01 00:00", "2026-05-01 08:00"),
         ("2024-12-31 20:30", "2025-01-01 04:30"),
         (" 2024-01-01 00:00 ", "2024-01-01 08:00"),
-        ("2020-01-01", "-"),
+        ("2020-01-01", "2020-01-01 08:00"),  # tanggal saja = 00.00 UTC (dikenali supaya cek holdout tidak terlewat)
+        ("2024-01-01T00:00:00+08:00", "2024-01-01 00:00"),
+        ("bukan tanggal", "-"),
         ("2024-13-01 00:00", "-"),
         ("", "-"),
         (None, "-"),
@@ -1312,13 +1340,14 @@ def test_penyetahunan_yang_meluap_membuat_skor_kosong():
     assert sv.score_parts(good("T1", net_return_pct=1000.0, n_days=0.001)) is None
 
 
-@pytest.mark.parametrize(("trades", "few", "ranked"), [(29, True, False), (30, False, True), (0, True, False)])
-def test_batas_jumlah_trade_untuk_peringatan_dan_peringkat(trades, few, ranked):
+@pytest.mark.parametrize(("trades", "few"), [(29, True), (30, False), (0, True), (1, True)])
+def test_batas_jumlah_trade_untuk_peringatan_dan_peringkat(trades, few):
+    """Keputusan pemilik 30 Des 2026: kurang dari 30 trade cukup diberi peringatan; nomor peringkat tetap ada."""
     item = good("T1", n_trades=trades)
     assert sv.few_trades(item) is few
     line = row(catalog(item))
     assert line["warning"] == (sv.FEW_TRADES if few else "")
-    assert line["rank"] == ("1" if ranked else "-") and line["score"] == "56,6"
+    assert line["rank"] == "1" and line["score"] == "56,6"
     assert sv.detail(catalog(item), "alpha")["result"]["warning"] == line["warning"]
     assert sv.FEW_TRADES == "Kurang dari 30 trade: angka belum bisa dipegang"
 
@@ -1344,7 +1373,7 @@ def test_urutan_daftar_skor_tertinggi_seri_urut_nama_lalu_tanpa_peringkat_urut_n
         good("T2", "eta"),  # seri dengan delta, urut nama: delta lalu eta
         good("T3", "delta"),
         good("T4", "gamma", net_return_pct=-4.0),  # rugi: skor 0 tetapi tetap berperingkat
-        good("T5", "beta", n_trades=29),  # sedikit trade: tanpa peringkat
+        good("T5", "beta", n_trades=29),  # sedikit trade: tetap berperingkat (seri dengan delta dan eta), berperingatan
         good("T6", "kappa", n_days=None),  # skor kosong: tanpa peringkat
         good("T7", "iota", n_trades=None),  # trade tidak tercatat: tanpa peringkat
         # alpha dan theta tanpa hasil
@@ -1353,11 +1382,11 @@ def test_urutan_daftar_skor_tertinggi_seri_urut_nama_lalu_tanpa_peringkat_urut_n
     lines = sv.list_rows(sv.build_catalog(specs, rows))
     assert [(line["rank"], line["name"]) for line in lines] == [
         ("1", "zeta"),
-        ("2", "delta"),
-        ("3", "eta"),
-        ("4", "gamma"),
+        ("2", "beta"),
+        ("3", "delta"),
+        ("4", "eta"),
+        ("5", "gamma"),
         ("-", "alpha"),
-        ("-", "beta"),
         ("-", "iota"),
         ("-", "kappa"),
         ("-", "theta"),
@@ -1372,7 +1401,7 @@ def test_urutan_daftar_skor_tertinggi_seri_urut_nama_lalu_tanpa_peringkat_urut_n
 def test_kecerahan_menempel_ke_baris_yang_benar_setelah_diurutkan():
     specs = {name: spec(name) for name in ("alpha", "beta", "gamma")}
     rows = [
-        good("T1", "alpha", n_trades=5, net_return_pct=20.0),  # tanpa peringkat, ke bawah
+        good("T1", "alpha", n_trades=None, net_return_pct=20.0),  # trade tidak tercatat: tanpa peringkat, ke bawah
         good("T2", "beta", net_return_pct=2.0),
         good("T3", "gamma", net_return_pct=-10.0),
     ]
@@ -1451,7 +1480,12 @@ def test_untung_dengan_skor_tepat_nol_tidak_ditulis_sebagai_rugi():
 def test_urutan_tidak_bergantung_pada_urutan_entri_katalog():
     # Katalog dari luar boleh tidak urut nama; list_rows tetap mengurutkan seri dan sisa menurut nama.
     specs = {name: spec(name) for name in ("alpha", "beta", "gamma", "delta")}
-    rows = [good("T1", "alpha"), good("T2", "beta"), good("T3", "gamma", n_trades=3), good("T4", "delta", n_trades=1)]
+    rows = [
+        good("T1", "alpha"),
+        good("T2", "beta"),
+        good("T3", "gamma", n_trades=None),
+        good("T4", "delta", n_trades=None),
+    ]
     cat = sv.build_catalog(specs, rows)
     shuffled = {**cat, "entries": list(reversed(cat["entries"]))}
     assert [(line["rank"], line["name"]) for line in sv.list_rows(shuffled)] == [
@@ -1500,4 +1534,32 @@ def test_jumlah_trade_bukan_bilangan_bulat_tanpa_peringkat_dan_tanpa_peringatan(
     assert (shown["trades"] == "-") is (not whole_number)
     assert sv.few_trades(good("T1", n_trades=n_trades)) is warned
     assert (shown["warning"] != "") is warned
-    assert shown["rank"] == ("1" if whole_number and not warned else "-")
+    assert shown["rank"] == ("1" if whole_number else "-")
+
+
+# ---------------------------------------------------------------- tindak lanjut tinjauan arsip (30 Des 2026)
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-05-02", "2026-05-06"),  # tanggal saja, tanpa jam
+        ("2026-05-02T00:00:00", "2026-05-06T00:00:00"),
+        ("2026-05-02T00:00:00+00:00", "2026-05-06T00:00:00+00:00"),
+        ("2026-05-02 08:00:00+08:00", "2026-05-06 08:00:00+08:00"),  # zona lain, saat yang sama
+        ("2026-04-01", "2026-05-02"),  # hanya ujungnya yang masuk holdout
+    ],
+)
+def test_tanggal_holdout_dalam_bentuk_lain_tetap_ditolak(start, end):
+    """Dulu hanya `YYYY-MM-DD HH:MM` yang dikenali, jadi tanggal tanpa jam lolos dari pemeriksaan holdout."""
+    inside = secret("T1")
+    inside.update(touches_holdout=False, data_start=start, data_end=end)
+    cat = catalog(inside)
+    assert entry(cat)["record"] is None and entry(cat)["n_hidden"] == 1
+    assert not leaked(dump([sv.list_rows(cat), sv.detail(cat, "alpha")]))
+
+
+def test_tanggal_saja_di_luar_holdout_tetap_dipakai_dan_ditampilkan_wita():
+    item = good("T1")
+    item.update(data_start="2024-01-01", data_end="2024-02-01T00:00:00+00:00")
+    cat = catalog(item)
+    assert entry(cat)["record"]["id"] == "T1"
+    assert sv.wita_text("2024-01-01") == sv.wita_text("2024-01-01 00:00")
