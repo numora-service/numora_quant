@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import BacktestConfig, run_backtest
@@ -45,6 +46,20 @@ def test_missing_candle_uses_previous_close_and_gap_stop():
     events = ((T0 + 2 * HOUR + 1, 0.001), (T0 + 3 * HOUR + 1, 0.3))
     result = run_backtest(bars, signals, BacktestConfig(FILTERS, funding_events=events))
     assert result.trades.funding.iloc[0] == pytest.approx(4.934 * 102 * 0.001)
+
+
+@pytest.mark.parametrize("side,price", [(1, 115.0), (-1, 85.0)])
+def test_gap_target_excludes_event_after_open(side, price):
+    bars = make_bars([FLAT, FLAT, (price, price, price, price), FLAT])
+    signals = make_signals(bars, {0: {"side": side, "stop": 100.0 - 10 * side, "take_profit": 100.0 + 10 * side}})
+    events = ((T0 + 2 * HOUR, 0.001), (T0 + 2 * HOUR + 1, 0.2))
+    trade = run_backtest(bars, signals, BacktestConfig(FILTERS, funding_events=events)).trades.iloc[0]
+    assert trade.exit_reason == "TAKE_PROFIT"
+    assert trade.funding == pytest.approx(side * trade.qty * price * 0.001)
+    default = run_backtest(bars, signals, BacktestConfig(FILTERS))
+    after = run_backtest(bars, signals, BacktestConfig(FILTERS, funding_events=events[1:]))
+    pd.testing.assert_frame_equal(default.trades, after.trades, check_exact=True)
+    pd.testing.assert_frame_equal(default.equity, after.equity, check_exact=True)
 
 
 @pytest.mark.parametrize("events", [((T0, 0.0), (T0, 1.0)), ((T0, float("inf")),), ((T0 + 1, 0.0), (T0, 1.0))])

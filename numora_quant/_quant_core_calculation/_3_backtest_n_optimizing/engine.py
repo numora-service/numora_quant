@@ -83,6 +83,7 @@ class BacktestConfig:
         strategy_id: Nama strategi untuk jurnal.
         funding_events: Pasangan (ms UTC, tarif desimal) terurut, menggantikan tarif tetap.
             Hanya kejadian pada (masuk, keluar] yang dihitung, sebelum order pada waktu yang sama.
+        funding_sha256: Sidik berkas sumber dari read_funding, untuk reproduksi. Kosong bila deret dibuat sendiri.
     """
 
     filters: SymbolFilters
@@ -97,6 +98,7 @@ class BacktestConfig:
     permit: HoldoutPermit | None = None
     strategy_id: str = ""
     funding_events: tuple[tuple[int, float], ...] | None = None
+    funding_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.initial_equity) or self.initial_equity <= 0:
@@ -369,11 +371,15 @@ def run_backtest(bars: pd.DataFrame, signals: pd.DataFrame, config: BacktestConf
                         for reason in decision.reasons or ("UNKNOWN",):
                             rejections[reason] += 1
 
-        # Stop/target dicatat pada t_close. Bila sudah melewati stop saat buka, posisi efektif
+        # Stop/target dicatat pada t_close. Bila sudah melewati stop atau target saat buka, posisi efektif
         # keluar saat buka, jadi tidak menanggung funding sesudahnya.
         if history is not None:
-            gap_stop = pos is not None and i > pos.entry_index and pos.side * (price_open - pos.stop) <= 0
-            if not gap_stop:
+            gap_exit = (
+                pos is not None
+                and i > pos.entry_index
+                and (pos.side * (price_open - pos.stop) <= 0 or pos.side * (price_open - pos.take_profit) >= 0)
+            )
+            if not gap_exit:
                 settle(t_close, price_open)
 
         # 2. Stop dan take profit di dalam candle ini. Stop didahulukan.

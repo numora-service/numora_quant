@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .._1_data_n_research.io.funding_store import read_funding
 from .._2_strategy.risk import RiskConfig, SymbolFilters, load_symbol_filters
 from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
 from .archive import DEFAULT_RUNS_ROOT, ArchiveError, check_against_record, parse_record_time, save_run, validate_id
@@ -54,9 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--equity", type=float, default=10_000.0, help="Ekuitas awal (USDT)")
     p.add_argument("--max-hold-bars", type=int, default=None, help="Tutup posisi setelah sekian candle")
     p.add_argument(
+        "--funding",
+        choices=("none", "fixed", "historical"),
+        help="Tanpa funding, tarif tetap (--funding-pct), atau riwayat dari Parquet USD-M",
+    )
+    p.add_argument(
         "--funding-pct",
         type=float,
-        default=0.0,
+        default=None,
         help="Tarif funding tetap per 8 jam, persen. Bawaan 0 = tidak dihitung",
     )
 
@@ -112,10 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 _REQUIRED = ("strategy", "hypothesis", "tf", "start", "end")
 # Isian yang di jalur --rearchive diambil dari catatan; mengisinya di baris perintah ditolak supaya tidak
-# disangka dipakai. (--equity dan --funding-pct punya nilai bawaan, jadi tidak bisa diperiksa; keduanya diabaikan.)
+# disangka dipakai. (--equity punya nilai bawaan, jadi tidak bisa diperiksa; diabaikan.)
 _FROM_RECORD = (
     "strategy", "hypothesis", "family", "tf", "risk_pct", "daily_loss_pct", "max_dd_pct", "max_leverage",
-    "fee_pct", "slippage_pct", "out",
+    "fee_pct", "slippage_pct", "out", "funding", "funding_pct",
 )  # fmt: skip
 
 
@@ -261,6 +267,42 @@ def _default_range(record: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def _funding_rate(args: argparse.Namespace) -> float:
+    """Pertahankan cara lama: --funding-pct saja tetap sah, kecuali digabung mode yang bertentangan."""
+    if args.funding in ("historical", "none") and args.funding_pct is not None:
+        raise ValueError(f"--funding {args.funding} tidak boleh digabung dengan --funding-pct.")
+    if args.funding == "fixed" and not args.funding_pct:
+        raise ValueError("--funding fixed memerlukan --funding-pct bukan nol.")
+    if args.funding == "historical" and args.market != "futures":
+        raise ValueError("Funding historis hanya untuk futures USD-M.")
+    return (args.funding_pct or 0.0) / 100.0
+
+
+def _history(
+    data_dir: Path,
+    symbol: str,
+    info: dict[str, Any],
+    *,
+    permit: HoldoutPermit | None = None,
+    expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Jangan menganggap funding nol bila riwayat hilang atau berlubang."""
+    try:
+        frame = read_funding(
+            data_dir, symbol, info["start_ms"], info["end_ms"], permit=permit, expected_sha256=expected_sha256
+        )
+    except (ValueError, KeyError, OSError) as exc:
+        raise ValueError(f"Tidak bisa membaca funding {symbol}: {exc}") from exc
+    if frame.empty or frame.attrs["gaps"]:
+        raise ValueError(
+            f"Riwayat funding {symbol} tidak ada atau tidak menutup rentang uji. Periksa scripts/sync_funding.py."
+        )
+    return {
+        "funding_events": tuple(zip(frame["funding_time"].tolist(), frame["funding_rate"].tolist(), strict=True)),
+        "funding_sha256": frame.attrs["funding_sha256"],
+    }
+
+
 def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """Buat arsip catatan lama dengan menjalankannya ulang. Reproduksi, BUKAN pengujian baru.
 
@@ -300,6 +342,15 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     max_hold = args.max_hold_bars if args.max_hold_bars is not None else record.get("max_hold_bars")
     minutes = int(record["timeframe_minutes"])
     bars, info = load_bars(args.symbol, minutes, start, end, market=str(record["market"]), data_dir=args.data_dir)
+    rate = float(record.get("funding_rate_8h", 0.0))
+    mode = record.get("funding_mode", "fixed" if rate else "none")
+    history = {}
+    if mode == "historical":
+        if not record.get("funding_sha256"):
+            raise ValueError("Catatan funding historis tidak memiliki SHA-256 berkas sumber.")
+        history = _history(args.data_dir, args.symbol, info, expected_sha256=record["funding_sha256"])
+    elif mode not in ("fixed", "none"):
+        raise ValueError(f"Mode funding catatan tidak dikenal: {mode!r}.")
     config = BacktestConfig(
         filters=filters,
         symbol=args.symbol,
@@ -307,8 +358,9 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
         risk=RiskConfig.from_dict(record["risk"]),
         bar_ms=minutes * 60_000,
         max_hold_bars=max_hold,
-        funding_rate_8h=float(record["funding_rate_8h"]),
+        funding_rate_8h=rate if mode == "fixed" else 0.0,
         strategy_id=spec.name,
+        **history,
     )
     rerun = reproduce_record(bars, spec, record, config)
     result = rerun.result
@@ -398,6 +450,7 @@ def main(
             for name, value in _pairs(args.grid, "--grid").items()
         }
         risk = _risk_config(args)
+        funding_rate = _funding_rate(args)
         filters = _filters(args)
         family = args.family or spec.name
         tracker = TestTracker(args.tracker)
@@ -410,6 +463,7 @@ def main(
         bars, info = load_bars(
             args.symbol, args.tf, args.start, args.end, market=args.market, data_dir=args.data_dir, permit=permit
         )
+        history = _history(args.data_dir, args.symbol, info, permit=permit) if args.funding == "historical" else {}
         config = BacktestConfig(
             filters=filters,
             symbol=args.symbol,
@@ -417,9 +471,10 @@ def main(
             risk=risk,
             bar_ms=args.tf * 60_000,
             max_hold_bars=args.max_hold_bars,
-            funding_rate_8h=args.funding_pct / 100.0,
+            funding_rate_8h=funding_rate,
             permit=permit,
             strategy_id=spec.name,
+            **history,
         )
         note = args.note
         extra: dict[str, Any] = {

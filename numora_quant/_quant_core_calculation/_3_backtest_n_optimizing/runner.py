@@ -6,7 +6,9 @@ dipanggil langsung tidak mencatat apa pun, sehingga hitungan pengujian tidak ber
 
 from __future__ import annotations
 
+import hashlib
 import math
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +18,7 @@ import pandas as pd
 
 from .._2_strategy.strategies.base import StrategySpec
 from .archive import parse_record_time
+from .bars import infer_bar_ms
 from .checklist import Checklist, ChecklistRules, evaluate_checklist
 from .engine import BacktestConfig, BacktestResult, run_backtest
 from .holdout import format_ms
@@ -53,6 +56,24 @@ class RunReport:
     checklist: Checklist
     record: dict[str, Any]
     walk_forward: WalkForwardResult | None = None
+
+
+def _funding_fields(config: BacktestConfig, start_ms: int, end_ms: int) -> dict[str, Any]:
+    """Catat kejadian pada rentang latih dan uji satu kali, bukan satu kali per kombinasi parameter."""
+    if config.funding_events is None:
+        return {"funding_mode": "fixed" if config.funding_rate_8h else "none"}
+    events = [(t, r) for t, r in config.funding_events if start_ms <= t < end_ms]
+    digest = hashlib.sha256()
+    for stamp, rate in events:
+        digest.update(struct.pack(">Qd", stamp, rate))
+    return {
+        "funding_mode": "historical",
+        "funding_start_ms": events[0][0] if events else None,
+        "funding_end_ms": events[-1][0] if events else None,
+        "funding_count": len(events),
+        "funding_sha256": config.funding_sha256,
+        "funding_events_sha256": digest.hexdigest(),
+    }
 
 
 def _finish(
@@ -122,7 +143,10 @@ def _finish(
         initial_equity=config.initial_equity,
         fee_rate=result.fee_rate,
         slippage_rate=result.slippage_rate,
-        funding_rate_8h=config.funding_rate_8h,
+        funding_rate_8h=config.funding_rate_8h if config.funding_events is None else 0.0,
+        **_funding_fields(
+            config, result.start_ms if wf is None else int(wf.folds["train_start_ms"].min()), result.end_ms
+        ),
         risk=config.risk.to_dict(),
         n_trades=summary["n_trades"],
         total_cost=summary["total_cost"],
@@ -374,6 +398,18 @@ def reproduce_record(
         raise ValueError(f"Catatan {record.get('id')} tidak berisi params")
     problems: list[str] = []
     wf: WalkForwardResult | None = None
+    if record.get("funding_mode") == "historical":
+        if not config.funding_sha256 or config.funding_events is None:
+            raise ValueError("Reproduksi funding historis memerlukan berkas sumber dan SHA-256.")
+        if record.get("kind") == KIND_WALK_FORWARD:
+            windows = record_folds(record)
+            start_ms, end_ms = windows[0].train_start_ms, windows[-1].test_end_ms
+        else:
+            start_ms = int(bars["open_time"].iloc[0])
+            end_ms = int(bars["open_time"].iloc[-1]) + (config.bar_ms or infer_bar_ms(bars))
+        for key, value in _funding_fields(config, start_ms, end_ms).items():
+            if key not in record or record[key] != value:
+                raise ValueError(f"Riwayat funding tidak cocok dengan catatan ({key}).")
     if record.get("kind") == KIND_BACKTEST:
         result = run_backtest(bars, spec.signals(bars, spec.params(params)), config)
     elif record.get("kind") == KIND_WALK_FORWARD:

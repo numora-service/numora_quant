@@ -36,10 +36,30 @@ serta kejadian terbesar menurut nilai absolut dengan tanda aslinya. Angka tahuna
 tarif × (jumlah kejadian − 1) × 365 hari / jarak dari kejadian pertama sampai terakhir, tanpa bunga berbunga.
 Satu kejadian tidak bisa disetahunkan. Ringkasan skrip hanya untuk unduhan kali itu, bukan seluruh store.
 
-Di mesin backtest, masukkan `tuple(zip(frame.funding_time.tolist(), frame.funding_rate.tolist(), strict=True))`
-ke `BacktestConfig.funding_events`. Deret ini menggantikan tarif tetap; tanpa deret, perilaku lama tidak berubah.
+## Biaya backtest dan reproduksi
+
+Tambahkan satu pilihan ke perintah `scripts/run_backtest.py`, termasuk saat memakai `--walk-forward`:
+
+- `--funding none`: tidak dihitung. Ini bawaan bila tarif kosong atau nol.
+- `--funding fixed --funding-pct 0.01`: tarif tetap 0,01% per 8 jam. Bentuk lama `--funding-pct 0.01` tetap sah.
+- `--funding historical`: waktu dan tarif aktual dari store `--data-dir`, termasuk jendela latih dan uji.
+  Hanya untuk futures. Jangan tambahkan `--funding-pct`, termasuk nol. Riwayat kosong atau terdeteksi
+  berlubang membatalkan pengujian sebelum strategi dinilai.
+
+Jumlah kejadian adalah jumlah waktu funding dalam rentang latih dan uji, bukan jumlah pembayaran posisi.
+Catatan menyimpan waktu pertama dan terakhir dalam ms UTC (keduanya termasuk), SHA-256 deret kejadian,
+dan SHA-256 seluruh berkas asal. Bila lebih dari satu berkas, sidik gabungan adalah SHA-256 rangkaian
+sidik heksadesimal per berkas sesuai urutan waktu. Simpan salinan asli untuk `--rearchive`: bahkan penambahan
+baris di luar rentang mengubah sidik berkas. Catatan lama mengikuti tarif tetapnya, nol berarti tanpa funding.
+
+Di Python, masukkan `tuple(zip(frame.funding_time.tolist(), frame.funding_rate.tolist(), strict=True))`
+ke `BacktestConfig.funding_events` dan `frame.attrs["funding_sha256"]` ke `BacktestConfig.funding_sha256`.
+Deret buatan sendiri tanpa sidik berkas tidak dapat diarsip ulang lewat CLI. Deret menggantikan tarif tetap.
 Kejadian tepat saat masuk tidak dihitung, tepat saat keluar dihitung. Biaya = arah (+1 LONG, −1 SHORT)
 × jumlah unit × harga buka candle × tarif. Saat jeda antarcandle gunakan harga tutup terakhir yang diketahui.
-Harga buka adalah pendekatan, bukan harga mark bursa. Stop dan target dalam candle mengikuti waktu keluar
-mesin (akhir candle), kecuali stop yang sudah terlewati saat buka. Urutan sebenarnya dalam candle tidak
-diketahui. Jangan memakai tarif kejadian mendatang untuk membuat sinyal.
+Harga buka adalah pendekatan, bukan harga mark bursa. Contoh buatan: LONG 1 BTC pada tarif 0,01% dengan
+harga buka 100.000 USDT membayar 10 USDT di mesin. Jika harga mark sebenarnya 101.000 USDT, pembayaran
+bursa 10,10 USDT. Selisih juga bisa sebaliknya. Harga tutup candle berjalan belum diketahui saat kejadian.
+Stop dan target dalam candle mengikuti waktu keluar mesin (akhir candle), kecuali yang sudah tercapai
+saat buka: funding sesudah buka tidak dihitung lagi. Urutan sebenarnya dalam candle tidak diketahui.
+Jangan memakai tarif kejadian mendatang untuk membuat sinyal.

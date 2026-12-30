@@ -96,16 +96,35 @@ def _frame(rows: list[tuple[int, float, float | None]]) -> pd.DataFrame:
 
 
 def read_funding(
-    data_dir: Path | str, symbol: str, start_ms: int, end_ms: int, *, permit: HoldoutPermit | None = None
+    data_dir: Path | str,
+    symbol: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    permit: HoldoutPermit | None = None,
+    expected_sha256: str | None = None,
 ) -> pd.DataFrame:
-    """Baca [awal, akhir) UTC. Periksa izin sebelum membuka berkas dan laporkan dugaan lubang di attrs."""
-    pieces = []
+    """Baca [awal, akhir) UTC. Periksa izin, lalu hash byte yang persis sama dengan yang akan dibaca."""
+    snapshots = []
     for path, lo, hi in _parts(data_dir, symbol, start_ms, end_ms, permit):
         if path.exists():
-            frame = pd.read_parquet(path)
-            _validate(frame)
-            pieces.append(frame.loc[frame["funding_time"].between(lo, hi - 1)])
-    return _report(pd.concat(pieces, ignore_index=True) if pieces else _frame([]), start_ms, end_ms)
+            snapshots.append((path.read_bytes(), lo, hi))
+        elif expected_sha256 is not None:
+            raise ValueError(f"Berkas funding {path.name} tidak ada untuk reproduksi.")
+    hashes = [hashlib.sha256(data).hexdigest() for data, _, _ in snapshots]
+    # Bila ada lebih dari satu bagian, urutannya selalu latih, holdout, uji maju.
+    digest = hashes[0] if len(hashes) == 1 else hashlib.sha256("".join(hashes).encode()).hexdigest()
+    if expected_sha256 is not None and expected_sha256 != digest:
+        raise ValueError("SHA-256 berkas funding berbeda dari catatan. Pakai berkas asli untuk reproduksi.")
+    pieces = []
+    for data, lo, hi in snapshots:
+        frame = pd.read_parquet(io.BytesIO(data))
+        _validate(frame)
+        pieces.append(frame.loc[frame["funding_time"].between(lo, hi - 1)])
+    result = _report(pd.concat(pieces, ignore_index=True) if pieces else _frame([]), start_ms, end_ms)
+    result.attrs["funding_sha256"] = digest if snapshots else None
+    result.attrs["funding_file_hashes"] = hashes
+    return result
 
 
 def _rest(symbol: str, lo: int, hi: int, session: Any, sleep: Callable[[float], None]) -> pd.DataFrame:

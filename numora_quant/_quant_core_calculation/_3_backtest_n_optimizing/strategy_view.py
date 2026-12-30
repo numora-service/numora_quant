@@ -262,11 +262,18 @@ def risk_text(risk: Any) -> str:
 def costs_text(record: Mapping[str, Any]) -> str:
     """Asumsi biaya pengujian. Pecahan di catatan ditulis sebagai persen per sisi."""
     fee, slip, funding = record.get("fee_rate"), record.get("slippage_rate"), record.get("funding_rate_8h")
-    if number(fee) is None and number(slip) is None and number(funding) is None:
+    mode = record.get("funding_mode")
+    if mode is None and number(fee) is None and number(slip) is None and number(funding) is None:
         return EMPTY
     held = number(funding)
-    if held is None:
+    if mode == "historical":
+        funded = f"funding historis Binance, {whole(record.get('funding_count'))} kejadian"
+    elif mode == "none":
+        funded = "funding tidak dihitung"
+    elif held is None or mode not in (None, "fixed"):
         funded = f"funding {UNKNOWN}"
+    elif mode == "fixed":
+        funded = f"funding tetap {rate(held, 4)} per 8 jam"
     elif held == 0:
         funded = "funding tidak dihitung"
     else:
@@ -890,6 +897,16 @@ def _risk_condition(record: Mapping[str, Any]) -> Any:
     return known
 
 
+def _funding_condition(record: Mapping[str, Any]) -> Any:
+    """Tarif lama tetap sebanding, tetapi riwayat harus merujuk deret kejadian yang sama."""
+    mode = record.get("funding_mode")
+    if mode == "historical":
+        return mode, record.get("funding_events_sha256") or None
+    if mode == "none":
+        return 0.0
+    return number(record.get("funding_rate_8h")) if mode in (None, "fixed") else None
+
+
 _CONDITIONS = (
     ("metode pengujian", lambda record: record.get("kind") if record.get("kind") in RESULT_KINDS else None),
     (
@@ -905,7 +922,7 @@ _CONDITIONS = (
         lambda record: (
             number(record.get("fee_rate")),
             number(record.get("slippage_rate")),
-            number(record.get("funding_rate_8h")),
+            _funding_condition(record),
         ),
     ),
 )
