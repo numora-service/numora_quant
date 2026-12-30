@@ -509,7 +509,9 @@ def test_detail_tidak_mengubah_katalog():
         ("2026-05-01 00:00", "2026-05-01 08:00"),
         ("2024-12-31 20:30", "2025-01-01 04:30"),
         (" 2024-01-01 00:00 ", "2024-01-01 08:00"),
-        ("2020-01-01", "-"),
+        ("2020-01-01", "2020-01-01 08:00"),  # tanggal saja = 00.00 UTC (dikenali supaya cek holdout tidak terlewat)
+        ("2024-01-01T00:00:00+08:00", "2024-01-01 00:00"),
+        ("bukan tanggal", "-"),
         ("2024-13-01 00:00", "-"),
         ("", "-"),
         (None, "-"),
@@ -1533,3 +1535,31 @@ def test_jumlah_trade_bukan_bilangan_bulat_tanpa_peringkat_dan_tanpa_peringatan(
     assert sv.few_trades(good("T1", n_trades=n_trades)) is warned
     assert (shown["warning"] != "") is warned
     assert shown["rank"] == ("1" if whole_number else "-")
+
+
+# ---------------------------------------------------------------- tindak lanjut tinjauan arsip (30 Des 2026)
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2026-05-02", "2026-05-06"),  # tanggal saja, tanpa jam
+        ("2026-05-02T00:00:00", "2026-05-06T00:00:00"),
+        ("2026-05-02T00:00:00+00:00", "2026-05-06T00:00:00+00:00"),
+        ("2026-05-02 08:00:00+08:00", "2026-05-06 08:00:00+08:00"),  # zona lain, saat yang sama
+        ("2026-04-01", "2026-05-02"),  # hanya ujungnya yang masuk holdout
+    ],
+)
+def test_tanggal_holdout_dalam_bentuk_lain_tetap_ditolak(start, end):
+    """Dulu hanya `YYYY-MM-DD HH:MM` yang dikenali, jadi tanggal tanpa jam lolos dari pemeriksaan holdout."""
+    inside = secret("T1")
+    inside.update(touches_holdout=False, data_start=start, data_end=end)
+    cat = catalog(inside)
+    assert entry(cat)["record"] is None and entry(cat)["n_hidden"] == 1
+    assert not leaked(dump([sv.list_rows(cat), sv.detail(cat, "alpha")]))
+
+
+def test_tanggal_saja_di_luar_holdout_tetap_dipakai_dan_ditampilkan_wita():
+    item = good("T1")
+    item.update(data_start="2024-01-01", data_end="2024-02-01T00:00:00+00:00")
+    cat = catalog(item)
+    assert entry(cat)["record"]["id"] == "T1"
+    assert sv.wita_text("2024-01-01") == sv.wita_text("2024-01-01 00:00")

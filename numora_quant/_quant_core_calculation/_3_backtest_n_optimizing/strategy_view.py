@@ -161,7 +161,14 @@ def _utc_moment(text: Any) -> datetime | None:
     try:
         return datetime.strptime(text.strip(), _TEXT_TIME).replace(tzinfo=UTC)
     except ValueError:
+        pass
+    # Bentuk lain yang masih jelas maknanya (tanggal saja, ISO dengan detik atau zona) ikut dikenali. Tanpa ini
+    # catatan bertanggal `2026-05-02` lolos dari pemeriksaan holdout hanya karena tidak menulis jam.
+    try:
+        moment = datetime.fromisoformat(text.strip())
+    except ValueError:
         return None
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
 def wita_text(text: Any) -> str:
