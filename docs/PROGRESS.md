@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 31 Des 2026 dini hari (Risk: batang sebaran Monte Carlo; Strategy: sub-tab Simulasi dengan indikator dan profil rentang).
+Pembaruan terakhir: 31 Des 2026 pagi (live engine: order dikirim saat candle mulai, tidak lagi telat satu candle dasar).
 
 ## Status milestone
 
@@ -1956,6 +1956,59 @@ Cabang `feat/strategy-sim-chart`, di atas `main` @ `fab7295` dan sudah memuat ca
   riset (pengujian baru, perlu pra-registrasi), bukan tampilan.
 - Pilihan indikator tidak disimpan: hilang saat halaman dimuat ulang. Belum ada "setting bernama" untuk chart ini.
 
+## Live engine: order dikirim saat candle mulai (31 Des 2026 pagi)
+
+Cabang `fix/order-at-open`. Jawaban pemilik 06.08 WITA: "perbaiki sekarang" untuk order bursa yang telat
+sekitar satu menit (terukur 61 detik di sesi `tn2`).
+
+### Sebab
+
+Engine mengeksekusi keputusan di harga BUKA candle dasar berikutnya, tetapi baru dipanggil saat candle itu
+TUTUP. Akun paper tidak terpengaruh (harga bukanya sama saja), tetapi order ke bursa baru berangkat satu
+candle dasar kemudian, di harga yang sudah bergeser.
+
+### Perbaikan
+
+- `stream.py`: `KlineStream.updates()` mengabarkan dua hal: candle tutup (`UPDATE_CLOSED`, sama dengan isi
+  `bars()`), dan candle baru mulai (`UPDATE_OPENED`), sekali per candle, begitu pesan pertamanya datang.
+  `bars()` tidak berubah isinya.
+- `engine.py`: `LiveEngine.on_open(open_time, open_price)` mengerjakan langkah 1 (eksekusi keputusan yang
+  menunggu) saat candle mulai. `on_bar` untuk candle yang sama lalu hanya mengerjakan stop, take profit,
+  ekuitas, dan sinyal. Replay dan parity tidak memanggil `on_open`; jalurnya tidak berubah.
+- `cli.py`: putaran sesi memanggil `on_open` untuk kabar awal candle, menyimpan keadaan, lalu meneruskan
+  order ke cermin testnet.
+- `journal.py`: `restore` menerima trade yang ditutup `on_open` (waktu keluarnya tepat di awal candle
+  berikutnya) hanya bila `state.json` sudah mencatat awal candle itu.
+
+### Tanpa look-ahead
+
+Dari candle yang belum tutup hanya `open_time` dan `open` yang dibaca. Harga buka sudah pasti saat candle
+mulai. High, low, close, dan volume candle berjalan tidak pernah sampai ke engine. Sumber: dokumentasi resmi
+Binance USD-M Futures, Kline/Candlestick Streams (dicek 31 Des 2026): pembaruan candle berjalan dikirim tiap
+250 milidetik bila ada, dengan `o` = harga buka dan `x` = candle sudah tutup atau belum.
+
+### Tes
+
+- 36 tes baru di `test_order_at_open.py`, tanpa jaringan.
+- Paritas: 10 skenario acak yang sama dengan tes paritas lama dijalankan dengan `on_open`; trade, kurva
+  ekuitas, dan keadaan engine sama persis dengan backtest dan dengan jalur tanpa `on_open`.
+- Sesi testnet dari ujung ke ujung dengan bursa tiruan: saat order masuk berangkat, pesan terakhir dari
+  stream adalah AWAL candle masuk. Tanpa kabar awal candle (pembanding), pesan terakhirnya TUTUP candle itu.
+  Trade akun paper dan jurnalnya sama di kedua cara.
+- Mati di antara `on_open` dan `on_bar` lalu `--resume`: tidak masuk dua kali, trade tidak hilang, baris
+  trade yatim dibuang.
+
+### Batasan
+
+- **Belum diukur di Demo Trading.** Sandbox tidak bisa menjangkau Binance (HTTP 451). Selisih waktu yang
+  sebenarnya baru diketahui dari sesi testnet berikutnya di Mac pemilik (bandingkan `time` baris `intent`
+  di `orders.jsonl` dengan `event_time`).
+- Keluar karena stop atau take profit di akun PAPER tetap dinilai saat candle tutup. Di bursa, order stop
+  dan take profit terpicu sendiri.
+- Bila harga buka di pesan pertama berbeda dari harga buka candle tutupnya (tidak diharapkan), jurnal
+  mencatat `open_mismatch`; harga yang dipakai tidak dikoreksi.
+- Bukan pengujian strategi: hitungan pengujian tetap 2.646. Holdout tidak dibuka. Tidak ada order sungguhan.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2371,3 +2424,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    satu): alat gambar (garis, kotak) di chart Simulasi; menyimpan pilihan indikator sebagai setting bernama;
    atau kembali ke jalur testnet (hasil `tn2`, order bursa yang telat sekitar satu menit). Masih terbuka: (av),
    (au), (an), (af).
+31. Order saat candle mulai (31 Des 2026 pagi): pemilik me-merge PR ini, menarik `main`, lalu menjalankan sesi
+   testnet baru dan mengirim `orders.jsonl`-nya supaya selisih waktu order yang sebenarnya bisa dicatat.
+   Jawaban pemilik pagi ini juga menetapkan dua pekerjaan berikutnya, masing-masing PR sendiri: (a) stop dan
+   take profit di chart Execution bisa diseret dan BENAR-BENAR mengubah stop sesi (jawaban (av)); (b) pilihan
+   indikator di Strategy > Simulasi disimpan sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint
+   yang dibiarkan seperti di Research. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.

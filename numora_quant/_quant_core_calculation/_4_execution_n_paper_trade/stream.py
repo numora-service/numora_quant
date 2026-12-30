@@ -2,8 +2,11 @@
 
 Yang dijaga modul ini:
 
-- Hanya candle yang sudah tutup (`k.x` bernilai true) yang diteruskan. Candle yang masih berjalan disimpan di
-  `forming` untuk chart, tidak pernah dipakai untuk keputusan.
+- Hanya candle yang sudah tutup (`k.x` bernilai true) yang diteruskan sebagai candle. Candle yang masih berjalan
+  disimpan di `forming` untuk chart, tidak pernah dipakai untuk menghitung sinyal.
+- `updates()` juga mengabarkan saat candle BARU mulai (`UPDATE_OPENED`), sekali per candle, begitu pesan
+  pertamanya datang. Dari candle itu hanya harga BUKA yang boleh dipakai: harga buka sudah pasti saat itu,
+  sedangkan high, low, dan close masih berubah.
 - Koneksi putus disambung ulang dengan jeda yang makin panjang (1 detik sampai 60 detik, ditambah acak).
 - Setiap tersambung, candle yang terlewat ditambal lewat REST. Candle ganda dibuang.
 - Lubang yang tidak bisa ditambal menghentikan stream dengan `StreamGapError` (lebih baik berhenti daripada
@@ -18,10 +21,11 @@ Sumber aturan (dicek 29 Des 2026): dokumentasi resmi Binance USD-M Futures, bagi
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from .._1_data_n_research.features.incremental.bar import Bar
@@ -40,6 +44,9 @@ STATUS_CONNECTED = "connected"
 STATUS_RECONNECT = "reconnect"
 STATUS_BACKFILL = "backfill"
 STATUS_ROTATE = "rotate"
+
+UPDATE_CLOSED = "closed"  # candle sudah tutup: semua angkanya final
+UPDATE_OPENED = "opened"  # candle baru mulai: hanya harga bukanya yang pasti
 
 
 class StreamError(RuntimeError):
@@ -159,6 +166,7 @@ class KlineStream:
         self.url = stream_url(market, [kline_stream(symbol, interval)])
         self.last_open_time = last_open_time
         self.forming: Bar | None = None
+        self._opened: int | None = None  # waktu buka candle yang awalnya sudah dikabarkan lewat `updates()`
         self.connected = False  # True selama koneksi terbuka (untuk layar; bukan untuk keputusan)
         self.last_message_at: float | None = None  # jam (detik) pesan terakhir diterima
         self.stale_seconds = stale_seconds
@@ -249,9 +257,34 @@ class KlineStream:
         self.last_open_time = bar.open_time
         return out
 
+    def _fresh_open(self, bar: Bar) -> bool:
+        """True sekali saja per candle: pesan pertama dari candle yang tepat sesudah candle tutup terakhir.
+
+        Candle yang melompat (candle tutup sebelumnya belum datang) tidak dikabarkan; ia dikabarkan nanti, saat
+        candle tutup itu sudah diterima dan pesan berikutnya dari candle yang sama datang.
+        """
+        last = self.last_open_time
+        if last is None or bar.open_time != last + self.step or bar.open_time == self._opened:
+            return False
+        self._opened = bar.open_time
+        return True
+
     # ------------------------------------------------------------------ putaran utama
     async def bars(self) -> AsyncIterator[Bar]:
         """Candle tutup satu per satu, terus-menerus sampai `stop()` dipanggil atau terjadi error fatal."""
+        async with contextlib.aclosing(self.updates()) as feed:
+            async for kind, bar in feed:
+                if kind == UPDATE_CLOSED:
+                    yield bar
+
+    async def updates(self) -> AsyncGenerator[tuple[str, Bar], None]:
+        """Kabar dari stream, terus-menerus sampai `stop()` dipanggil atau terjadi error fatal.
+
+        Tiap kabar adalah pasangan `(jenis, candle)`:
+
+        - `UPDATE_CLOSED`: candle yang sudah tutup, urut dan tanpa lubang (sama dengan isi `bars()`).
+        - `UPDATE_OPENED`: candle baru saja mulai. Hanya `open_time` dan `open` yang boleh dipakai.
+        """
         failures = 0
         while not self._stopped:
             try:
@@ -283,7 +316,7 @@ class KlineStream:
                         self._emit(STATUS_BACKFILL, count=len(caught), reason="catch_up")
                     for bar in caught:
                         self.last_open_time = bar.open_time
-                        yield bar
+                        yield UPDATE_CLOSED, bar
                 while not self._stopped:
                     remaining = self.max_connection_seconds - (self._now() - started)
                     if remaining <= 0:
@@ -298,10 +331,12 @@ class KlineStream:
                     bar = Bar.from_kline_event(event)
                     if not event.is_closed:
                         self.forming = bar
+                        if self._fresh_open(bar):
+                            yield UPDATE_OPENED, bar
                         continue
                     self.forming = None
                     for item in await self._accept(bar):
-                        yield item
+                        yield UPDATE_CLOSED, item
             except StreamError:
                 raise
             except TimeoutError:
@@ -335,6 +370,8 @@ __all__ = [
     "STATUS_CONNECTED",
     "STATUS_RECONNECT",
     "STATUS_ROTATE",
+    "UPDATE_CLOSED",
+    "UPDATE_OPENED",
     "Connection",
     "KlineStream",
     "StreamBlockedError",

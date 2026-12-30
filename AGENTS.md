@@ -138,6 +138,11 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
   yang sudah tutup, lalu mengeksekusi baris terakhirnya di candle berikutnya. Jangan menulis versi "live" dari
   sebuah strategi. Perubahan aturan eksekusi di mesin backtest wajib diikuti di live engine; tes paritas di
   `test_live_engine.py` menjaga keduanya tetap sama sampai angka terakhir.
+- Order live dikirim saat candle dasar berikutnya MULAI (`LiveEngine.on_open`, dipanggil dari pembaruan
+  pertama candle itu di `KlineStream.updates`), bukan saat candle itu tutup. Dari candle yang belum tutup
+  HANYA harga buka yang boleh dipakai; high, low, close, dan volume-nya belum final dan tidak boleh masuk ke
+  keputusan. Replay dan paritas tidak memanggil `on_open`; hasil akun paper harus tetap sama persis
+  (`tests/test_order_at_open.py`).
 - `scripts/run_live.py --mode replay` adalah pengujian strategi (1 pengujian, hipotesis wajib). `--mode paper`
   dicatat 1 pengujian saat sesi dimulai. `--mode parity` adalah pemeriksaan mesin (hitungan 0, tidak mencetak
   untung rugi). Tidak ada mode LIVE; order sungguhan butuh izin eksplisit pemilik. Panduan: `docs/LIVE_ENGINE.md`.
