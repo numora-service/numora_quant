@@ -1,0 +1,68 @@
+{
+  "id": "T000021",
+  "strategy": "donchian_breakout",
+  "kind": "walk_forward",
+  "n_trades": 670,
+  "initial_equity": 10000.0,
+  "final_equity": 7519.654472102154,
+  "total_cost": 2254.319439820652,
+  "net_return_pct": -24.803455278978458,
+  "touches_holdout": false,
+  "data_start": "2020-12-31 00:00",
+  "data_end": "2026-03-05 00:00",
+  "grid": {
+    "n_configs": 6,
+    "n_days": 1890,
+    "combos": [
+      {
+        "entry_period": 24,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true
+      },
+      {
+        "entry_period": 24,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true
+      },
+      {
+        "entry_period": 48,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true
+      },
+      {
+        "entry_period": 48,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true
+      },
+      {
+        "entry_period": 96,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 2,
+        "allow_short": true
+      },
+      {
+        "entry_period": 96,
+        "exit_period": 12,
+        "atr_period": 14,
+        "atr_mult": 3,
+        "allow_short": true
+      }
+    ]
+  },
+  "schema_version": 2,
+  "sha256": {
+    "trades.parquet": "acecdab991352c352b029d5866f0362f9b9af81feff3164d0b1e0465475311e6",
+    "equity.parquet": "adebb787a0b6db12f41388f3de67bb739c2bbf622a7eef368e969714dfca0769",
+    "grid_returns.parquet": "fddada0b5f78b897c87e699b495c48d7e270099d0ea9303af499d0742bf0765e"
+  },
+  "created_at": "2026-12-30T10:28:22+00:00"
+}
