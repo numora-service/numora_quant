@@ -1,5 +1,6 @@
 """Arsip buatan: dua kerugian, lalu kenaikan. Bukan uji strategi."""
 
+import hashlib
 import json
 
 import pandas as pd
@@ -10,21 +11,22 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import monte_
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import risk_view as rv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import TRADE_COLUMNS
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT
 
-from ._helpers import DAY, T0
+from ._helpers import DAY, HOUR, T0
 
 NAME = "random_entry"
 ARGS = {"n_paths": "100", "method": "block", "block": "2", "seed": "17"}
 
 
-def make_run(root, *, last=110, kind="backtest", holdout=False):
+def make_run(root, *, last=110, kind="backtest"):
     """100 -> 90 -> 72 -> last. Penurunan setelah dua trade pertama adalah 28%."""
     record = {
         "id": "T000001",
         "strategy": NAME,
         "n_tests": 1,
         "kind": kind,
-        "touches_holdout": holdout,
+        "touches_holdout": False,
         "initial_equity": 100,
         "n_trades": 3,
         "total_cost": 3,
@@ -34,10 +36,12 @@ def make_run(root, *, last=110, kind="backtest", holdout=False):
         "data_start": "2024-01-01 00:00",
         "data_end": "2024-01-04 00:00",
     }
-    times = [T0 + i * DAY for i in (1, 2, 3)]
+    times = [T0 + i * DAY - HOUR for i in (1, 2, 3)]
     trades = pd.DataFrame(0.0, columns=list(TRADE_COLUMNS), index=range(3))
     trades["net_pnl"] = [-10, -18, last - 72]
     trades["fees"] = 1.0
+    trades["signal_time"] = [t - 2 * HOUR for t in times]
+    trades["entry_time"] = [t - HOUR for t in times]
     trades["exit_time"] = times
     trades["equity_before"] = [100, 90, 72]
     if kind == "walk_forward":
@@ -82,8 +86,12 @@ def test_latest_only(tmp_path):
 
 @pytest.mark.parametrize("error", ["holdout", "mismatch", "corrupt", "invalid_id"])
 def test_fail_closed(tmp_path, error):
-    record = make_run(tmp_path, holdout=error == "holdout")
-    record["touches_holdout"] = False
+    record = make_run(tmp_path)
+    if error == "holdout":
+        path = tmp_path / record["id"] / archive.META_FILE
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta["touches_holdout"] = True
+        path.write_text(json.dumps(meta), encoding="utf-8")
     if error == "mismatch":
         record["n_trades"] += 1
     if error == "corrupt":
@@ -97,6 +105,48 @@ def test_fail_closed(tmp_path, error):
     ):
         assert not view["available"] and set(view) == {"available", "message"}
         assert str(tmp_path) not in view["message"]
+
+
+@pytest.mark.parametrize(
+    "filename,column,stamp",
+    [
+        (archive.TRADES_FILE, "exit_time", PROJECT_HOLDOUT.start_ms),
+        (archive.EQUITY_FILE, "time_ms", T0 + 3 * DAY),
+    ],
+)
+def test_invalid_times_hide_both_views(tmp_path, catalog, filename, column, stamp):
+    """Ubah waktu sintetis dan cocokkan juga checksum agar penolakan benar-benar karena waktu."""
+    folder = tmp_path / "T000001"
+    path = folder / filename
+    frame = pd.read_parquet(path)
+    frame.loc[len(frame) - 1, column] = stamp
+    frame.to_parquet(path, index=False)
+    path_meta = folder / archive.META_FILE
+    meta = json.loads(path_meta.read_text(encoding="utf-8"))
+    meta["sha256"][filename] = hashlib.sha256(path.read_bytes()).hexdigest()
+    path_meta.write_text(json.dumps(meta), encoding="utf-8")
+    for view in (
+        rv.equity_chart(catalog, NAME, tmp_path),
+        rv.monte_carlo_view(catalog, NAME, runs_root=tmp_path, **ARGS),
+    ):
+        assert view["available"] is False and set(view) == {"available", "message"}
+        assert not any(c.isdigit() for c in view["message"])
+
+
+def test_old_schema_shows_rearchive_command(tmp_path, catalog):
+    """Skema pertama belum menyimpan rentang, tetapi petunjuk perbaikan harus tetap muncul."""
+    path = tmp_path / "T000001" / archive.META_FILE
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["schema_version"] = 1
+    del meta["data_start"], meta["data_end"]
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    for view in (
+        rv.equity_chart(catalog, NAME, tmp_path),
+        rv.monte_carlo_view(catalog, NAME, runs_root=tmp_path, **ARGS),
+    ):
+        assert view["available"] is False and set(view) == {"available", "message"}
+        assert "skema lama" in view["message"]
+        assert "--rearchive T000001 --overwrite-archive" in view["message"]
 
 
 @pytest.mark.parametrize(

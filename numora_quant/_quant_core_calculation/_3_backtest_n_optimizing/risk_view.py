@@ -6,6 +6,7 @@ atau menambah jumlah pengujian. Halaman tidak membuka data pasar atau arsip hold
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -64,6 +65,16 @@ def block_text(catalog: Catalog, name: str) -> str:
     return str(mc.default_block(count)) if isinstance(count, int) and 0 < count <= stv.MAX_COUNT else "1"
 
 
+def _old_schema(folder: Path) -> bool:
+    """Kenali versi lama sesudah penolakan, termasuk meta yang belum mencatat rentang waktu."""
+    try:
+        meta = json.loads((folder / archive.META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    version = meta.get("schema_version") if isinstance(meta, dict) else None
+    return type(version) is int and 0 < version < archive.SCHEMA_VERSION
+
+
 def _read(record: Row, runs_root: Root) -> archive.RunArchive:
     """Tolak arsip yang rusak, dicadangkan, atau berbeda dengan angka di Detail."""
     root = runs_root or archive.DEFAULT_RUNS_ROOT
@@ -75,7 +86,15 @@ def _read(record: Row, runs_root: Root) -> archive.RunArchive:
             raise _ViewError(
                 f"Arsip untuk catatan {key} belum ada. Buat dengan: python scripts/run_backtest.py --rearchive {key}"
             )
-        run = archive.load_run(root, key)
+        try:
+            run = archive.load_run(root, key)
+        except archive.ArchiveError as exc:
+            if _old_schema(Path(root) / key):
+                raise _ViewError(
+                    f"Arsip {key} masih memakai skema lama. Buat ulang dengan: "
+                    f"python scripts/run_backtest.py --rearchive {key} --overwrite-archive"
+                ) from exc
+            raise
         if archive.check_against_record(run.meta, record):
             raise _ViewError("Arsip tidak cocok dengan catatan pengujian. Periksa kembali arsipnya.")
         return run
