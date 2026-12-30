@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import sys
 from decimal import Decimal
 
@@ -319,6 +320,8 @@ def test_mati_sebelum_order_keluar_terkirim_lalu_resume_berhenti_tanpa_menutup_p
         (["--no-exchange-stop"], "demo", "--no-exchange-stop hanya untuk --mode testnet"),
         (["--no-exchange-take-profit"], "paper", "--no-exchange-take-profit hanya untuk --mode testnet"),
         (["--no-exchange-take-profit"], "demo", "--no-exchange-take-profit hanya untuk --mode testnet"),
+        (["--on-reject", "close"], "paper", "--on-reject hanya untuk --mode testnet"),
+        (["--on-reject", "halt"], "demo", "--on-reject hanya untuk --mode testnet"),
     ],
 )
 def test_argumen_testnet_yang_salah(tmp_path, extra, mode, needle):
@@ -430,6 +433,31 @@ def test_bursa_menolak_order_sesi_tetap_selesai(tmp_path):
     assert "Cermin BERHENTI" in text
     rows = orders(folder)
     assert [row["kind"] for row in rows].count("rejected") == 1
+
+
+@pytest.mark.parametrize(
+    ("extra", "closed"), [((), True), (("--on-reject", "close"), True), (("--on-reject", "halt"), False)]
+)
+def test_stop_ditolak_bawaan_menutup_posisi_testnet(tmp_path, extra, closed):
+    ex = MemoryExchange()
+
+    def refuse(ex, call):
+        raise OrderRejected("ditolak", code=-1111, status=400)
+
+    ex.stop_reply = refuse
+    code, text, folder, _ = run(tmp_path, "tn", *extra, ex=ex)
+    assert code == 0, text
+    assert (folder / "KILL").exists() and "Cermin BERHENTI" in text
+    kinds = [row["kind"] for row in orders(folder)]
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["on_reject"] == ("halt" if extra[-1:] == ("halt",) else "close")
+    assert len(ex.placed) == 1  # order pembuka berikutnya tidak dikirim, jadi tidak ada stop kedua
+    if closed:
+        assert ex.position == 0 and "flat" in kinds and "sudah DITUTUP" in text
+        assert all(call["reduce_only"] for call in ex.sent[1:])
+    else:
+        # Perilaku lama: tidak ada order penutup dari cermin; hanya order keluar akun paper (bila ada) yang dikirim.
+        assert "flatten" not in kinds and not any(re.search(r"-f\d+$", call["client_id"]) for call in ex.sent)
 
 
 def first_open_end(tmp_path, *extra, ex_factory=MemoryExchange, prefix="tn"):

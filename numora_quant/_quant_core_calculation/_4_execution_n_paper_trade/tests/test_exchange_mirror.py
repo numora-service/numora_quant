@@ -2790,3 +2790,273 @@ def test_resume_posisi_yatim_dengan_stop_sisi_salah_tetap_diperingatkan(tmp_path
     message = str(info.value)
     assert ex.calls == [] and ex.stops[stop].status == "NEW" and ex.stops[stop].side == "BUY"
     assert "TIDAK punya order stop yang dipastikan aktif" in message and "bersisi BUY, bukan SELL" in message
+
+
+# ================================================================ penolakan: tutup posisi (--on-reject close)
+def refuse_reduce(times=1, code=-2019, after=None):
+    """`reply` tiruan: `times` order reduceOnly pertama ditolak (`after` dipanggil sebelum menolak)."""
+    left = [times]
+
+    def reply(ex, call):
+        if call["reduce_only"] and left[0] > 0:
+            left[0] -= 1
+            if after is not None:
+                after(ex)
+            raise OrderRejected("ditolak", code=code, status=400)
+        return ex.fill(call)
+
+    return reply
+
+
+def flats(ex):
+    return [call for call in ex.sent if re.search(r"-f\d+$", call["client_id"])]
+
+
+def test_on_reject_yang_tidak_dikenal_ditolak(tmp_path):
+    with pytest.raises(ValueError, match="on_reject"):
+        make(tmp_path, start=False, on_reject="tutup")
+
+
+def test_keluar_ditolak_posisi_bursa_ditutup_reduce_only_lalu_berhenti(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    ex.reply = refuse_reduce()
+    mirror.handle([exit_()])
+    (flat,) = flats(ex)
+    assert flat["side"] == "SELL" and flat["quantity"] == "0.010" and flat["reduce_only"] is True
+    assert ex.position == 0 and mirror.held == 0 and mirror.stop is None
+    assert mirror.halted and kill(tmp_path)
+    assert "sudah DITUTUP" in mirror.reason and "-2019" in mirror.reason
+    assert [k for k in kinds(tmp_path) if k in ("flatten", "flatten_try", "flat")] == ["flatten", "flatten_try", "flat"]
+    assert of(tmp_path, "flat")[0]["tries"] == 1
+    assert mirror.payload()["flatten"] is None and mirror.payload()["on_reject"] == "close"
+    mirror.handle([entry(T0 + 2 * MINUTE)])  # setelah berhenti: order pembuka tidak dikirim
+    assert len(ex.sent) == 3
+
+
+def test_mode_halt_sama_dengan_perilaku_lama(tmp_path):
+    mirror, ex = opened(tmp_path)  # bawaan konstruktor: halt
+    ex.reply = refuse_reduce()
+    mirror.handle([exit_()])
+    mirror.reconcile()
+    assert flats(ex) == [] and len(ex.sent) == 2
+    assert ex.position == Decimal("0.010") and mirror.halted
+    assert not {"flatten", "flatten_try", "flat"} & set(kinds(tmp_path))
+    assert mirror.payload()["on_reject"] == "halt"
+
+
+def test_masuk_ditolak_tidak_ada_yang_ditutup_cukup_catat_dan_berhenti(tmp_path):
+    mirror, ex = make(tmp_path, on_reject="close")
+
+    def refuse(ex, call):
+        raise OrderRejected("Margin is insufficient.", code=-2019, status=400)
+
+    ex.reply = refuse
+    mirror.handle([entry(qty=0.01)])
+    assert len(ex.sent) == 1 and ex.position == 0
+    assert mirror.halted and "tidak ada yang ditutup" in mirror.reason and "-2019" in mirror.reason
+    assert of(tmp_path, "flat")[0]["tries"] == 0
+    assert of(tmp_path, "rejected")[0]["code"] == -2019
+
+
+def test_stop_ditolak_posisi_ditutup(tmp_path):
+    mirror, ex = smake(tmp_path, on_reject="close")
+    ex.stop_reply = seq(OrderRejected("ditolak", code=-1111, status=400))
+    mirror.handle([entry()])
+    (flat,) = flats(ex)
+    assert flat["side"] == "SELL" and flat["reduce_only"] is True and ex.position == 0
+    assert mirror.halted and "TANPA stop" in mirror.reason and "sudah DITUTUP" in mirror.reason
+
+
+def test_satu_percobaan_per_pengecekan_dan_tiap_percobaan_dicatat(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    ex.reply = refuse_reduce(times=4)  # keluar + tiga percobaan penutupan ditolak
+    mirror.handle([exit_()])
+    assert len(flats(ex)) == 1
+    mirror.reconcile()
+    mirror.reconcile()
+    assert len(flats(ex)) == 3 and ex.position == Decimal("0.010")
+    assert [c["client_id"][-2:] for c in flats(ex)] == ["f1", "f2", "f3"]
+    assert mirror.payload()["flatten"]["tries"] == 3
+    assert any("BELUM selesai" in line for line in mirror.summary_lines())
+    mirror.reconcile()
+    assert len(flats(ex)) == 4 and ex.position == 0 and "sudah DITUTUP" in mirror.reason
+    tries = of(tmp_path, "flatten_try")
+    assert [row["tries"] for row in tries if row["outcome"] == "order penutup dikirim"] == [1, 2, 3, 4]
+
+
+def test_posisi_tidak_bisa_dicek_dicoba_lagi_tanpa_order(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    ex.reply = refuse_reduce(after=lambda ex: ex.errors.update(position_amount=DataSourceError("diam")))
+    mirror.handle([exit_()])
+    mirror.reconcile()
+    assert flats(ex) == [] and mirror.payload()["flatten"] is not None
+    assert any(row["outcome"].startswith("posisi bursa tidak bisa dicek") for row in of(tmp_path, "flatten_try"))
+    ex.errors.clear()
+    mirror.reconcile()
+    assert len(flats(ex)) == 1 and ex.position == 0 and "sudah DITUTUP" in mirror.reason
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_nasib_tidak_jelas_ditanya_dulu_sebelum_kirim_ulang(tmp_path, found):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    state = {"n": 0}
+
+    def reply(ex, call):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise OrderRejected("ditolak", code=-2019, status=400)
+        if state["n"] == 2:
+            raise OrderUnknown("timeout")
+        return ex.fill(call)
+
+    ex.reply = reply
+    ex.find_reply = lambda ex, client_id: None
+    mirror.handle([exit_()])
+    assert len(flats(ex)) == 1 and mirror.payload()["flatten"] is not None
+    first = flats(ex)[0]["client_id"]
+    if found:  # order itu ternyata sampai dan terisi
+        ex.find_reply = lambda ex, client_id: ex.fill({"side": "SELL", "quantity": "0.010", "client_id": client_id})
+    ex.finds.clear()
+    mirror.reconcile()
+    assert ex.finds[0] == first  # ditanya dulu
+    assert ex.position == 0 and "sudah DITUTUP" in mirror.reason
+    assert len(flats(ex)) == (1 if found else 2)
+
+
+def test_order_penutup_belum_selesai_tidak_dikirim_ganda(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    state = {"n": 0}
+
+    def reply(ex, call):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise OrderRejected("ditolak", code=-2019, status=400)
+        return ex.fill(call, ratio=Decimal(0), status="NEW")
+
+    ex.reply = reply
+    mirror.handle([exit_()])
+    mirror.reconcile()
+    mirror.reconcile()
+    assert len(flats(ex)) == 1  # masih NEW di bursa: tidak ada order kedua
+    assert of(tmp_path, "flatten_try")[-1]["outcome"] == "menunggu order penutup sebelumnya"
+    client_id = flats(ex)[0]["client_id"]
+    ex.position = Decimal(0)
+    ex.orders[client_id] = dataclasses.replace(ex.orders[client_id], status="FILLED", executed_qty=Decimal("0.010"))
+    mirror.reconcile()
+    assert len(flats(ex)) == 1 and mirror.held == 0 and "sudah DITUTUP" in mirror.reason
+
+
+def test_file_kill_tidak_menghalangi_order_penutup(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    (tmp_path / "sesi" / "KILL").write_text("pemilik", encoding="utf-8")
+    ex.reply = refuse_reduce()
+    mirror.handle([exit_()])
+    assert len(flats(ex)) == 1 and ex.position == 0
+
+
+@pytest.mark.parametrize(("exchange", "side", "qty"), [("0.004", "SELL", "0.004"), ("-0.003", "BUY", "0.003")])
+def test_ukuran_dan_sisi_dari_posisi_bursa_tidak_pernah_membalik(tmp_path, exchange, side, qty):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    ex.reply = refuse_reduce(after=lambda ex: setattr(ex, "position", Decimal(exchange)))
+    mirror.handle([exit_()])
+    (flat,) = flats(ex)
+    assert (flat["side"], flat["quantity"], flat["reduce_only"]) == (side, qty, True)
+    assert ex.position == 0 and mirror.held == 0
+
+
+def test_take_profit_macet_saat_keluar_stop_tetap_sampai_posisi_nol(tmp_path):
+    mirror, ex = topened(tmp_path, on_reject="close")
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    blocked = {tp}
+
+    def cancel(ex, client_id):
+        if client_id in blocked:
+            raise DataSourceError("diam")
+        return _plain_cancel(ex, client_id)
+
+    ex.cancel_reply = cancel
+    ex.errors["find_stop"] = DataSourceError("diam")
+    mirror.handle([exit_()])  # take profit macet: order keluar ditahan, penutupan dimulai dengan stop tetap ada
+    (flat,) = flats(ex)
+    assert flat["reduce_only"] is True and ex.position == 0
+    assert of(tmp_path, "flatten_try")[-1]["outcome"].startswith("posisi nol, tetapi order pengaman")
+    # Order stop baru disentuh setelah order penutup (posisi sudah nol).
+    assert stop not in ex.cancels[: ex.calls[: ex.calls.index("market_order")].count("cancel_stop")]
+    blocked.clear()
+    ex.errors.clear()
+    for _ in range(3):
+        if not mirror.payload()["flatten"]:
+            break
+        mirror.reconcile()
+    assert mirror.payload()["flatten"] is None and mirror.stop is None and mirror.tp is None
+    assert ex.stops[stop].status == "CANCELED" and ex.stops[tp].status == "CANCELED"
+    assert len(flats(ex)) == 1 and "sudah DITUTUP" in mirror.reason
+
+
+def _plain_cancel(ex, client_id):
+    stop = ex.stops.get(client_id)
+    if stop is None or stop.status != "NEW":
+        raise OrderRejected("Unknown order sent.", code=-2011, status=400)
+    ex.stops[client_id] = dataclasses.replace(stop, status="CANCELED")
+
+
+def test_tolak_2022_take_profit_dibatalkan_dulu_stop_tetap(tmp_path):
+    mirror, ex = topened(tmp_path, on_reject="close")
+    stop, tp = stop_id(mirror), tp_id(mirror)
+    # Order stop dan take profit tetap ada; bursa menolak penutup dengan -2022 sekali.
+    mirror._fail("uji: perlindungan gagal")
+    ex.reply = refuse_reduce(code=-2022)
+    mirror.reconcile()
+    assert len(flats(ex)) == 1 and ex.stops[stop].status == "NEW" and ex.stops[tp].status == "NEW"
+    ex.calls.clear()
+    mirror.reconcile()
+    assert ex.cancels[0] == tp and ex.calls[:2] == ["cancel_stop", "market_order"]  # take profit dulu; stop belum
+    assert ex.cancels[1:] == [stop]  # stop baru dibatalkan setelah posisi nol
+    assert ex.position == 0 and mirror.stop is None and "sudah DITUTUP" in mirror.reason
+
+
+def test_resume_setelah_penutupan_konsisten(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    ex.reply = refuse_reduce()
+    mirror.handle([exit_()])
+    finish(mirror)
+    again, _ = resumed(tmp_path, ex, paper_side=0, paper_qty=None, paper_stop=None, on_reject="close")
+    assert again.held == 0 and again.state == STATE_OK and again.payload()["flatten"] is None
+    sent = len(ex.sent)
+    again.reconcile()
+    assert len(ex.sent) == sent
+
+
+def test_posisi_yatim_saat_resume_tetap_tidak_ditutup_walau_close(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    finish(mirror)
+    with pytest.raises(MirrorError, match="TIDAK ditutup otomatis"):
+        resumed(tmp_path, ex, paper_side=0, paper_qty=None, paper_stop=None, on_reject="close")
+    assert len(ex.sent) == 1 and ex.position == Decimal("0.010") and kill(tmp_path)
+    assert not {"flatten", "flatten_try", "flat"} & set(kinds(tmp_path))
+
+
+@pytest.mark.parametrize("status", ["CANCELED", None])
+def test_stop_hilang_saat_sesi_berjalan_posisi_ditutup(tmp_path, status):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    client_id = stop_id(mirror)
+    if status is None:
+        del ex.stops[client_id]
+    else:
+        ex.stops[client_id] = dataclasses.replace(ex.stops[client_id], status=status)
+    mirror.reconcile()
+    (flat,) = flats(ex)
+    assert (flat["side"], flat["quantity"], flat["reduce_only"]) == ("SELL", "0.010", True)
+    assert ex.position == 0 and mirror.held == 0 and mirror.stop is None
+    assert "TANPA stop" in mirror.reason and "sudah DITUTUP" in mirror.reason
+    mirror.handle([exit_()])  # keluar akun paper menyusul: tidak ada order lagi
+    assert len(ex.sent) == 2
+
+
+def test_masalah_baru_saat_sesi_berhenti_tidak_memulai_penutupan(tmp_path):
+    mirror, ex = opened(tmp_path, on_reject="close")
+    del ex.stops[stop_id(mirror)]
+    mirror.stop_opening("sesi berhenti")
+    mirror.reconcile()  # pencocokan akhir menemukan stop hilang
+    assert mirror.halted and "TANPA stop" in mirror.reason
+    assert flats(ex) == [] and ex.position == Decimal("0.010") and "flatten" not in kinds(tmp_path)

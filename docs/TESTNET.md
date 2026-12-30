@@ -36,7 +36,8 @@ bisa berbeda dari pasar asli (pernyataan Binance sendiri, lihat `docs/BINANCE.md
    catatan itu.
 4. Bila berbeda, order ditolak bursa, atau nasib order tidak diketahui, cermin BERHENTI: order pembuka tidak
    dikirim lagi dan file `KILL` dibuat di folder sesi (akun paper ikut berhenti membuka posisi). Order penutup
-   tetap dikirim karena hanya bisa mengurangi posisi.
+   tetap dikirim karena hanya bisa mengurangi posisi. Dengan `--on-reject close` (bawaan), posisi testnet sesi
+   itu juga DITUTUP lebih dulu; lihat "Saat bursa menolak order".
 5. Tiap niat order ditulis ke `orders.jsonl` (dan dipaksa sampai ke disk) SEBELUM dikirim. Order yang nasibnya
    tidak diketahui (timeout, HTTP 5xx atau 408 apa pun, kode -1006 dan -1007) TIDAK dikirim ulang; statusnya
    ditanyakan ke bursa lewat nomor order buatan klien. Order hanya dicoba lagi bila bursa menyatakan pasti
@@ -157,6 +158,58 @@ order stop warisan, pencocokan tetap jalan tiap 60 detik sampai order stop itu b
 Mematikan: tambahkan `--no-exchange-stop`. Pakai ini bila Demo Trading ternyata menolak Algo Order (belum
 terverifikasi, lihat batasan); cermin kembali berperilaku seperti M6 bagian 2. Take profit bursa ikut mati.
 
+## Saat bursa menolak order (`--on-reject`)
+
+Keputusan pemilik: "tutup penolakan dan dicatat", dan selama sesi berjalan "harus ada order, jadi meskipun
+terlewati harus close". Pilihan `--on-reject {close,halt}` (hanya `--mode testnet`):
+
+- `close` (bawaan): penolakan dicatat, cermin berhenti (file `KILL`), lalu akun testnet DIRATAKAN: bila bursa
+  masih memegang posisi, posisi itu ditutup dengan order MARKET `reduceOnly`, lalu order take profit dan order
+  stop sesi ini dibereskan. Bila bursa tidak memegang posisi (mis. order masuk yang ditolak), tidak ada yang
+  ditutup: cukup dicatat dan berhenti.
+- `halt`: perilaku lama persis. Cermin berhenti, posisi dan order pengaman dibiarkan untuk diperiksa pemilik.
+
+Aturan keselamatan penutupan:
+
+1. Hanya order MARKET `reduceOnly=true`. Ukuran dan sisi diambil dari posisi BURSA yang baru dicek (bukan
+   catatan): posisi positif ditutup SELL, negatif BUY. `reduceOnly` membuat bursa menolak order yang akan
+   membuka atau membalik posisi.
+2. Order stop TIDAK dibatalkan sebelum posisi bursa dipastikan nol, jadi alur ini tidak pernah membuat posisi
+   tanpa stop. Satu pengecualian: bila bursa menolak order penutup dengan -2022 (order reduce-only bertabrakan
+   dengan order terbuka), order take profit dibatalkan dulu sebelum percobaan berikutnya, karena take profit
+   bukan pelindung. Setelah posisi nol: take profit lalu stop dibatalkan dan dipastikan.
+3. Satu order penutup paling banyak per pengecekan (tiap candle dan tiap `--reconcile-seconds`; tanpa loop
+   cepat). Nomor order buatan klien deterministik: `nq-<sid>-<waktu mulai penutupan>-f<n>`. Order yang nasibnya
+   tidak jelas atau belum berstatus akhir ditanyakan dulu ke bursa sebelum ada order baru; tidak ada order ganda.
+4. Bursa diam atau posisi tidak bisa dicek: tidak ada order; dicoba lagi pada pengecekan berikutnya, sampai
+   posisi bursa nol. Tiap percobaan dicatat (`flatten_try`) dan ditulis ke layar; halaman Execution
+   menampilkan keadaan terakhir (`flatten` di `live.json`).
+5. File `KILL` tetap menolak order pembuka, tetapi tidak menghalangi order penutup.
+6. Setelah posisi nol dan order pengaman bersih: baris `flat`, dan cermin berhenti dengan alasan "akun testnet
+   sudah DITUTUP setelah: ...". Order pembuka tidak dikirim sampai pemilik memeriksa (hapus `KILL`, lalu
+   `--resume`).
+7. Posisi yatim saat mulai atau `--resume` TETAP tidak ditutup otomatis (keputusan pemilik sebelumnya).
+8. Bila program mati saat penutupan belum selesai, `--resume` tidak melanjutkannya: catatan dibangun ulang dari
+   `orders.jsonl` (termasuk order penutup), lalu aturan lanjut biasa berlaku (posisi yatim berhenti tanpa
+   ditutup; posisi searah akun paper dipasangi stop).
+
+Tabel keputusan selama sesi berjalan:
+
+| Kejadian | `halt` (perilaku lama) | `close` (bawaan) |
+|---|---|---|
+| Order masuk ditolak, tidak diketahui, atau tidak terisi | Berhenti | Berhenti; posisi bursa (bila ada) ditutup |
+| Order keluar ditolak, tidak diketahui, belum selesai, atau hanya terisi sebagian | Berhenti, posisi tertinggal | Posisi ditutup `reduceOnly`, lalu berhenti |
+| Order stop ditolak, tidak diketahui, harganya tidak sah, atau jawaban bursa berbeda | Berhenti, posisi tanpa stop | Posisi ditutup, lalu berhenti |
+| Harga stop terlewati dan penutupan langsung gagal | Berhenti | Ditutup lagi tiap pengecekan, lalu berhenti |
+| Order stop hilang atau statusnya tidak dikenal saat pencocokan | Berhenti | Posisi ditutup, lalu berhenti |
+| Order stop atau take profit terpicu lalu selesai dengan sisa posisi, atau posisi tidak bisa dicek | Berhenti | Sisa ditutup, lalu berhenti |
+| Take profit atau stop tidak bisa dibatalkan saat order keluar | Berhenti, order keluar ditahan | Penutupan menggantikan order keluar; stop tetap sampai posisi nol |
+| Order pengaman lama belum dipastikan batal saat entry baru | Berhenti, entry tidak dikirim | Berhenti; order pengaman itu dibereskan tiap pengecekan sampai pasti batal |
+| Order stop atau take profit terpicu tetapi belum selesai | Berhenti, ditunggu | Sama (bursa sedang menutup; dicek lagi) |
+| Masalah pemasangan take profit (tidak diketahui, berbeda, status aneh) | Berhenti, stop tetap | Sama (stop tetap melindungi) |
+| Posisi bursa berbeda dari catatan, atau ada order bersyarat milik pihak lain | Berhenti | Sama: bisa menyangkut posisi yang dibuka tangan, jadi tidak ditutup otomatis |
+| Posisi yatim saat mulai atau `--resume` | Berhenti tanpa menutup | Sama |
+
 ## Order take profit di bursa
 
 Dokumentasi resmi yang dipakai (diperiksa 30 Des 2026):
@@ -237,18 +290,21 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 | `kind` | Arti |
 |---|---|
-| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim pada sesi lama, `c` tutup karena stop terlewati, `s` order stop, `t` order take profit) |
+| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim pada sesi lama, `c` tutup karena stop terlewati, `s` order stop, `t` order take profit, `f<n>` order penutup ke-n dari `--on-reject close`) |
 | `start` | Keadaan akun saat mulai atau lanjut: catatan, posisi bursa, order terbuka, saldo bebas |
 | `intent` | Niat order, ditulis sebelum dikirim: sisi, qty, `reduce_only`, harga acuan paper |
-| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, atau `stop_close` (penutupan karena harga stop sudah terlewati). Catatan sesi lama bisa memuat `orphan` (penutupan otomatis posisi yatim, sudah tidak dipakai) |
+| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, `stop_close` (penutupan karena harga stop sudah terlewati), atau `flatten` (order penutup `--on-reject close`). Catatan sesi lama bisa memuat `orphan` (penutupan otomatis posisi yatim, sudah tidak dipakai) |
 | `rejected` | Bursa menyatakan order tidak dijalankan (kode error Binance ikut dicatat) |
 | `unknown` | Nasib order tidak diketahui dan bursa tidak menemukannya saat ditanya |
 | `resolved` | Niat dari sesi sebelumnya yang tidak ditemukan di bursa saat ditanyakan lagi; atau (`superseded: true`) yang isiannya sudah tercakup catatan posisi yang dicek ke bursa sesudahnya, jadi tidak ditambahkan lagi |
 | `skipped` | Kejadian yang tidak dikirim (basi, cermin berhenti, catatan kosong, sudah pernah dikirim) |
 | `reconcile` | Hasil pencocokan posisi yang berubah atau tidak cocok |
-| `adopt` | Catatan disamakan dengan bursa lewat `--adopt-position` |
+| `adopt` | Catatan disamakan dengan bursa lewat `--adopt-position`, atau dengan posisi bursa yang sudah nol saat penutupan (`reason`) |
 | `size_note` | Saat lanjut: posisi testnet searah dengan akun paper tetapi ukurannya berbeda (dibiarkan, hanya dicatat) |
 | `halt` | Cermin berhenti, beserta alasannya |
+| `flatten` | Penutupan posisi testnet dimulai (`--on-reject close`): sebab dan catatan saat itu |
+| `flatten_try` | Satu langkah penutupan: `outcome` (order penutup dikirim, menunggu order sebelumnya, posisi tidak bisa dicek, order pengaman belum dipastikan batal), nomor percobaan |
+| `flat` | Penutupan selesai: posisi bursa nol dan order pengaman bersih; jumlah order penutup (`tries`, 0 = tidak ada yang ditutup) |
 | `stop_intent` | Niat memasang order stop, ditulis sebelum dikirim: sisi, harga pemicu, harga stop akun paper |
 | `stop` | Order stop dipastikan terpasang (status NEW), beserta nomor dari bursa (`algo_id`) |
 | `stop_cancel` | Order stop sudah tidak aktif: dibatalkan sebelum order keluar, berakhir tanpa menutup posisi, atau tidak dikenal bursa dan tidak ada di daftar terbuka (`found: false`) |
@@ -274,7 +330,9 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 ## Bila cermin berhenti
 
-1. Baca alasannya di terminal, di halaman Execution, atau di baris `halt` terakhir `orders.jsonl`.
+1. Baca alasannya di terminal, di halaman Execution, atau di baris `halt` terakhir `orders.jsonl`. Dengan
+   `--on-reject close`, tunggu sampai baris `flat` muncul (layar: "akun testnet sudah DITUTUP"); sebelum itu
+   cermin masih mencoba menutup posisi di tiap pengecekan, jadi jangan menutup posisi bersamaan dari tangan.
 2. Periksa akun Demo Trading: posisi dan order untuk simbol itu.
 3. Hentikan sesi (Ctrl+C), samakan posisi akun dengan catatan (biasanya: tutup posisi di Demo Trading), hapus
    file `KILL` di folder sesi, lalu jalankan lagi dengan `--resume` (tambah `--adopt-position` bila posisi
@@ -282,6 +340,11 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 ## Batasan yang perlu diketahui
 
+- Penutupan `--on-reject close` hanya diuji dengan bursa tiruan. Belum pasti: apakah MARKET `reduceOnly`
+  ditolak -2022 selama order stop `closePosition` masih terpasang (bila ya, take profit dibatalkan, tetapi
+  order stop tidak; cermin lalu terus mencoba tiap pengecekan dan pemilik perlu menutup sendiri), kode error
+  bila posisi sudah nol, dan apakah `find_order` di Demo Trading selalu mengenali order yang nasibnya tidak
+  jelas.
 - Belum pernah dijalankan ke server Binance. Sandbox pengembangan tidak bisa menjangkau Binance (HTTP 451),
   jadi semuanya diuji dengan bursa tiruan. Uji pertama ke Demo Trading dilakukan pemilik.
 - Order terlambat sekitar satu candle dasar. Engine baru melihat candle setelah candle itu tutup, jadi order
@@ -333,6 +396,9 @@ Semuanya tanpa jaringan dan tanpa kunci asli:
   catatan terpotong, posisi yang tidak dipegang akun paper, `--adopt-position`, kunci sesi, pencocokan posisi,
   order stop (pasang, batal, terpicu, terlewati, ditolak, tidak diketahui, hilang, lanjut sesi), dan order take
   profit (pasang, ditolak, terlewati, tidak diketahui, terpicu lalu stop dibatalkan, stop terpicu lalu take
-  profit dibatalkan, keluar sinyal membatalkan keduanya, lanjut sesi, posisi yatim tanpa order).
+  profit dibatalkan, keluar sinyal membatalkan keduanya, lanjut sesi, posisi yatim tanpa order), dan
+  `--on-reject close` (hanya `reduceOnly` dengan ukuran dan sisi dari posisi bursa, stop tidak dibatalkan
+  sebelum nol, satu percobaan per pengecekan, ditanya dulu sebelum kirim ulang, `KILL` tidak menghalangi,
+  lanjut sesi, posisi yatim tetap tidak ditutup, `halt` sama dengan perilaku lama).
 - `_4_execution_n_paper_trade/tests/test_testnet_cli.py`: perintah `--mode testnet` dari ujung ke ujung dengan
   bursa tiruan.

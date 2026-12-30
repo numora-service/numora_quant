@@ -35,6 +35,11 @@ Cara kerja:
   keduanya. Take profit yang ditolak (termasuk harga sudah terlewati) atau hilang hanya PERINGATAN: posisi tetap
   dilindungi order stop dan tetap ditutup akun paper saat take profit-nya tercapai. Take profit yang nasib
   pemasangannya tidak diketahui menghentikan cermin (buku tidak lagi pasti).
+- Penolakan (`on_reject="close"`, bawaan CLI; keputusan pemilik 30 Des 2026): bila order ditolak bursa atau
+  perlindungan gagal selama sesi berjalan, cermin berhenti DAN meratakan akun testnet: posisi bursa ditutup
+  dengan order MARKET `reduceOnly` (ukuran dan sisi dari posisi bursa yang baru dicek, satu order per
+  pengecekan, dicoba sampai nol), order stop baru dibatalkan setelah posisi nol, lalu cermin berhenti dengan
+  alasan yang jelas. `on_reject="halt"` = perilaku lama. Posisi yatim saat mulai tetap tidak ditutup.
 - Satu sesi hanya boleh dipegang satu proses: file `orders.lock` dibuat saat mulai dan dihapus saat berhenti.
 
 Batasan yang perlu diketahui pembaca angka:
@@ -104,6 +109,11 @@ STOP_UNKNOWN = "UNKNOWN"  # order stop yang nasib pemasangannya belum diketahui
 _STOP_ENDED = frozenset({"stop_cancel", "stop_filled", "stop_rejected", "stop_crossed", "stop_lost"})
 _TP_ENDED = frozenset({"tp_cancel", "tp_filled", "tp_rejected", "tp_crossed", "tp_lost"})
 _NONE, _CANCELED, _FIRED, _STUCK = "none", "canceled", "fired", "stuck"  # hasil `_clear_stop`
+ON_REJECT_CLOSE = "close"  # order ditolak atau perlindungan gagal: tutup posisi bursa, lalu berhenti
+ON_REJECT_HALT = "halt"  # order ditolak atau perlindungan gagal: berhenti, posisi bursa untuk pemilik
+ON_REJECT_CHOICES = (ON_REJECT_CLOSE, ON_REJECT_HALT)
+_CODE_REDUCE_ONLY_REJECT = -2022  # bursa: order reduceOnly bertabrakan dengan order terbuka lain
+_FLATTEN = "flatten"  # nama kejadian order penutup dari `_flatten`
 
 
 class MirrorError(RuntimeError):
@@ -186,6 +196,9 @@ class ExchangeMirror:
         tick: Kelipatan harga simbol itu di bursa; wajib bila `use_stop=True`.
         use_stop: True = pasang order stop pelindung di bursa setelah order masuk terisi.
         use_take_profit: True = pasang juga order take profit di bursa (hanya bersama `use_stop=True`).
+        on_reject: `"halt"` = berhenti dan biarkan posisi bursa untuk pemilik (perilaku lama). `"close"` = bila
+            order ditolak atau perlindungan gagal selama sesi berjalan, posisi bursa ditutup dengan order
+            `reduceOnly` (dicoba tiap pengecekan sampai nol), order stop dan take profit dibereskan, baru berhenti.
     """
 
     def __init__(
@@ -207,6 +220,7 @@ class ExchangeMirror:
         tick: Decimal | str | None = None,
         use_stop: bool = False,
         use_take_profit: bool = False,
+        on_reject: str = ON_REJECT_HALT,
     ) -> None:
         self.step = _dec(step)
         if self.step <= 0:
@@ -218,6 +232,9 @@ class ExchangeMirror:
         self.use_take_profit = bool(use_take_profit)
         if self.use_take_profit and not self.use_stop:
             raise ValueError("use_take_profit=True hanya bersama use_stop=True: take profit tidak menggantikan stop")
+        if on_reject not in ON_REJECT_CHOICES:
+            raise ValueError(f"on_reject harus salah satu dari {', '.join(ON_REJECT_CHOICES)}")
+        self.on_reject = on_reject
         if base_ms <= 0 or poll_tries < 1 or poll_wait < 0:
             raise ValueError("base_ms dan poll_tries harus positif; poll_wait tidak boleh negatif")
         self.exchange = exchange
@@ -263,6 +280,15 @@ class ExchangeMirror:
         self._closing_reason = ""
         self._owns_lock = False
         self._lock = threading.RLock()  # order dan pencocokan tidak boleh berjalan bersamaan
+        # Penutupan posisi bursa (`on_reject="close"`), lihat `_flatten`.
+        self._flat_reason = ""  # sebab penutupan yang sedang berjalan; kosong = tidak ada
+        self._flat_base = 0  # waktu mulai penutupan: dasar nomor order buatan klien yang deterministik
+        self._flat_tries = 0  # jumlah order penutup yang sudah dikirim untuk penutupan ini
+        self._flat_wait: dict[str, Any] | None = None  # niat order penutup terakhir yang nasibnya belum jelas
+        self._flat_drop_tp = False  # bursa menolak -2022: take profit dibatalkan dulu sebelum percobaan berikutnya
+        self._flat_sent = False  # order penutup sudah dikirim pada pengecekan ini (maksimal satu per pengecekan)
+        self._flat_running = False  # `_flatten` sedang berjalan (cegah pemanggilan bersarang)
+        self._busy = False  # sedang di dalam `handle`: pencocokan di dalamnya termasuk pengecekan yang sama
         self._snapshot: dict[str, Any] = {}
         self._refresh()
 
@@ -302,7 +328,7 @@ class ExchangeMirror:
     @property
     def guarding(self) -> bool:
         """True selama ada order bersyarat yang dipegang atau order keluar yang ditahan: pencocokan wajib jalan."""
-        return self.stop is not None or self.tp is not None or self._exit_due is not None
+        return self.stop is not None or self.tp is not None or self._exit_due is not None or bool(self._flat_reason)
 
     @property
     def halted(self) -> bool:
@@ -349,6 +375,132 @@ class ExchangeMirror:
         """
         self._closing_reason = reason
         self._closing.set()
+
+    # ------------------------------------------------------------------ penutupan posisi bursa
+    def _fail(self, reason: str) -> None:
+        """Masalah yang meninggalkan posisi bursa tanpa pelindung pasti, atau tanpa pasangan di akun paper.
+
+        Selalu berhenti (`halt`). Dengan `on_reject="close"`, penutupan posisi bursa juga dimulai: `_flatten`
+        dijalankan di akhir `handle` dan di tiap pencocokan sampai posisi bursa nol dan order pengaman bersih.
+
+        Masalah yang baru ditemukan saat sesi sedang berhenti (`stop_opening`, mis. pencocokan akhir) tidak
+        memulai penutupan: tidak ada pengecekan berikutnya untuk mencoba lagi, dan akun paper masih memegang
+        posisinya. Penutupan yang sudah berjalan tetap dicoba sekali lagi di pencocokan akhir.
+        """
+        self.halt(reason)
+        if self.on_reject != ON_REJECT_CLOSE or self._flat_reason or self._closing.is_set():
+            return
+        # Dasar nomor order selalu baru, juga bila penutupan kedua dimulai pada milidetik yang sama.
+        self._flat_reason, self._flat_base, self._flat_tries = reason, max(self._now(), self._flat_base + 1), 0
+        self._flat_wait, self._flat_drop_tp = None, False
+        self._record("flatten", sync=True, reason=reason, held=_text(self.held))
+        self._out(
+            f"[testnet] posisi testnet akan DITUTUP (--on-reject close): {reason}. Dicoba di tiap pengecekan sampai "
+            "posisi bursa nol; order pembuka tidak dikirim."
+        )
+
+    def _send_failed(self, event: str, reason: str) -> None:
+        """Order MARKET gagal. Order penutup dari `_flatten` sendiri dicoba lagi di pengecekan berikutnya."""
+        if event == _FLATTEN:
+            self.halt(reason)
+        else:
+            self._fail(reason)
+
+    def _flat_note(self, outcome: str, **fields: Any) -> None:
+        self._record("flatten_try", outcome=outcome, tries=self._flat_tries, **fields)
+        self._out(f"[testnet] penutupan posisi testnet: {outcome}.")
+
+    def _flatten(self) -> None:
+        """Satu langkah penutupan posisi bursa (`on_reject="close"`). Paling banyak satu order per pengecekan.
+
+        1. Order penutup sebelumnya yang nasibnya belum jelas ditanyakan dulu (`find_order`); bila belum berstatus
+           akhir, tidak ada order baru.
+        2. Posisi bursa dibaca ulang. Bukan nol: satu order MARKET `reduceOnly` sebesar posisi itu, sisinya
+           mengurangi posisi. Order stop dan take profit TIDAK dibatalkan sebelum posisi nol, kecuali take profit
+           setelah bursa menolak dengan -2022 (take profit bukan pelindung).
+        3. Posisi nol: catatan disamakan, take profit lalu order stop dibatalkan dan dipastikan. Setelah bersih,
+           cermin berhenti dengan alasan yang jelas.
+        """
+        if not self._flat_reason or self._flat_sent or self._flat_running:
+            return
+        self._flat_running = True
+        try:
+            self._flatten_step()
+        except Exception as exc:  # jalur order: berhenti, penutupan dicoba lagi di pengecekan berikutnya
+            self.halt(f"kesalahan tak terduga saat menutup posisi testnet ({type(exc).__name__})")
+        finally:
+            self._flat_running = False
+
+    def _flatten_step(self) -> None:
+        self._exit_due, self._due_tp = None, False  # order keluar yang ditahan digantikan penutupan ini
+        if self._flat_wait is not None:
+            intent = self._flat_wait
+            found = self._lookup(str(intent["client_id"]))
+            if found is not None:
+                self._apply(found, intent, late=True)
+                if found.status not in _FINAL:
+                    return self._flat_note("menunggu order penutup sebelumnya", client_id=intent["client_id"])
+            self._flat_wait = None  # tidak dikenal bursa setelah ditanya: order itu tidak sampai
+        try:
+            amount = _dec(self.exchange.position_amount(self.symbol))
+        except DataSourceError as exc:
+            self.check_error = type(exc).__name__
+            return self._flat_note("posisi bursa tidak bisa dicek; dicoba lagi", detail=type(exc).__name__)
+        self.exchange_amount, self.checked_ms = amount, self._now()
+        if amount != _ZERO:
+            if self._flat_drop_tp and self.tp is not None:
+                self._clear_tp()
+            self._flat_tries += 1
+            self._flat_sent = True
+            tag = f"f{self._flat_tries}"
+            side = "SELL" if amount > 0 else "BUY"  # selalu mengurangi posisi bursa yang baru dicek
+            self._flat_note("order penutup dikirim", side=side, qty=_text(abs(amount)), exchange=_text(amount))
+            filled = self._send(
+                event=_FLATTEN,
+                tag=tag,
+                side=side,
+                qty=abs(amount),
+                reduce_only=True,
+                source={"time_ms": self._flat_base},
+            )
+            last = self.last or {}
+            client_id = self._client_id(self._flat_base, tag)
+            if last.get("kind") == "rejected" and last.get("code") == _CODE_REDUCE_ONLY_REJECT:
+                self._flat_drop_tp = True
+            if last.get("kind") == "unknown" or (last.get("kind") == "result" and not last.get("final", True)):
+                self._flat_wait = {
+                    "client_id": client_id,
+                    "side": side,
+                    "qty": _text(abs(amount)),
+                    "event": _FLATTEN,
+                    "event_time": self._flat_base,
+                }
+            if not filled:
+                return
+            try:
+                amount = _dec(self.exchange.position_amount(self.symbol))
+            except DataSourceError as exc:
+                self.check_error = type(exc).__name__
+                return
+            self.exchange_amount, self.checked_ms = amount, self._now()
+            if amount != _ZERO:
+                return self._flat_note("posisi bursa belum nol; dicoba lagi", exchange=_text(amount))
+        if self.held != _ZERO:
+            self._record("adopt", before=_text(self.held), after="0", reason="penutupan --on-reject close")
+            self.held = _ZERO
+        if self.tp is not None:
+            self._clear_tp()
+        if self.stop is not None:
+            self._clear_stop()
+        if self.stop is not None or self.tp is not None:
+            leftover = ", ".join(order["client_id"] for order in (self.stop, self.tp) if order is not None)
+            return self._flat_note(f"posisi nol, tetapi order pengaman {leftover} belum dipastikan batal")
+        reason, tries = self._flat_reason, self._flat_tries
+        self._flat_reason, self._flat_wait, self._exit_due = "", None, None
+        self._record("flat", reason=reason, tries=tries)
+        done = "sudah DITUTUP" if tries else "tidak memegang posisi (tidak ada yang ditutup)"
+        self._out(f"[testnet] akun testnet {done}; order stop dan take profit sesi ini sudah bersih.")
+        self.halt(f"akun testnet {done} setelah: {reason}; order pembuka tidak dikirim sampai pemilik memeriksa")
 
     # ------------------------------------------------------------------ kunci sesi
     def _acquire(self) -> None:
@@ -835,7 +987,7 @@ class ExchangeMirror:
             clash = "harga pemicu"
         if clash:
             self.stop["status"] = STOP_MISMATCH
-            self.halt(
+            self._fail(
                 f"order stop {self.stop['client_id']} menurut bursa berbeda dari yang diminta ({clash}); "
                 "perlindungan posisi tidak pasti"
             )
@@ -870,7 +1022,7 @@ class ExchangeMirror:
             return
         self._try_stop(event_time=event_time, price=price)
         if self.held != _ZERO and (self.stop is None or self.stop["status"] != "NEW"):
-            self.halt(f"posisi {_text(self.held)} TANPA order stop yang dipastikan aktif di bursa")
+            self._fail(f"posisi {_text(self.held)} TANPA order stop yang dipastikan aktif di bursa")
 
     def _try_stop(self, *, event_time: int, price: Any) -> None:
         long = self.held > 0
@@ -879,7 +1031,7 @@ class ExchangeMirror:
             self._record(
                 "stop_skipped", event_time=event_time, reason="harga stop akun paper tidak sah", price=repr(price)
             )
-            self.halt(f"posisi {_text(self.held)} TANPA order stop di bursa: harga stop akun paper tidak sah")
+            self._fail(f"posisi {_text(self.held)} TANPA order stop di bursa: harga stop akun paper tidak sah")
             return
         client_id = self._client_id(event_time, "s")
         if client_id in self._seen:
@@ -914,7 +1066,7 @@ class ExchangeMirror:
                 event="stop",
             )
             if not crossed:
-                self.halt(f"order stop ditolak bursa (kode {exc.code}); posisi {_text(self.held)} TANPA stop di bursa")
+                self._fail(f"order stop ditolak bursa (kode {exc.code}); posisi {_text(self.held)} TANPA stop di bursa")
                 return
             self._out(
                 f"[testnet] harga stop {_text(trigger)} sudah terlewati di bursa (kode {exc.code}); posisi ditutup "
@@ -923,7 +1075,7 @@ class ExchangeMirror:
             source = {"time_ms": event_time}
             self._send(event="stop_close", tag="c", side=side, qty=abs(self.held), reduce_only=True, source=source)
             if self.held != _ZERO:
-                self.halt(f"posisi {_text(self.held)} gagal ditutup setelah harga stop terlewati; TANPA stop di bursa")
+                self._fail(f"posisi {_text(self.held)} gagal ditutup setelah harga stop terlewati; TANPA stop di bursa")
             else:
                 self._stopped_out = True
                 self._tidy_tp()  # posisi sudah nol: take profit lama tidak boleh menempel ke posisi berikutnya
@@ -938,7 +1090,7 @@ class ExchangeMirror:
                     self._sleep(self.poll_wait)
             if found is None:
                 self.last = self._record("stop_unknown", client_id=client_id, detail=type(exc).__name__, event="stop")
-                self.halt(
+                self._fail(
                     f"nasib order stop {client_id} tidak diketahui ({type(exc).__name__}); posisi {_text(self.held)} "
                     "mungkin TANPA stop di bursa"
                 )
@@ -988,7 +1140,7 @@ class ExchangeMirror:
                     self.last = self._record(
                         "stop_cancel", client_id=client_id, status=latest.status, found=True, event="stop"
                     )
-                    self.halt(
+                    self._fail(
                         f"order stop {client_id} terpicu lalu berakhir dengan status {latest.status}; posisi "
                         f"{_text(self.held)} TANPA stop di bursa"
                     )
@@ -1007,7 +1159,7 @@ class ExchangeMirror:
             if attempt + 1 < self.poll_tries:
                 self._sleep(self.poll_wait)
         if amount is None:
-            self.halt(f"order stop {client_id} terpicu tetapi posisi bursa tidak bisa dicek")
+            self._fail(f"order stop {client_id} terpicu tetapi posisi bursa tidak bisa dicek")
             return
         self.exchange_amount, self.checked_ms = amount, self._now()
         if found.status != _STOP_DONE:
@@ -1045,7 +1197,7 @@ class ExchangeMirror:
             event="stop",
         )
         if amount != _ZERO:
-            self.halt(
+            self._fail(
                 f"order stop {client_id} selesai tetapi posisi bursa masih {_text(amount)}; posisi itu TANPA stop "
                 "di bursa"
             )
@@ -1361,7 +1513,7 @@ class ExchangeMirror:
             if attempt + 1 < self.poll_tries:
                 self._sleep(self.poll_wait)
         if amount is None:
-            self.halt(f"order take profit {client_id} terpicu tetapi posisi bursa tidak bisa dicek")
+            self._fail(f"order take profit {client_id} terpicu tetapi posisi bursa tidak bisa dicek")
             return
         self.exchange_amount, self.checked_ms = amount, self._now()
         if found.status != _STOP_DONE:
@@ -1391,7 +1543,7 @@ class ExchangeMirror:
             event="take_profit",
         )
         if amount != _ZERO:
-            self.halt(
+            self._fail(
                 f"order take profit {client_id} selesai tetapi posisi bursa masih {_text(amount)}; order stop tetap "
                 "terpasang"
             )
@@ -1403,7 +1555,7 @@ class ExchangeMirror:
                 f"{tp['trigger']}). Order stop dibatalkan; order keluar akun paper untuk posisi ini tidak dikirim."
             )
         if self.stop is not None and self._clear_stop() == _STUCK and self.stop is not None:
-            self.halt(
+            self._fail(
                 f"order stop {self.stop['client_id']} tidak bisa dibatalkan atau dicek setelah take profit menutup "
                 "posisi; mungkin masih terpasang di bursa"
             )
@@ -1439,7 +1591,7 @@ class ExchangeMirror:
         if self.tp is None or self.held != _ZERO:
             return
         if self._clear_tp() == _STUCK and self.tp is not None:
-            self.halt(
+            self._fail(
                 f"order take profit {self.tp['client_id']} tidak bisa dibatalkan atau dicek padahal posisi sudah nol; "
                 "mungkin masih terpasang di bursa"
             )
@@ -1661,14 +1813,14 @@ class ExchangeMirror:
             self.last = self._record(
                 "rejected", client_id=client_id, code=exc.code, status=exc.status, message=str(exc)[:300], event=event
             )
-            self.halt(f"order {event} ditolak bursa (kode {exc.code})")
+            self._send_failed(event, f"order {event} ditolak bursa (kode {exc.code})")
             return False
         except (OrderUnknown, DataSourceError) as exc:
             found = self._lookup(client_id)
             if found is None:
                 self.counts["unknown"] += 1
                 self.last = self._record("unknown", client_id=client_id, detail=type(exc).__name__, event=event)
-                self.halt(f"nasib order {event} {client_id} tidak diketahui ({type(exc).__name__})")
+                self._send_failed(event, f"nasib order {event} {client_id} tidak diketahui ({type(exc).__name__})")
                 return False
             result = found
         result = self._settle(result, client_id)
@@ -1680,12 +1832,13 @@ class ExchangeMirror:
             + ("" if row["slip_bps"] is None else f" (selisih dari acuan paper {row['slip_bps']:+.1f} bps)")
         )
         if result.status not in _FINAL:
-            self.halt(
+            self._send_failed(
+                event,
                 f"order {event} {client_id} belum selesai di bursa (status {result.status}, terisi "
-                f"{_text(executed)} dari {_text(qty)}); ditanyakan lagi saat sesi dilanjutkan"
+                f"{_text(executed)} dari {_text(qty)}); ditanyakan lagi saat sesi dilanjutkan",
             )
         elif executed <= 0:
-            self.halt(f"order {event} {client_id} tidak terisi (status {result.status})")
+            self._send_failed(event, f"order {event} {client_id} tidak terisi (status {result.status})")
         return executed > 0
 
     def _skip(self, event: str, source: Mapping[str, Any], reason: str) -> None:
@@ -1710,10 +1863,10 @@ class ExchangeMirror:
             # posisi baru tidak dibuka, karena stop atau take profit lama bisa menempel ke posisi baru.
             self._tidy_tp()
             if self.stop is not None and self._clear_stop() == _STUCK and self.stop is not None:
-                self.halt(f"order stop lama {self.stop['client_id']} tidak bisa dibatalkan atau dicek")
+                self._fail(f"order stop lama {self.stop['client_id']} tidak bisa dibatalkan atau dicek")
             if self.stop is not None or self.tp is not None:
                 leftover = ", ".join(order["client_id"] for order in (self.stop, self.tp) if order is not None)
-                self.halt(f"order pengaman lama ({leftover}) belum dipastikan batal; posisi baru tidak dibuka")
+                self._fail(f"order pengaman lama ({leftover}) belum dipastikan batal; posisi baru tidak dibuka")
                 return self._skip("entry", source, "order pengaman posisi sebelumnya belum dipastikan batal")
         qty = self._entry_qty(source["qty"])
         if qty <= 0:
@@ -1726,12 +1879,14 @@ class ExchangeMirror:
             self._place_tp(event_time=int(source["time_ms"]), price=source.get("take_profit"))
 
     def _on_exit(self, source: Mapping[str, Any]) -> None:
+        if self._flat_reason:  # penutupan sudah berjalan: jangan kirim order penutup kedua
+            return self._skip("exit", source, "posisi testnet sedang ditutup (--on-reject close)")
         if self.tp is not None:  # take profit dibatalkan lebih dulu; order stop tetap melindungi sampai gilirannya
             tp_outcome = self._clear_tp()
             if tp_outcome == _STUCK and self.tp is not None:
                 # Order stop TIDAK dibatalkan selama nasib take profit belum pasti: bila order penutup lalu gagal,
                 # posisi akan tanpa stop. Order penutup ditahan; pengecekan berikutnya mencoba lagi.
-                self.halt(
+                self._fail(
                     f"order take profit {self.tp['client_id']} tidak bisa dibatalkan atau dicek; order stop tetap "
                     "terpasang dan order penutup ditahan"
                 )
@@ -1744,7 +1899,7 @@ class ExchangeMirror:
         if outcome == _STUCK and self.stop is not None:
             # Order penutup tetap dikirim: menutup posisi mengurangi risiko, dan order stop `closePosition`
             # tidak bisa membuka posisi baru.
-            self.halt(
+            self._fail(
                 f"order stop {self.stop['client_id']} tidak bisa dibatalkan atau dicek; mungkin masih terpasang "
                 "di bursa"
             )
@@ -1763,7 +1918,7 @@ class ExchangeMirror:
         side = "SELL" if self.held > 0 else "BUY"
         if self._send(event="exit", tag="x", side=side, qty=abs(self.held), reduce_only=True, source=source):
             if self.held != _ZERO:
-                self.halt(f"order penutup hanya terisi sebagian; sisa {_text(self.held)} masih terbuka di testnet")
+                self._fail(f"order penutup hanya terisi sebagian; sisa {_text(self.held)} masih terbuka di testnet")
             self.reconcile()
 
     def _flush_exit(self) -> None:
@@ -1772,12 +1927,12 @@ class ExchangeMirror:
         Ditahan karena order stop: dikirim setelah order stop berakhir (take profit dibatalkan dulu bila ada).
         Ditahan karena take profit: dikirim setelah take profit berakhir; order stop dibatalkan tepat sebelumnya.
         """
-        if self._exit_due is None or (self.stop is not None and not self._due_tp):
+        if self._exit_due is None or self._flat_reason or (self.stop is not None and not self._due_tp):
             return
         if self.tp is not None:
             outcome = self._clear_tp()
             if outcome == _STUCK and self.tp is not None:
-                self.halt(f"order take profit {self.tp['client_id']} tidak bisa dibatalkan atau dicek")
+                self._fail(f"order take profit {self.tp['client_id']} tidak bisa dibatalkan atau dicek")
                 if self._due_tp:
                     return  # nasib take profit belum pasti: order stop dan order penutup tetap ditahan
             elif self.tp is not None:
@@ -1785,7 +1940,7 @@ class ExchangeMirror:
         if self.stop is not None:
             outcome = self._clear_stop()
             if outcome == _STUCK and self.stop is not None:
-                self.halt(f"order stop {self.stop['client_id']} tidak bisa dibatalkan atau dicek")
+                self._fail(f"order stop {self.stop['client_id']} tidak bisa dibatalkan atau dicek")
             elif self.stop is not None:
                 return  # order stop baru saja terpicu: tetap ditahan
         try:
@@ -1806,7 +1961,7 @@ class ExchangeMirror:
         side = "SELL" if self.held > 0 else "BUY"
         self._send(event="exit", tag="x", side=side, qty=abs(self.held), reduce_only=True, source=source)
         if self.held != _ZERO:
-            self.halt(f"order penutup tidak menutup seluruh posisi; sisa {_text(self.held)} masih terbuka di testnet")
+            self._fail(f"order penutup tidak menutup seluruh posisi; sisa {_text(self.held)} masih terbuka di testnet")
 
     def handle(self, events: Iterable[Mapping[str, Any]]) -> None:
         """Proses kejadian satu candle dari engine, berurutan. Tidak pernah melempar error ke pemanggil.
@@ -1814,21 +1969,29 @@ class ExchangeMirror:
         Kesalahan yang tidak terduga (mis. catatan order gagal ditulis) menghentikan cermin, bukan sesi.
         """
         with self._lock:
-            if self._exit_due is not None:  # order keluar yang ditahan order stop: tuntaskan sebelum kejadian baru
-                try:
-                    self._reconcile()
-                except Exception as exc:
-                    self.halt(f"kesalahan tak terduga saat menuntaskan order keluar ({type(exc).__name__})")
-            for event in events:
-                kind = event.get("type")
-                try:
-                    if kind == EVENT_EXIT:
-                        self._on_exit(event)
-                    elif kind == EVENT_ENTRY:
-                        self._on_entry(event)
-                except Exception as exc:  # jalur order: lebih baik berhenti daripada lanjut dengan buku yang ragu
-                    self.halt(f"kesalahan tak terduga saat memproses {kind} ({type(exc).__name__})")
-            self._refresh()
+            self._busy, self._flat_sent = True, False
+            try:
+                self._handle(events)
+            finally:
+                self._busy = False
+                self._refresh()
+
+    def _handle(self, events: Iterable[Mapping[str, Any]]) -> None:
+        if self._exit_due is not None:  # order keluar yang ditahan order stop: tuntaskan sebelum kejadian baru
+            try:
+                self._reconcile()
+            except Exception as exc:
+                self.halt(f"kesalahan tak terduga saat menuntaskan order keluar ({type(exc).__name__})")
+        for event in events:
+            kind = event.get("type")
+            try:
+                if kind == EVENT_EXIT:
+                    self._on_exit(event)
+                elif kind == EVENT_ENTRY:
+                    self._on_entry(event)
+            except Exception as exc:  # jalur order: lebih baik berhenti daripada lanjut dengan buku yang ragu
+                self.halt(f"kesalahan tak terduga saat memproses {kind} ({type(exc).__name__})")
+        self._flatten()
 
     # ------------------------------------------------------------------ pencocokan
     def reconcile(self) -> bool:
@@ -1838,12 +2001,17 @@ class ExchangeMirror:
         dicatat di `check_error`, hasilnya True.
         """
         with self._lock:
+            if not self._busy:  # pencocokan berkala = pengecekan baru
+                self._flat_sent = False
             try:
-                return self._reconcile()
+                ok = self._reconcile()
+                self._flatten()  # masalah yang baru ditemukan pencocokan ini langsung ditangani di pengecekan yang sama
+                return ok
             finally:
                 self._refresh()
 
     def _reconcile(self) -> bool:
+        self._flatten()
         amount: Decimal | None = None
         for attempt in range(self.poll_tries):
             try:
@@ -1903,7 +2071,7 @@ class ExchangeMirror:
                 return
             self._drop_stop()
             self.last = self._record("stop_lost", client_id=client_id, status=None, event="stop")
-            self.halt(f"order stop {client_id} tidak lagi ada di bursa; posisi {_text(self.held)} TANPA stop di bursa")
+            self._fail(f"order stop {client_id} tidak lagi ada di bursa; posisi {_text(self.held)} TANPA stop di bursa")
         elif found.status in STOP_FIRED:
             self._stop_fired(found)
         elif found.status in STOP_WAITING:
@@ -1911,13 +2079,13 @@ class ExchangeMirror:
         elif found.status in STOP_GONE:
             self._drop_stop()
             self.last = self._record("stop_lost", client_id=client_id, status=found.status, event="stop")
-            self.halt(
+            self._fail(
                 f"order stop {client_id} tidak lagi aktif di bursa (status {found.status}); posisi "
                 f"{_text(self.held)} TANPA stop di bursa"
             )
         else:
             self.stop["status"] = found.status
-            self.halt(f"order stop {client_id} berstatus {found.status} yang tidak dikenal")
+            self._fail(f"order stop {client_id} berstatus {found.status} yang tidak dikenal")
 
     def _check_foreign(self) -> None:
         """Order bersyarat lain pada simbol ini bisa menutup posisi sesi tanpa sepengetahuannya: berhenti."""
@@ -1992,6 +2160,11 @@ class ExchangeMirror:
                     f"paper ({len(self._slips)} order; positif = lebih buruk). Memuat pergerakan harga selama jeda "
                     "kirim."
                 )
+            if self._flat_reason:
+                lines.append(
+                    f"Penutupan bursa : BELUM selesai ({self._flat_tries} order penutup dikirim); sebab: "
+                    f"{self._flat_reason}"
+                )
             if self.halted:
                 lines.append(f"Cermin BERHENTI : {self.reason}")
             if self.check_error:
@@ -2017,6 +2190,12 @@ class ExchangeMirror:
             "use_take_profit": self.use_take_profit,
             "take_profit": None if self.tp is None else dict(self.tp),
             "tp_check_error": self.tp_check_error,
+            "on_reject": self.on_reject,
+            "flatten": (
+                None
+                if not self._flat_reason
+                else {"reason": self._flat_reason, "tries": self._flat_tries, "since_ms": self._flat_base}
+            ),
             **self.counts,
             "slip_bps_mean": sum(self._slips) / len(self._slips) if self._slips else None,
             "delay_ms_mean": sum(self._delays) / len(self._delays) if self._delays else None,
@@ -2034,6 +2213,9 @@ class ExchangeMirror:
 
 __all__ = [
     "LOCK_FILE",
+    "ON_REJECT_CHOICES",
+    "ON_REJECT_CLOSE",
+    "ON_REJECT_HALT",
     "ORDERS_FILE",
     "STATE_HALTED",
     "STOP_UNKNOWN",

@@ -204,6 +204,26 @@ Trading, nilai filter BTCUSDT di Demo Trading, dan kode error bila kunci akun as
 Binance menyatakan harga dan eksekusi Demo Trading bisa berbeda dari pasar asli, dan saldo virtualnya bisa
 direset.
 
+### Order penutup `reduceOnly` (`--on-reject close`)
+
+Dicek 30 Des 2026. Dipakai `_flatten` di `_4_execution_n_paper_trade/exchange_mirror.py`.
+
+| Hal | Fakta | Dipakai untuk |
+|---|---|---|
+| `reduceOnly` di `POST /fapi/v1/order` | `"true"` atau `"false"`, bawaan `false`; tidak boleh dikirim di Hedge Mode; tidak boleh bersama `closePosition=true` | Order penutup = MARKET `reduceOnly=true`, sisi yang mengurangi posisi bursa yang baru dicek; sesi hedge sudah ditolak saat mulai |
+| Kode -2022 `REDUCE_ONLY_REJECT` | "ReduceOnly Order is rejected." Order reduce-only baru bertabrakan dengan order terbuka yang ada; batalkan order itu lalu kirim ulang | Sekali ditolak -2022: take profit sesi dibatalkan sebelum percobaan berikutnya; order stop TIDAK dibatalkan sebelum posisi nol |
+| Kode -1008 | Order reduce-only dan close-position dikecualikan dari penolakan karena beban sistem | Tidak mengubah kode (-1008 tetap dicoba lagi bila muncul) |
+| Kode -4105 `SYMBOL_REDUCE_ONLY` | Saat simbol dalam kendali risiko `BOTH`, hanya order yang mengurangi posisi (`reduceOnly=true` di One-way Mode) yang diterima | Order penutup tetap bisa dikirim dalam keadaan itu |
+
+Belum bisa dipastikan dari dokumentasi: apakah order stop/take profit `closePosition` di Algo Order API
+termasuk "order terbuka" yang membuat MARKET `reduceOnly` ditolak -2022; kode error bila `reduceOnly` dikirim
+saat posisi sudah nol; dan perilaku Demo Trading untuk semua ini.
+
+Sumber: [REST API Trade, New Order](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade#new-order),
+[Error Code](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code),
+[General Info USD-M (-1008)](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info),
+[Common Definition (POSITION_RISK_CONTROL)](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/common-definition).
+
 ### Order stop lewat Algo Order API (M6 bagian 3)
 
 Dicek 30 Des 2026. Dipakai `place_stop`, `find_stop`, `cancel_stop`, `open_stop_ids` di `io/binance_signed.py`.
