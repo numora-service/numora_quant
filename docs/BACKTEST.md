@@ -156,7 +156,16 @@ dibuat kecil:
 Arsip ditulis ke folder sementara lalu di-rename, dan isinya harus cocok dengan catatannya: jumlah trade sama
 persis; ekuitas akhir, biaya, dan return bersih paling beda selisih pembulatan float. Arsip yang sudah ada tidak
 ditimpa. Saat dibaca (`archive.load_run`), sha256, skema, dan kolom diperiksa; arsip yang menyentuh holdout hanya
-dibaca dengan `allow_holdout=True`. Bila arsip gagal disimpan, kode keluarnya 1 dan catatannya tetap berlaku.
+dibaca dengan `allow_holdout=True`. Bila arsip gagal disimpan (termasuk disk penuh), kode keluarnya 1 dan
+catatannya tetap berlaku; pesannya menyebut nomor catatan dan perintah `--rearchive` untuk mengulang.
+
+- Waktu isi diperiksa saat simpan dan saat baca: `touches_holdout` harus `true`/`false` persis, semua `time_ms`
+  kurva dan `signal_time`/`entry_time`/`exit_time` trade harus di dalam `[data_start, data_end)` catatan, dan
+  arsip bertanda `false` tidak boleh bersinggungan dengan holdout proyek (`check_range` dengan `PROJECT_HOLDOUT`).
+- Folder tujuan hanya ditimpa bila berisi tiga berkas arsip saja; folder dengan berkas lain, file biasa, atau
+  tracker di dalamnya ditolak. Bila penggantian gagal di langkah akhir, arsip lama dipulihkan.
+- Skema 2 (sekarang) menyimpan `data_start`/`data_end` di `meta.json`. Arsip skema 1 ditolak saat dibaca; buat
+  ulang dengan `--rearchive ID --overwrite-archive`.
 
 Sejak arsip ada, catatan baru juga menyimpan isian yang dibutuhkan untuk mengulang pengujian: `filters`,
 `max_hold_bars`, `load_start`/`load_end` (rentang muat), `train_days`/`test_days`/`step_days`/`anchored`
@@ -179,7 +188,8 @@ mengisinya di baris perintah ditolak. Catatan lama tidak menyimpan semua isian, 
 - Rentang muat backtest = `data_start` sampai sehari sebelum `data_end`. Rentang muat walk-forward = awal latih
   lipatan pertama sampai sehari sebelum akhir uji lipatan terakhir; data sesudahnya tidak memengaruhi hasil
   karena sinyal tidak memakai masa depan. `--start`/`--end` bisa menimpanya, tetapi awal data harus tetap sama
-  dengan catatan (ATR dan indikator lain bergantung pada titik awal data).
+  dengan catatan (ATR dan indikator lain bergantung pada titik awal data), akhir data backtest harus sama dengan
+  `data_end`, dan data walk-forward harus mencakup sampai akhir uji lipatan terakhir. `--no-archive` ditolak.
 - Lipatan dibangun dari tanggal per lipatan di catatan, dengan akhir latih = awal uji (CLI tidak punya jeda).
 - Versi kode dan isi data store tidak tercatat di catatan lama. Bila salah satunya berubah, reproduksi tidak
   cocok dan arsip tidak dibuat.
