@@ -71,9 +71,17 @@ def test_tier_1_dan_2_semuanya_tersedia():
     assert [m.key for m in mc.METHODS if m.status == mc.STATUS_PLANNED] == ["carry_basis"]
 
 
-@pytest.mark.parametrize("key", ["garch", "wasserstein_profile"])
-def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya(key):
-    assert "BELUM dinilai pada data asli" in mc.get_method(key).limits
+@pytest.mark.parametrize(
+    "key, text", [("garch", "BELUM dinilai pada data asli"), ("wasserstein_profile", "BELUM dinilai sebagai sinyal")]
+)
+def test_metode_yang_belum_dinilai_pada_data_asli_mengatakannya(key, text):
+    assert text in mc.get_method(key).limits
+
+
+def test_portofolio_tersedia_tetapi_kosong():
+    m = mc.get_method("hrp_markowitz")
+    assert m.status == mc.STATUS_AVAILABLE and not m.blocker and m.doc == "docs/PORTFOLIO.md"
+    assert "KOSONG" in m.reading and "dua strategi LAYAK" in m.limits
 
 
 def test_carry_basis_punya_data_funding_tetapi_belum_ada_strategi():
@@ -150,7 +158,7 @@ def test_tiap_status_selain_tersedia_wajib_punya_penghalang(status):
 # ---------------------------------------------------------------------- teks untuk layar
 def test_ringkasan_menjumlah_per_status():
     s = mc.summary_fields()
-    assert s == {"total": "17", "available": "11", "planned": "1", "needs_data": "2", "blocked": "3"}
+    assert s == {"total": "17", "available": "12", "planned": "1", "needs_data": "1", "blocked": "3"}
     assert sum(int(s[k]) for k in ("available", "planned", "needs_data", "blocked")) == int(s["total"])
 
 

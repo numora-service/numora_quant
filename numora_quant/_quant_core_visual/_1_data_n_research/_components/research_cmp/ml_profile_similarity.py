@@ -185,6 +185,22 @@ class Profile_Sim_State(rx.State):
         return str(view["wita_label"])
 
     @rx.var
+    def K_Info(self) -> str:
+        """Batas k yang benar-benar tersedia, supaya isian yang lebih besar tidak membingungkan."""
+        _ = self.Version
+        if self._store is None:
+            return ""
+        saved = int(self._store.meta.get("k", ps.DEFAULT_K))
+        asked = self._parse_int(self.Top_K, 5, 1, 20)
+        base = f"Arsip menyimpan {saved} sesi paling mirip untuk tiap sesi."
+        if asked > saved:
+            return (
+                f"{base} Isian {asked} ditampilkan sebagai {saved}; untuk menambah, bangun ulang arsip "
+                f"dengan scripts/build_profile_similarity.py --k {asked}."
+            )
+        return base
+
+    @rx.var
     def Meta_Info(self) -> str:
         _ = self.Version
         view = self._view()
@@ -379,7 +395,8 @@ def _panel() -> rx.Component:
                 "Tampilan",
                 "sliders-horizontal",
                 _section("Langsung berlaku"),
-                _number_row("Jumlah sesi mirip (k)", "Top_K", "1-20, dibatasi oleh k arsip", state=s),
+                _number_row("Jumlah sesi mirip (k)", "Top_K", "1-20, paling banyak sebanyak isi arsip", state=s),
+                _note(s.K_Info),
                 _number_row("Riwayat grafik (sesi)", "History_Bars", "20-2500 sesi", state=s),
             ),
             direction="row",

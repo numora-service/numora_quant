@@ -55,7 +55,7 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 | 2 | Jarak Wasserstein pada profile (`wasserstein_profile`) | Rezim | TERSEDIA | - |
 | 3 | Carry dan basis (funding) (`carry_basis`) | Sinyal | RENCANA | Strategi carry belum ditulis, mesin backtest belum mendukung dua kaki, dan premium index belum diunduh. |
 | 4 | Pairs trading dengan Kalman filter (`pairs_kalman`) | Sinyal | BUTUH DATA | Store hanya berisi BTCUSDT, dan mesin backtest belum mendukung dua aset sekaligus. |
-| 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | BUTUH DATA | Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum ditulis. |
+| 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | TERSEDIA | - |
 | 5 | VPIN (toksisitas aliran order) (`vpin`) | Aliran order | BLOCKED | Store hanya punya aggTrades 2 hari. Tetap BLOCKED sampai riwayat tick tersedia. |
 | 5 | Order book imbalance (`order_book_imbalance`) | Aliran order | BLOCKED | Proyek tidak punya riwayat order book. Tetap BLOCKED sampai data ada. |
 | 5 | Gamma exposure (`gamma_exposure`) | Aliran order | BLOCKED | Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada. |
@@ -184,12 +184,15 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 ### Jarak Wasserstein pada profile
 
 - Tier 2, kelompok Rezim, status TERSEDIA.
-- Kegunaan: Mengukur seberapa mirip bentuk Volume Profile dua sesi: berapa banyak volume yang harus 'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang dan untuk menandai sesi yang bentuknya tidak biasa. Dipanggil dari Python; belum ada tampilan di layar.
-- Cara baca: Angka 0 berarti bentuk sama, makin besar makin berbeda (satuannya bagian dari range sesi). Harga dipetakan ke 0 sampai 1 (low sampai high sesi) dan volume dijumlahkan menjadi 1, sehingga tingkat harga, lebar range, dan besar volume (termasuk beda akhir pekan dan hari kerja) tidak ikut terukur. Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya.
-- Batasan: BELUM dinilai pada data asli proyek. Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama; ini bukan ramalan arah. Harus diuji sebagai hipotesis tersendiri, dengan jumlah pengujian dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, bukan profile dari data tick. TPO belum didukung.
-- Data: Candle 1 menit per sesi (sudah ada).
+- Kegunaan: Mengukur seberapa mirip bentuk Volume Profile dua sesi: berapa banyak volume yang harus 'dipindahkan' dan sejauh apa. Dipakai untuk mencari sesi lampau yang mirip sesi sekarang dan untuk menandai sesi yang bentuknya tidak biasa. Tampil di Research, tab Machine Learning, halaman Kemiripan profil (alat penelitian; tidak dipakai di Execution atau Strategy).
+- Cara baca: Angka 0 berarti bentuk sama, makin besar makin berbeda (satuannya bagian dari range sesi). Harga dipetakan ke 0 sampai 1 (low sampai high sesi) dan volume dijumlahkan menjadi 1, sehingga tingkat harga, lebar range, dan besar volume (termasuk beda akhir pekan dan hari kerja) tidak ikut terukur. Persentil 0,90 berarti bentuk sesi lebih tidak biasa dari 90% sesi sebelumnya. Halaman itu juga memberi persentil terhadap sesi bernama hari sama, supaya akhir pekan dibandingkan dengan akhir pekan.
+- Batasan: BELUM dinilai sebagai sinyal: arsipnya (2.312 sesi, 1 Jan 2020 sampai 30 Apr 2026) hanya deskriptif dan tidak menghitung return sesudah sesi mirip. Sesi yang bentuknya mirip belum tentu berlanjut dengan cara yang sama; ini bukan ramalan arah. Memakainya sebagai sinyal adalah hipotesis tersendiri, dengan jumlah pengujian dicatat. Volume candle disebar rata di antara low dan high candle, jadi ini pendekatan, bukan profile dari data tick. TPO belum didukung.
+- Data: Candle 1 menit per sesi (sudah ada); arsip Parquet dibuat `scripts/build_profile_similarity.py`.
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/wasserstein_profile.py`
+- Kode: `numora_quant/_quant_core_calculation/_1_data_n_research/analytics/ml/profile_similarity.py`
 - Tes: `numora_quant/_quant_core_calculation/_2_strategy/tests/test_methods_wasserstein_profile.py`
+- Tes: `numora_quant/_quant_core_calculation/_1_data_n_research/tests/test_profile_similarity.py`
+- Panduan tampilan: [PROFILE_SIMILARITY.md](PROFILE_SIMILARITY.md)
 - Rujukan: Peyré, Cuturi (2019), Computational Optimal Transport, Foundations and Trends in Machine Learning. <https://arxiv.org/abs/1803.00567>
 - Rujukan: Horvath, Issa, Muguruza (2021), Clustering Market Regimes using the Wasserstein Distance (pracetak). <https://arxiv.org/abs/2110.11848>
 
@@ -219,12 +222,15 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 
 ### HRP dan Markowitz (bobot portofolio)
 
-- Tier 4, kelompok Portofolio, status BUTUH DATA.
-- Kegunaan: Membagi modal ke beberapa aset atau beberapa strategi. Markowitz mencari bobot dari perkiraan hasil dan risiko; HRP mengelompokkan yang mirip lalu membagi risiko, tanpa perkiraan hasil.
-- Cara baca: Belum ada keluaran.
-- Batasan: Markowitz sangat peka terhadap salah taksir dan sering menumpuk di satu aset. HRP hanya melihat risiko. Keduanya tidak membuat strategi yang rugi menjadi untung.
-- Data: Return harian beberapa aset, atau kurva modal beberapa strategi pada rentang yang sama.
-- Yang belum ada: Store hanya berisi BTCUSDT, belum ada dua strategi layak untuk digabung, dan kode pembobotan belum ditulis.
+- Tier 4, kelompok Portofolio, status TERSEDIA.
+- Kegunaan: Membagi modal antarstrategi yang berputusan LAYAK: sama rata, HRP (mengelompokkan yang geraknya serupa lalu membagi risiko), atau varians minimum Markowitz tanpa bobot negatif. Tampil di Strategy, sub-tab Portofolio.
+- Cara baca: Bobot = porsi modal tiap strategi. Kontribusi risiko = porsi varians, ditaksir dari 30 hari bersama pertama; kurva gabungan dimulai sesudahnya dari indeks 100. Sekarang sub-tab itu KOSONG: belum ada strategi LAYAK, dan layar menulis alasan tiap strategi belum ikut.
+- Batasan: Butuh minimal dua strategi LAYAK dengan arsip sah dan 32 tanggal bersama. Markowitz peka terhadap salah taksir; HRP hanya melihat risiko. Korelasi berubah, biaya menyesuaikan bobot tidak dihitung, dan memilih strategi LAYAK dilakukan dengan pengetahuan sekarang. Tidak membuat strategi yang rugi menjadi untung. Antaraset belum didukung: store hanya berisi BTCUSDT.
+- Data: Kurva modal harian dari arsip tiap strategi (research/runs) pada tanggal yang sama.
+- Kode: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/portfolio.py`
+- Kode: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/portfolio_view.py`
+- Tes: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/tests/test_portfolio.py`
+- Dokumen: `docs/PORTFOLIO.md`
 - Rujukan: López de Prado (2016), Building Diversified Portfolios that Outperform Out of Sample, Journal of Portfolio Management 42(4). <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2708678>
 - Rujukan: Markowitz (1952), Portfolio Selection, Journal of Finance 7(1). <https://www.jstor.org/stable/2975974>
 
@@ -497,7 +503,7 @@ range, dan besar volume (termasuk akhir pekan terhadap hari kerja) tidak ikut te
 tanggal sasaran yang dipakai.
 
 Batasan: bukan ramalan arah. Volume candle disebar rata di antara low dan high candle (pendekatan, bukan data
-tick). Belum ada tampilan di layar. Memakainya sebagai sinyal adalah hipotesis baru yang harus ditulis dulu dan
+tick). Tampilannya ada di Research, tab Machine Learning, halaman Kemiripan profil (lihat PROFILE_SIMILARITY.md). Memakainya sebagai sinyal adalah hipotesis baru yang harus ditulis dulu dan
 dicatat di tracker.
 
 ### PBO (`pbo.py`)
