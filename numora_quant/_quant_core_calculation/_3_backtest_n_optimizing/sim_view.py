@@ -34,6 +34,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .._1_data_n_research.features.kit import render as kit_render
+from .._1_data_n_research.features.kit import script as kit_script
 from .._1_data_n_research.io.kline_store import read_klines
 from .._2_strategy import chart_indicators as ci
 from .._2_strategy.strategies import STRATEGY_REGISTRY, SignalError
@@ -682,7 +684,7 @@ def build(
     warmup = 0
     for item in items:
         indicator = ci.get(item["key"])
-        if indicator.kind == ci.KIND_LINES and item.get("visible", True):
+        if indicator.kind in (ci.KIND_LINES, ci.KIND_SCRIPT) and item.get("visible", True):
             warmup = max(warmup, int(indicator.warmup(item["params"])))
     spec = STRATEGY_REGISTRY.get(str(record.get("strategy", "")))
     if spec is not None and any(item["key"] == "strategy" and item.get("visible", True) for item in items):
@@ -720,6 +722,7 @@ def build(
     notes: list[str] = []
     legend: list[Row] = []
     overlays: list[Row] = []
+    drawings: list[Row] = []
     ranges: list[Row] = []
     profile_settings: dict[str, Mapping[str, Any]] = {}
     options = {"volume": False, "delta": False, "markers": True, "lines": False, "equity": False, "wheel": bool(wheel)}
@@ -780,6 +783,50 @@ def build(
         color_index += 1
         entry["color"] = color
         if not visible:
+            continue
+        if indicator.kind == ci.KIND_SCRIPT:
+            try:
+                result = kit_script.run(indicator.script, frame, params, timeframe_minutes=minutes)
+                drawn = kit_render.to_chart(result, keep, fallback_color=color)
+            except Exception as exc:  # skrip milik pemilik bisa gagal dengan cara apa pun; chart tidak boleh ikut mati
+                entry["detail"] = f"tidak bisa dihitung: {type(exc).__name__}: {exc}"
+                continue
+            own_plots = [plot for plot in drawn["plots"] if not plot["overlay"]]
+            if own_plots:
+                pane += 1
+            anchor = ""
+            for index, plot in enumerate(drawn["plots"]):
+                first_own = bool(own_plots) and plot is own_plots[0]
+                if first_own:
+                    anchor = f"{item['id']}-{index}"
+                overlays.append(
+                    {
+                        "id": f"{item['id']}-{index}",
+                        "group": item["id"],
+                        "name": plot["title"],
+                        "title": indicator.label(params) if first_own else "",
+                        "pane": 0 if plot["overlay"] else pane,
+                        "color": plot["color"],
+                        "dashed": plot["line_style"] == "dashed",
+                        "width": plot["width"],
+                        "style": plot["style"],
+                        "line_style": plot["line_style"],
+                        "base": plot["base"],
+                        "data": plot["data"],
+                        "levels": [],
+                    }
+                )
+            for name, where, anchor_id in (("price", 0, ""), ("own", pane, anchor)):
+                layer = drawn[name]
+                if any(layer.values()):
+                    drawings.append({"group": item["id"], "pane": where, "anchor": anchor_id, **layer})
+            if drawn["plots"]:
+                entry["color"] = drawn["plots"][0]["color"]
+            counts = [f"{count} {name}" for name, count in drawn["counts"].items() if count and name != "plots"]
+            entry["detail"] = ", ".join(counts)
+            if kit_script.get(indicator.script).repaints:
+                entry["detail"] = ("repaint; " + entry["detail"]).rstrip("; ")
+            notes.extend(f"{indicator.name}: {note}" for note in result.notes)
             continue
         try:
             computed = ci.compute(item["key"], frame, params)
@@ -868,6 +915,7 @@ def build(
         "trades": _boxes(inside),
         "focus": trade_no,
         "overlays": overlays,
+        "drawings": drawings,
         "profiles": profiles,
         "ranges": ranges,
         "options": options,

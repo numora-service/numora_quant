@@ -81,6 +81,37 @@ garis memanggil fungsi batch M2 (yang sama dengan yang dipakai strategi), dan TP
 
 ## Menambah indikator sendiri
 
+Ada dua cara. Cara yang disarankan sejak 31 Des 2026 adalah **skrip gaya Pine** (`@indicator`), karena bisa
+menggambar garis, isi di antara dua garis, tanda, kotak, garis bebas, label, dan polyline, dan tidak perlu menyentuh
+berkas katalog. Manualnya: `docs/INDICATOR_MANUAL.md` (ringkasnya juga ada di awal `features/incremental/batch.py`).
+
+```python
+# numora_quant/_quant_core_calculation/_1_data_n_research/features/custom/sma_ku.py   (berkas baru)
+from numora_quant._quant_core_calculation._1_data_n_research.features.kit import color, indicator, inputs, ta
+
+
+@indicator(
+    "SMA ku",
+    use="Rata-rata harga tutup N candle terakhir.",
+    read="Harga di atas garis dan garis menanjak: tren naik.",
+    limits="Selalu terlambat dari harga. Belum pernah diuji sebagai sinyal.",
+    inputs=(inputs.int("period", 20, "Periode", minval=2),),
+    warmup=lambda p: p["period"],
+)
+def sma_ku(s):
+    rata = ta.sma(s.close, s.inputs["period"])
+    s.plot(rata, "SMA", color.orange)
+    s.plotshape(ta.crossover(s.close, rata), style="triangleup", location="belowbar", color=color.teal)
+```
+
+Jalankan ulang aplikasi; "SMA ku" muncul di daftar Indikator, kelompok **Skrip**. Bila skripnya salah, chart tetap
+tampil dan baris indikator itu menulis sebabnya ("tidak bisa dihitung: ..."). Lima contoh yang bisa disalin ada di
+`features/kit/examples.py` (kotak hari, kanal, zigzag, MACD, RSI berpita).
+
+Cara kedua (lama, hanya garis) tetap berlaku dan dijelaskan di bawah.
+
+### Cara lama: mendaftar di katalog
+
 Cukup satu berkas: `numora_quant/_quant_core_calculation/_2_strategy/chart_indicators.py`. Layar tidak perlu diubah;
 setelah didaftarkan, indikatornya langsung muncul di daftar.
 
@@ -162,6 +193,8 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Bagian | File |
 | --- | --- |
 | Katalog indikator (murni) | `numora_quant/_quant_core_calculation/_2_strategy/chart_indicators.py` |
+| Kit skrip indikator (murni) | `numora_quant/_quant_core_calculation/_1_data_n_research/features/kit/` |
+| Manual skrip indikator | `docs/INDICATOR_MANUAL.md` (dibangkitkan dari docstring kit, jangan diedit tangan) |
 | Garis strategi | `plots` di `numora_quant/_quant_core_calculation/_2_strategy/strategies/` |
 | Profil rentang (murni) | `range_profile` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |

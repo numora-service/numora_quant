@@ -183,3 +183,55 @@ def test_strategy_lines_agree_with_the_signals_they_explain():
     assert reference.iloc[40] == pytest.approx(frame["close"].iloc[16])
     assert STRATEGY_REGISTRY["random_entry"].chart_lines(frame) == {}
     assert set(STRATEGY_REGISTRY["meta_donchian"].chart_lines(frame)) == set(lines)
+
+
+# ---------------------------------------------------------------------- skrip kit indikator
+def test_kit_scripts_join_the_catalog_under_their_own_group():
+    from numora_quant._quant_core_calculation._1_data_n_research.features.kit import (
+        SCRIPTS,
+        examples,
+        indicator,
+        inputs,
+    )
+
+    ci.sync_scripts()
+    for key in examples.__all__:
+        entry = ci.get(ci.SCRIPT_PREFIX + key)
+        spec = SCRIPTS[key]
+        assert (entry.kind, entry.group, entry.script, entry.name) == (ci.KIND_SCRIPT, "Skrip", key, spec.name)
+        assert (entry.use, entry.read, entry.limits) == (spec.use, spec.read, spec.limits)
+        assert entry.pane == (ci.PANE_PRICE if spec.overlay else ci.PANE_OWN) and entry.function is None
+        assert entry.defaults() == spec.defaults()
+    rsi = ci.get("skrip_contoh_rsi")
+    assert [(p.key, p.label, p.default, p.kind, p.minimum, p.maximum) for p in rsi.params] == [
+        ("period", "Periode", 14, ci.INT, 2, 5000),
+        ("upper", "Batas atas", 70, ci.INT, 50, 100),
+        ("lower", "Batas bawah", 30, ci.INT, 0, 50),
+    ]
+    assert rsi.clean({"period": "21"})["period"] == 21 and rsi.warmup({"period": 21}) == 210
+    with pytest.raises(ci.IndicatorError, match="Periode"):
+        rsi.clean({"period": "1"})
+    rows = [row for row in ci.listing() if row["group"] == "Skrip"]
+    assert {row["key"] for row in rows} >= {ci.SCRIPT_PREFIX + key for key in examples.__all__}
+    assert ci.listing("zigzag")[0]["key"] == "skrip_contoh_zigzag"
+    assert ci.listing()[-1]["group"] == "Skrip"  # kelompok Skrip tampil paling akhir
+    with pytest.raises(ci.IndicatorError, match="tidak berupa garis"):
+        ci.compute("skrip_contoh_rsi", bars(), rsi.defaults())
+
+    before = dict(SCRIPTS)
+    try:  # skrip yang didaftarkan belakangan muncul tanpa memuat ulang apa pun; kelompok asing -> "Skrip"
+        indicator(
+            "Uji susulan",
+            use="a",
+            read="b",
+            limits="c",
+            key="rsi",
+            group="Tidak ada",
+            inputs=(inputs.float("mult", 2.0, "Pengali", minval=0.5, maxval=4),),
+        )(lambda s: s.plot(s.close))
+        late = ci.get("skrip_rsi")  # tidak bertabrakan dengan indikator bawaan "rsi"
+        assert late.group == "Skrip" and late.params[0].kind == ci.FLOAT and ci.get("rsi").kind == ci.KIND_LINES
+    finally:
+        SCRIPTS.clear()
+        SCRIPTS.update(before)
+        ci.CATALOG.pop("skrip_rsi", None)

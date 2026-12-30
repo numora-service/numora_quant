@@ -118,7 +118,10 @@ def test_add_edit_hide_and_remove_an_indicator(state):
     state.open()
     state.set_picker(True)
     state.set_search("rsi")
-    assert state.Picker_Open and [row["key"] for row in state.Listing] == ["rsi"]
+    assert state.Picker_Open and [row["key"] for row in state.Listing] == [
+        "rsi",
+        "skrip_contoh_rsi",
+    ]  # bawaan dulu, lalu kelompok Skrip
     state.set_picker(True)
     assert state.Search == "" and len(state.Listing) > 5
     assert state.add("rsi") is not None and not state.Picker_Open

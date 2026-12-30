@@ -117,5 +117,10 @@ tidak diubah dan tetap dipakai chart; selisihnya dengan versi eksak dijaga oleh 
    gagal bila indikator terdaftar tidak punya kasus di daftar itu.
 5. Jalankan `python scripts/check_feature_parity.py` pada data sungguhan sebelum membuka PR.
 
+Untuk indikator yang hanya ingin DILIHAT di chart Simulasi (garis, kotak, label, dan gambar lain), jalur ini
+tidak diperlukan: tulis skrip `@indicator` di bagian "INDIKATOR BUATANMU" di `incremental/batch.py` atau di berkas
+baru di `features/custom/`. Manualnya `docs/INDICATOR_MANUAL.md`. Skrip semacam itu tidak dibaca backtest maupun
+engine live.
+
 Indikator yang dipakai live engine wajib lewat jalur ini. Indikator batch saja (lihat
 `docs/CONTRIBUTING_FEATURES.md`) tetap boleh untuk riset dan chart.

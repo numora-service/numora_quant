@@ -447,3 +447,86 @@ def test_caches_are_bounded_and_cleared(runs, store):
     sv.clear_cache()
     assert not sv._RUNS and not sv._MINUTES
     assert "bukan pengujian" in sv.NOT_A_TEST.lower() and "aggTrades" in sv.NO_FOOTPRINT
+
+
+# ---------------------------------------------------------------------- skrip kit indikator
+def test_scripts_send_styled_plots_and_drawings(runs, store, minute_bars):
+    import json
+
+    from numora_quant._quant_core_calculation._1_data_n_research.features.kit import run as run_script
+
+    active = [
+        sv.new_item("skrip_contoh_kotak_hari", []),
+    ]
+    active.append(sv.new_item("skrip_contoh_macd", active))
+    active.append(sv.new_item("skrip_contoh_rsi", active, {"period": "7"}))
+    active.append(sv.new_item("skrip_contoh_zigzag", active, {"bars": "2"}))
+    out = view(runs, store, active=active)
+    payload = out["payload"]
+    json.dumps(payload)
+    by_group = {}
+    for line in payload["overlays"]:
+        by_group.setdefault(line["group"], []).append(line)
+    assert [line["style"] for line in by_group["i1"]] == ["stepline"] and by_group["i1"][0]["pane"] == 0
+    macd = by_group["i2"]
+    assert [(line["name"], line["style"], line["pane"]) for line in macd] == [
+        ("Histogram", "columns", 1),
+        ("MACD", "line", 1),
+        ("Sinyal", "line", 1),
+    ]
+    assert macd[0]["title"] == "Contoh: MACD 12 26 9" and macd[1]["title"] == ""
+    assert all("color" in point for point in macd[0]["data"] if "value" in point)  # batang diwarnai per candle
+    assert by_group["i3"][0]["pane"] == 2 and "i4" not in by_group  # zigzag hanya objek gambar
+
+    layers = {(layer["group"], layer["pane"]): layer for layer in payload["drawings"]}
+    assert set(layers) == {("i1", 0), ("i2", 1), ("i3", 2), ("i4", 0)}
+    assert layers[("i2", 1)]["anchor"] == "i2-0" and layers[("i3", 2)]["anchor"] == "i3-0"
+    assert layers[("i1", 0)]["boxes"] and layers[("i1", 0)]["lines"] and layers[("i1", 0)]["labels"]
+    assert len(layers[("i3", 2)]["hlines"]) == 3 and layers[("i3", 2)]["fills"][0]["band"] == [30.0, 70.0]
+    assert len(layers[("i4", 0)]["polylines"]) == 1
+    first, last = payload["candles"][0]["time"], payload["candles"][-1]["time"]
+    assert all(first <= item["time"] <= last for item in layers[("i1", 0)]["bgcolors"])
+
+    # Nilai plot = skrip dijalankan pada seluruh riwayat (bukan hanya jendela layar).
+    frame, _ = resample_minutes(minute_bars, 60)
+    whole = run_script("contoh_rsi", frame, {"period": 7}).frame()["RSI"]
+    by_time = dict(zip((frame["open_time"] // 1000).tolist(), whole.tolist(), strict=True))
+    points = by_group["i3"][0]["data"]
+    assert sum("value" in point for point in points) >= 40
+    for point in points:
+        if "value" in point:
+            assert point["value"] == pytest.approx(by_time[point["time"]], abs=1e-3)
+        else:
+            assert np.isnan(by_time[point["time"]])
+
+    legend = {row["id"]: row for row in out["legend"]}
+    assert legend["i1"]["title"] == "Contoh: kotak hari" and "boxes" in legend["i1"]["detail"]
+    assert legend["i3"]["title"] == "Contoh: RSI berpita 7 70 30" and legend["i3"]["settings"]
+    assert [field["key"] for field in sv.edit_fields(active[2])] == ["period", "upper", "lower"]
+    assert sv.about("skrip_contoh_rsi")["limits"]
+
+    hidden = [dict(item, visible=False) for item in active]
+    quiet = view(runs, store, active=hidden)["payload"]
+    assert quiet["overlays"] == [] and quiet["drawings"] == []
+
+
+def test_a_broken_script_says_why_and_the_chart_survives(runs, store):
+    from numora_quant._quant_core_calculation._1_data_n_research.features.kit import SCRIPTS, indicator
+
+    before = dict(SCRIPTS)
+    try:
+        indicator("Uji rusak", use="a", read="b", limits="c", key="uji_rusak")(lambda s: s.plot(s.bars["tidak_ada"]))
+        indicator("Uji gaya", use="a", read="b", limits="c", key="uji_gaya")(lambda s: s.plot(s.close, style="x"))
+        active = [sv.new_item("skrip_uji_rusak", [])]
+        active.append(sv.new_item("skrip_uji_gaya", active))
+        active.append(sv.new_item("ema", active))
+        out = view(runs, store, active=active)
+        legend = {row["id"]: row["detail"] for row in out["legend"]}
+        assert legend["i1"].startswith("tidak bisa dihitung: KeyError") and "tidak_ada" in legend["i1"]
+        assert "ScriptError" in legend["i2"] and "stepline" in legend["i2"]  # pesan menyebut pilihan yang sah
+        assert {line["group"] for line in out["payload"]["overlays"]} == {"i3"} and out["payload"]["drawings"] == []
+    finally:
+        SCRIPTS.clear()
+        SCRIPTS.update(before)
+        for key in ("skrip_uji_rusak", "skrip_uji_gaya"):
+            ci.CATALOG.pop(key, None)

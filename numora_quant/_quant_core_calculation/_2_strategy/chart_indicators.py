@@ -32,6 +32,8 @@ import pandas as pd
 from .._1_data_n_research.features._examples.ema import ema as _ema_frame
 from .._1_data_n_research.features._examples.vwap import vwap as _vwap_frame
 from .._1_data_n_research.features.incremental import batch
+from .._1_data_n_research.features.kit import examples as _script_examples  # noqa: F401  (mendaftarkan skrip contoh)
+from .._1_data_n_research.features.kit import script as kit_script
 
 PANE_PRICE = "price"  # digambar di atas candle
 PANE_OWN = "own"  # digambar di panel sendiri di bawah chart
@@ -40,6 +42,9 @@ KIND_PROFILE = "profile"  # Volume Profile atau TPO harian (dihitung `sim_view` 
 KIND_SERIES = "series"  # batang bawaan chart (volume, delta); tidak punya `function`
 KIND_RANGE = "range"  # profil rentang: dipilih dari daftar lalu ditarik dengan mouse di chart
 KIND_STRATEGY = "strategy"  # garis milik strategi yang diuji (`StrategySpec.plots`), dengan parameter catatannya
+KIND_SCRIPT = "script"  # skrip kit indikator (`features/kit`): plot dan gambar, lihat docs/INDICATOR_MANUAL.md
+SCRIPT_PREFIX = "skrip_"  # kunci katalog skrip = awalan ini + key skrip, supaya tidak bertabrakan dengan bawaan
+SCRIPT_GROUP = "Skrip"
 INT, FLOAT, BOOL = "int", "float", "bool"
 MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
 
@@ -93,7 +98,7 @@ class ChartIndicator:
         read: Cara membaca.
         limits: Batasan.
         pane: `PANE_PRICE` atau `PANE_OWN`.
-        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, atau `KIND_STRATEGY`.
+        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_STRATEGY`, atau `KIND_SCRIPT`.
         params: Angka yang bisa diubah.
         function: `(bars, params) -> {nama garis: deret}` untuk `KIND_LINES`.
         warmup: `(params) -> jumlah candle` sebelum layar yang perlu ikut dihitung supaya nilai di candle
@@ -103,6 +108,7 @@ class ChartIndicator:
         level_fn: `(params) -> garis mendatar` yang letaknya bergantung pada angka (mis. ambang lonjakan).
         dashed: Nama garis yang digambar putus-putus.
         single: True = hanya boleh dipasang sekali.
+        script: Key skrip kit (`kit.script.SCRIPTS`) untuk `KIND_SCRIPT`.
     """
 
     key: str
@@ -121,6 +127,7 @@ class ChartIndicator:
     level_fn: Callable[[Params], tuple[Level, ...]] | None = None
     dashed: tuple[str, ...] = ()
     single: bool = False
+    script: str = ""
 
     def defaults(self) -> dict[str, Any]:
         """Nilai bawaan semua angka."""
@@ -185,7 +192,7 @@ def _parse(spec: ParamSpec, raw: Any) -> Any:
 
 
 CATALOG: dict[str, ChartIndicator] = {}
-GROUPS = ("Strategi", "Tren", "Volatilitas", "Momentum", "Order flow", "Profil", "Level")
+GROUPS = ("Strategi", "Tren", "Volatilitas", "Momentum", "Order flow", "Profil", "Level", SCRIPT_GROUP)
 
 
 def register(indicator: ChartIndicator) -> ChartIndicator:
@@ -200,8 +207,41 @@ def register(indicator: ChartIndicator) -> ChartIndicator:
     return indicator
 
 
+def sync_scripts() -> list[str]:
+    """Masukkan skrip kit yang terdaftar (`@indicator`) ke katalog. Mengembalikan kunci katalog yang baru masuk.
+
+    Dipanggil tiap kali katalog dibaca, jadi skrip yang didaftarkan setelah modul ini dimuat tetap muncul. Isian
+    skrip (`inputs.int` dan sejenisnya) menjadi `ParamSpec`, sehingga panel setting tidak perlu tahu bedanya.
+    Skrip yang kelompoknya tidak dikenal masuk kelompok "Skrip".
+    """
+    added = []
+    for spec in kit_script.SCRIPTS.values():
+        key = SCRIPT_PREFIX + spec.key
+        if key in CATALOG:
+            continue
+        CATALOG[key] = ChartIndicator(
+            key=key,
+            name=spec.name,
+            group=spec.group if spec.group in GROUPS else SCRIPT_GROUP,
+            use=spec.use,
+            read=spec.read,
+            limits=spec.limits,
+            pane=PANE_PRICE if spec.overlay else PANE_OWN,
+            kind=KIND_SCRIPT,
+            params=tuple(
+                ParamSpec(item.key, item.title, item.default, item.kind, item.minval, item.maxval, item.tooltip)
+                for item in spec.inputs
+            ),
+            warmup=spec.warmup_bars,
+            script=spec.key,
+        )
+        added.append(key)
+    return added
+
+
 def get(key: Any) -> ChartIndicator:
     """Ambil indikator dari katalog."""
+    sync_scripts()
     if not isinstance(key, str) or key not in CATALOG:
         raise IndicatorError(f"Indikator '{key}' tidak ada di katalog.")
     return CATALOG[key]
@@ -209,6 +249,7 @@ def get(key: Any) -> ChartIndicator:
 
 def listing(search: str = "") -> list[dict[str, str]]:
     """Baris daftar indikator untuk layar, urut kelompok lalu nama. `search` menyaring nama dan kegunaan."""
+    sync_scripts()
     needle = search.strip().lower()
     rows = []
     for indicator in sorted(CATALOG.values(), key=lambda item: (GROUPS.index(item.group), item.name.lower())):

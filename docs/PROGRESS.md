@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 31 Des 2026 pagi (live engine: order dikirim saat candle mulai, tidak lagi telat satu candle dasar).
+Pembaruan terakhir: 31 Des 2026 pagi (kit skrip indikator gaya Pine untuk chart Simulasi, beserta manualnya).
 
 ## Status milestone
 
@@ -2009,6 +2009,68 @@ Binance USD-M Futures, Kline/Candlestick Streams (dicek 31 Des 2026): pembaruan 
   mencatat `open_mismatch`; harga yang dipakai tidak dikoreksi.
 - Bukan pengujian strategi: hitungan pengujian tetap 2.646. Holdout tidak dibuka. Tidak ada order sungguhan.
 
+## Kit skrip indikator gaya Pine (31 Des 2026 pagi)
+
+Cabang `feat/indicator-kit`, ditumpuk di atas `fix/order-at-open` (PR #46). Permintaan pemilik 06.23 sampai 06.25
+WITA: manual membuat indikator seperti Pine Script v6 di `batch.py`, pembantu `barstate`, `timeframe.change`,
+manual dan pembantu gambar (plot, box, line, fill dua plot, polyline, label), dan pembantu lain yang diperlukan.
+
+### Yang selesai
+
+- Paket baru `_1_data_n_research/features/kit/` (murni, tanpa Reflex dan Plotly):
+  - `ta` (22 fungsi): `sma, ema, rma, wma, stdev, highest, lowest, atr, tr, rsi, roc, change, cum, crossover,
+    crossunder, cross, barssince, valuewhen, pivothigh, pivotlow, na, nz`. `ta.rsi`, `ta.atr`, dan `ta.stdev(...,
+    biased=False)` memakai rumus yang SAMA dengan `incremental/batch.py` (inti angkanya dipindah ke
+    `kit/_numeric.py` dan `batch.py` mengimpornya; hasil `batch.*` tidak berubah, tes paritas lama tetap lulus).
+  - `timeframe` (10): `change, period_id, htf, in_minutes, of, time, time_close, hour, minute, dayofweek`. Menerima
+    menit bebas (15, 45, 240) atau `"D"`, `"W"`, `"M"`. Hari mulai 08.00 WITA; jam dan nama hari dalam WITA.
+  - `barstate` (7): `isfirst, islast, isconfirmed, isrealtime, ishistory, isnew, islastconfirmedhistory`.
+  - `color` (warna bernama, `color.new(warna, transparansi)`, `color.rgb`, `color.where(kondisi, ya, tidak)`).
+  - `inputs.int/float/bool`: isian di panel setting, dengan batas dan keterangan.
+  - `@indicator(...)` dan objek skrip `s`: data (`s.open/high/low/close/volume/time/bar_index/inputs`) dan sembilan
+    perintah gambar `s.plot, s.hline, s.fill, s.bgcolor, s.plotshape, s.box, s.line, s.label, s.polyline`.
+    Gaya ditulis sebagai kata biasa (`style="stepline"`); kata yang salah ditolak dengan pesan yang menyebut
+    pilihan yang sah.
+  - `examples.py`: lima skrip contoh (kotak hari, kanal dan tanda potong, zigzag pivot, MACD, RSI berpita).
+  - `manual.py`: membangkitkan `docs/INDICATOR_MANUAL.md` (1.911 baris, 56 entri) dari docstring. Tiap entri
+    berisi kegunaan, isian, keluaran, contoh yang bisa dijalankan, catatan, dan padanan Pine-nya.
+- `incremental/batch.py`: docstring berisi manual ringkas; `barstate, color, indicator, inputs, ta, timeframe`
+  sudah diimpor di sana; ada bagian "INDIKATOR BUATANMU" tempat pemilik menulis skrip. Skrip juga boleh ditaruh
+  di berkas baru di `features/custom/` (dimuat otomatis; berkas yang rusak hanya dicatat sebagai peringatan).
+- Chart Simulasi: skrip masuk daftar Indikator di kelompok baru "Skrip" (`chart_indicators.sync_scripts`), isiannya
+  tampil di panel setting yang sama, dan `sim_view.build` mengirim plot (gaya garis, tangga, batang, area, titik;
+  warna per candle) serta gambar (`payload["drawings"]`). `assets/numora_live_chart.js` menggambarnya. Skrip yang
+  gagal tidak mematikan chart: baris indikatornya menulis sebabnya.
+- Bug lama yang ketemu saat cek browser dan diperbaiki: dengan dua panel bawah (mis. ATR + RSI), panel pertama
+  menyusut menjadi sekitar 26 piksel karena `setHeight` dipanggil berurutan. Sekarang tinggi diatur dengan
+  perbandingan (`setStretchFactor`); dua panel bawah masing-masing 109 dan 110 piksel. Halaman Execution dicek
+  ulang: tiga panel 312, 88, 88 piksel, tampil seperti sebelumnya.
+
+### Yang dicek
+
+- Tes baru: 80 di `tests/test_indicator_kit.py` (rumus `ta` terhadap `batch` dan hitungan tangan, tanpa
+  look-ahead untuk tiap fungsi `ta` dan tiap skrip contoh, `barstate`, `timeframe`, `color`, `inputs`, pesan
+  galat, batas 500 objek, manual sinkron dan contohnya bisa dijalankan, berkas di `features/custom/` terdaftar),
+  1 di `test_chart_indicators.py`, 2 di `test_sim_view.py`.
+- Browser (sandbox, catatan T000023, 300 candle 1 jam): kelima contoh dipasang lewat tombol Indikator.
+  `NumoraLive.inspect` melaporkan yang tergambar: kotak hari 13 kotak, 13 garis, 14 label, 96 latar; kanal 1 isi
+  dan 38 tanda; zigzag 33 label dan 1 polyline; MACD 1 garis mendatar dan 3 plot di panel sendiri; RSI 1 isi, 3
+  garis mendatar, 14 tanda, 35 latar di panel sendiri.
+
+### Batasan dan yang belum
+
+- Hanya chart Simulasi. Chart live Execution belum menggambar skrip.
+- Skrip hanya untuk DILIHAT. Backtest, engine live, dan test tracker tidak membacanya; memasang indikator bukan
+  pengujian dan hitungan pengujian tetap 2.646.
+- Skrip dijalankan sekali untuk seluruh tabel candle (vektor), bukan per candle seperti Pine. Akibatnya
+  `barstate.isconfirmed` di data arsip selalu benar, dan `var` Pine diganti `cumsum`, `ffill`, atau `groupby`.
+- Belum ada: `barcolor`, `plotchar`, `plotcandle`, `table`, `linefill`, tooltip label, `input.string/color/source`,
+  menghapus atau mengubah objek gambar sesudah dibuat, alat gambar dengan mouse, dan `request.security` ke simbol
+  lain (yang ada: `timeframe.htf` untuk timeframe lebih besar dari simbol yang sama).
+- Maksimum 500 objek per jenis (box, line, label, polyline) dan 64 plot per skrip; lebih dari itu ditolak dengan
+  pesan. Di Pine batas bawaan 50 dan objek tertua dibuang diam-diam.
+- Tanda `plotshape` dan label digambar di kanvas chart, jadi tidak ikut terbawa bila chart diekspor oleh pustaka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2126,6 +2188,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   Hitungan tetap 2.646. Holdout tidak dibuka.
 - Strategy: sub-tab Simulasi (31 Des 2026 dini hari): menggambar trade arsip dan indikator, bukan pengujian.
   Hitungan tetap 2.646. Holdout tidak dibuka; catatan dan candle di holdout tidak dibaca oleh sub-tab ini.
+- Kit skrip indikator (31 Des 2026 pagi): skrip hanya menggambar di chart Simulasi, bukan pengujian. Tidak ada
+  strategi yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2430,3 +2494,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    take profit di chart Execution bisa diseret dan BENAR-BENAR mengubah stop sesi (jawaban (av)); (b) pilihan
    indikator di Strategy > Simulasi disimpan sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint
    yang dibiarkan seperti di Research. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+32. Kit skrip indikator (31 Des 2026 pagi): pemilik me-merge PR #46 dulu, lalu PR ini, menarik `main`, dan
+   mencoba menulis satu indikator sendiri (salin contoh dari `features/kit/examples.py` ke berkas baru di
+   `features/custom/`, jalankan ulang aplikasi, pasang dari kelompok "Skrip"). Antrean yang belum dikerjakan,
+   masing-masing PR sendiri: (a) stop dan take profit di chart Execution bisa diseret dan benar-benar mengubah
+   stop sesi; (b) pilihan indikator Simulasi disimpan sebagai setting bernama, kecuali TPO, VP, Delta VP, dan
+   Footprint. Pemberitahuan Reflex 0.12.1.post1: DITUNDA; versi tetap 0.9.11 sampai ada PR naik versi tersendiri
+   dengan gerbang penuh dan cek browser semua halaman (0.10 dan 0.12 memuat perubahan yang merusak di state dan
+   background task). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.

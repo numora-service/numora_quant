@@ -229,6 +229,19 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   `_sim_states.py`); perubahan di berkas JS itu wajib dicek di dua halaman. Zoom roda mouse mengikuti saklar,
   sama dengan Execution. Footprint tidak ada di Simulasi (aggTrades hanya beberapa hari). Potongan tampilan
   bersama halaman Strategy ada di `_2_strategy/_parts.py`. Panduan: `docs/SIMULATION_CHART.md`.
+- Kit skrip indikator (`_1_data_n_research/features/kit/`, gaya Pine Script): `@indicator` mendaftarkan skrip,
+  `ta`, `timeframe`, `barstate`, `color`, `inputs` adalah pembantunya, dan `s.plot/hline/fill/bgcolor/plotshape/
+  box/line/label/polyline` menggambarnya. Aturannya: (1) kit TIDAK mengimpor `features/incremental` (yang
+  mengimpor kit adalah `incremental/batch.py`), supaya tidak ada impor melingkar; (2) keluaran per candle (plot,
+  fill, bgcolor, plotshape) hanya memakai candle sampai candle itu, dan `test_example_scripts_never_use_later_candles`
+  serta `test_ta_functions_never_use_later_candles` menjaganya; objek gambar (box, line, label, polyline) boleh
+  bergantung pada ujung data; skrip yang sengaja melanggar wajib `repaints=True`; (3) `use`, `read`, `limits`
+  wajib; (4) `docs/INDICATOR_MANUAL.md` DIBANGKITKAN dari docstring (`python -m
+  numora_quant._quant_core_calculation._1_data_n_research.features.kit.manual`), jangan diedit tangan; tes gagal
+  bila manual tidak sinkron, bila fungsi publik tidak punya entri, atau bila contoh di manual tidak bisa
+  dijalankan; (5) skrip masuk katalog chart sebagai `skrip_<key>` lewat `chart_indicators.sync_scripts()` dan
+  hanya untuk DILIHAT di chart Simulasi: backtest, engine live, dan test tracker tidak membacanya; (6) skrip
+  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
   Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
   data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog
