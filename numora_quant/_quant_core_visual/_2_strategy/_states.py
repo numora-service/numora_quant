@@ -1,18 +1,23 @@
 """State halaman Strategy (M8, M9): daftar, detail, perbandingan strategi, dan Method Library.
 
 Halaman ini PENAMPIL. Ia tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah catatan tracker.
-Semua teks berasal dari `strategy_view` di `_quant_core_calculation`; tidak ada rumus di sini. Catatan dibaca
+Perhitungan berasal dari `strategy_view` dan `risk_view`; tidak ada rumus di sini. Catatan dibaca
 satu kali saat halaman dibuka dan saat tombol Muat ulang ditekan.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
+import plotly.graph_objects as go
 import reflex as rx
 
 from numora_quant._quant_core_calculation._2_strategy.methods import catalog as mcat
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import risk_view as rv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+
+from ._risk_charts import equity_figure, fan_figure
 
 SUB_TABS = ["Daftar", "Detail", "Bandingkan", "Metode"]
 
@@ -52,6 +57,107 @@ class Strategy_State(rx.State):
     Method_Refs: list[dict[str, str]] = []
 
     _catalog: dict[str, Any] = {}  # katalog terakhir yang berhasil dibaca
+    Equity_Note: str = ""
+    Has_Equity: bool = False
+    _equity_data: dict[str, Any] = {}
+    Risk_Names: list[str] = []
+    Risk_Name: str = ""
+    Risk_Method: str = "block"
+    Risk_Paths: str = "1000"
+    Risk_Block: str = "1"
+    Risk_Seed: str = "0"
+    Risk_Busy: bool = False
+    Risk_Error: str = ""
+    Risk_Settings: str = ""
+    Risk_Source: str = ""
+    Risk_Warnings: list[str] = []
+    Risk_Rows: list[dict[str, str]] = []
+    Risk_Probabilities: list[dict[str, str]] = []
+    _fan_data: dict[str, list[float]] = {}
+    _revision: int = 0
+
+    @rx.var
+    def Equity_Figure(self) -> go.Figure:
+        """Gambar hanya dari titik catatan Detail saat ini."""
+        return equity_figure(self._equity_data)
+
+    @rx.var
+    def Risk_Figure(self) -> go.Figure:
+        """Gambar dari pita hasil tombol simulasi, bukan pemicu hitung ulang."""
+        return fan_figure(self._fan_data)
+
+    def _show_equity(self) -> None:
+        """Baca Parquet hanya ketika Detail dibuka atau pilihan Detail berubah."""
+        view = rv.equity_chart(self._catalog, self.Selected) if self.Sub_Tab == "Detail" and self.Has_Result else {}
+        self.Has_Equity = bool(view.get("available"))
+        self._equity_data = view if self.Has_Equity else {}
+        self.Equity_Note = view.get("note", view.get("message", ""))
+
+    def _set_simulation(self, view: dict[str, Any]) -> None:
+        """Ganti semua hasil bersama agar tidak ada angka lama setelah gagal atau berganti masukan."""
+        self.Risk_Error = view.get("message", "")
+        self.Risk_Settings = view.get("settings", "")
+        self.Risk_Source = view.get("source", "")
+        self.Risk_Warnings = view.get("warnings", [])
+        self.Risk_Rows = view.get("rows", [])
+        self.Risk_Probabilities = view.get("probabilities", [])
+        self._fan_data = view.get("fan", {})
+
+    def _reset_risk(self) -> None:
+        """Muat ulang membatalkan tampilan hasil dari katalog lama, termasuk yang masih dihitung."""
+        self._revision += 1
+        self._set_simulation({})
+        self.Risk_Names = rv.archived_names(self._catalog)
+        if self.Risk_Name not in self.Risk_Names:
+            self.Risk_Name = self.Risk_Names[0] if self.Risk_Names else ""
+        self.Risk_Block = rv.block_text(self._catalog, self.Risk_Name)
+
+    @rx.event
+    def set_risk(self, key: str, value: str) -> None:
+        """Pilih hanya strategi yang punya arsip. Angka diperiksa lagi saat simulasi."""
+        if self.Risk_Busy:
+            return
+        if key == "name" and value in self.Risk_Names:
+            self.Risk_Name = value
+            self.Risk_Block = rv.block_text(self._catalog, value)
+        elif key == "method" and value in ("iid", "block"):
+            self.Risk_Method = value
+        elif key == "paths":
+            self.Risk_Paths = value
+        elif key == "block":
+            self.Risk_Block = value
+        elif key == "seed":
+            self.Risk_Seed = value
+        else:
+            return
+        self._set_simulation({})
+
+    @rx.event(background=True)
+    async def simulate(self) -> None:
+        """Hitung di luar kunci state, sekali per klik, dan tolak hasil usang sesudah Muat ulang."""
+        async with self:
+            if self.Risk_Busy or self.Risk_Name not in self.Risk_Names:
+                return
+            self.Risk_Busy = True
+            self._set_simulation({})
+            revision, catalog, name = self._revision, self._catalog.copy(), self.Risk_Name
+            paths, method, block, seed = self.Risk_Paths, self.Risk_Method, self.Risk_Block, self.Risk_Seed
+        try:
+            view = await asyncio.to_thread(
+                rv.monte_carlo_view,
+                catalog,
+                name,
+                n_paths=paths,
+                method=method,
+                block=block if method == "block" else "1",
+                seed=seed,
+            )
+        except Exception:
+            view = {"message": "Simulasi tidak selesai. Periksa arsip atau kurangi jumlah jalur."}
+        async with self:
+            self.Risk_Busy = False
+            if self._revision == revision:
+                self._set_simulation(view)
 
     # ------------------------------------------------------------------ pembantu
     def _clear(self, message: str) -> None:
@@ -62,6 +168,8 @@ class Strategy_State(rx.State):
         self.Selected = self.Left = self.Right = ""
         empty = stv.detail({}, "")
         self.Has_Result = False
+        self._show_equity()
+        self._reset_risk()
         self.About, self.Result = {}, dict(empty["result"])
         self.Checklist, self.Folds, self.History = [], [], []
         self.Compare_Error, self.Compare_Rows, self.Compare_Warnings = "", [], []
@@ -126,6 +234,7 @@ class Strategy_State(rx.State):
             return
         self.Error = ""
         self._catalog = catalog
+        self._reset_risk()
         self.Names, self.Summary, self.Rows = found, summary, rows
         if self.Selected not in self.Names:
             self.Selected = self.Names[0] if self.Names else ""
@@ -135,6 +244,7 @@ class Strategy_State(rx.State):
             others = [name for name in self.Names if name != self.Left]
             self.Right = others[0] if others else ""
         self._show()
+        self._show_equity()
 
     # ------------------------------------------------------------------ kejadian
     @rx.event
@@ -151,6 +261,7 @@ class Strategy_State(rx.State):
     def set_sub_tab(self, value: str):
         if value in SUB_TABS:
             self.Sub_Tab = value
+            self._show_equity()
 
     @rx.event
     def select(self, name: str):
@@ -158,6 +269,7 @@ class Strategy_State(rx.State):
         if name in self.Names:
             self.Selected = name
             self._show()
+            self._show_equity()
 
     @rx.event
     def open_detail(self, name: str):
@@ -166,6 +278,7 @@ class Strategy_State(rx.State):
             self.Selected = name
             self.Sub_Tab = SUB_TABS[1]
             self._show()
+            self._show_equity()
 
     @rx.event
     def set_left(self, name: str):

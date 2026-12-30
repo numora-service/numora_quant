@@ -243,8 +243,8 @@ def _percentile_rank(values: np.ndarray, x: float) -> float:
 def summary(
     result: MonteCarloResult,
     *,
-    dd_limit_pct: float,
-    loss_streak_limit: int,
+    dd_limit_pct: float | None,
+    loss_streak_limit: int | None,
     actual: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Ringkasan siap pakai (tipe sederhana: float, int, dict, list).
@@ -253,10 +253,13 @@ def summary(
     `prob_dd_limit_pct` (drawdown terdalam >= `dd_limit_pct`, sama seperti kill switch yang aktif di batas),
     `prob_streak_limit_pct` (rugi beruntun >= `loss_streak_limit`), `actual_rank` {metrik: persentil} bila
     `actual` diberikan (kunci sama dengan `actual_path`; kunci yang tidak ada dilewati). Semua peluang dalam persen.
+    Batas None berarti tidak tercatat: peluang terkait tidak dihitung dan hasilnya None.
     """
-    if not (math.isfinite(dd_limit_pct) and dd_limit_pct > 0):
+    if dd_limit_pct is not None and not (math.isfinite(dd_limit_pct) and dd_limit_pct > 0):
         raise ValueError("dd_limit_pct harus angka lebih dari 0 (persen).")
-    if isinstance(loss_streak_limit, bool) or not isinstance(loss_streak_limit, int) or loss_streak_limit < 1:
+    if loss_streak_limit is not None and (
+        isinstance(loss_streak_limit, bool) or not isinstance(loss_streak_limit, int) or loss_streak_limit < 1
+    ):
         raise ValueError("loss_streak_limit harus bilangan bulat >= 1.")
     series = {
         "final_return_pct": result.final_return_pct,
@@ -274,13 +277,17 @@ def summary(
         "method": result.method,
         "block": result.block,
         "seed": result.seed,
-        "dd_limit_pct": float(dd_limit_pct),
-        "loss_streak_limit": int(loss_streak_limit),
+        "dd_limit_pct": None if dd_limit_pct is None else float(dd_limit_pct),
+        "loss_streak_limit": loss_streak_limit,
         "percentiles": percentiles,
         "mean_final_return_pct": float(np.mean(result.final_return_pct)),
         "prob_loss_pct": float(np.mean(result.final_return_pct <= 0.0) * 100.0),
-        "prob_dd_limit_pct": float(np.mean(result.max_drawdown_pct >= dd_limit_pct - 1e-9) * 100.0),
-        "prob_streak_limit_pct": float(np.mean(result.longest_losing_streak >= loss_streak_limit) * 100.0),
+        "prob_dd_limit_pct": None
+        if dd_limit_pct is None
+        else float(np.mean(result.max_drawdown_pct >= dd_limit_pct - 1e-9) * 100.0),
+        "prob_streak_limit_pct": None
+        if loss_streak_limit is None
+        else float(np.mean(result.longest_losing_streak >= loss_streak_limit) * 100.0),
         "actual": None,
         "actual_rank": None,
     }
@@ -352,11 +359,15 @@ def probability_rows(s: Mapping[str, Any]) -> list[dict[str, str]]:
     return [
         {"peristiwa": "Hasil akhir rugi atau impas (<= 0%)", "peluang": percent(s["prob_loss_pct"], 1)},
         {
-            "peristiwa": f"Drawdown mencapai {percent(s['dd_limit_pct'], 1)} (batas kill switch)",
+            "peristiwa": "Drawdown (batas tidak tercatat)"
+            if s["dd_limit_pct"] is None
+            else f"Drawdown mencapai {percent(s['dd_limit_pct'], 1)} (batas kill switch)",
             "peluang": percent(s["prob_dd_limit_pct"], 1),
         },
         {
-            "peristiwa": f"Rugi beruntun mencapai {whole(int(s['loss_streak_limit']))} trade",
+            "peristiwa": "Rugi beruntun (batas tidak tercatat)"
+            if s["loss_streak_limit"] is None
+            else f"Rugi beruntun mencapai {whole(int(s['loss_streak_limit']))} trade",
             "peluang": percent(s["prob_streak_limit_pct"], 1),
         },
     ]

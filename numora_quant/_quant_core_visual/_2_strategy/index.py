@@ -1,8 +1,10 @@
 """Halaman Strategy & Risk: daftar, detail, perbandingan strategi (M8), dan Method Library (M9).
 
 Halaman ini penampil. Pengujian dijalankan `scripts/run_backtest.py` dan `scripts/run_live.py` di terminal dan
-dicatat di `research/test_tracker.jsonl`; halaman ini hanya membaca catatan itu. Lihat `docs/STRATEGY_UI.md`.
+dicatat di `research/test_tracker.jsonl`. Tab Risk mengacak ulang trade arsip tanpa menjalankan pengujian baru.
 """
+
+from typing import Any
 
 import reflex as rx
 
@@ -12,6 +14,7 @@ from numora_quant._quant_core_calculation._2_strategy.methods import catalog as 
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.checklist import FAIL, PASS, VERDICT_OK, WARN
 
+from ._risk_charts import PLOT_CONFIG
 from ._states import SUB_TABS, Strategy_State
 
 S = Strategy_State
@@ -351,6 +354,26 @@ def _detail_tab() -> rx.Component:
             gap="12px",
             width="100%",
             align_items="start",
+        ),
+        rx.cond(
+            S.Has_Result,
+            _card(
+                "Kurva modal",
+                "chart-line",
+                _note(
+                    "Atas: nilai akun setelah biaya. Bawah: makin dalam garis, makin jauh modal dari puncaknya "
+                    "saat itu. Titik harian bisa melewatkan penurunan di tengah hari."
+                ),
+                _note(S.Equity_Note),
+                rx.cond(
+                    ~S.Has_Equity,
+                    _note(
+                        "Untuk catatan lama, sertakan aturan bursa saat pengujian. Lihat bagian arsip di "
+                        "docs/BACKTEST.md."
+                    ),
+                ),
+                rx.cond(S.Has_Equity, _plot(S.Equity_Figure)),
+            ),
         ),
         _section("Checklist metode"),
         _note(
@@ -761,16 +784,191 @@ def _panel_strategy() -> rx.Component:
     )
 
 
-def _panel_risk() -> rx.Component:
-    """Tab Risk belum diisi (Monte Carlo dan ukuran risiko portofolio belum dikerjakan)."""
+def _plot(figure: Any) -> rx.Component:
+    """Roda mouse tetap menggulir halaman, bukan memperbesar gambar."""
+    return rx.box(
+        rx.plotly(data=figure, width="100%", height="370px", config=PLOT_CONFIG),
+        min_height="370px",
+        width="100%",
+        min_width="0",
+        overflow="hidden",
+    )
+
+
+def _risk_input(label: str, key: str, value: Any) -> rx.Component:
+    """Isian bilangan bulat bebas; batas sebenarnya diperiksa sebelum hitungan."""
     return rx.vstack(
-        rx.heading("Risk Management", size="9", color="white", letter_spacing="2px"),
-        rx.text("Value At Risk"),
-        rx.text("Sharpe Ratio"),
-        rx.text("Sortino Ratio"),
-        rx.text("Maximum Drawdown"),
-        rx.text("Monte Carlo Simulation"),
-        _note("Belum dikerjakan. Aturan risiko yang sudah jalan (risk engine) terlihat di halaman Execution."),
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.input(
+            type="number",
+            value=value,
+            aria_label=label,
+            size="2",
+            width="100%",
+            disabled=S.Risk_Busy,
+            on_change=lambda v: S.set_risk(key, v),
+        ),
+        spacing="1",
+        align="stretch",
+        min_width="0",
+        flex="1 1 120px",
+    )
+
+
+def _risk_controls() -> rx.Component:
+    """Hanya tampilkan pilihan yang memiliki arsip catatan terakhir."""
+    return _card(
+        "Pengaturan simulasi",
+        "sliders-horizontal",
+        rx.cond(
+            S.Risk_Names.length() > 0,
+            rx.vstack(
+                _note("Strategi dengan arsip hasil historis terakhir"),
+                rx.select(
+                    S.Risk_Names, value=S.Risk_Name, disabled=S.Risk_Busy, on_change=lambda v: S.set_risk("name", v)
+                ),
+                rx.segmented_control.root(
+                    rx.segmented_control.item("Per trade (iid)", value="iid"),
+                    rx.segmented_control.item("Blok", value="block"),
+                    value=S.Risk_Method,
+                    size="2",
+                    disabled=S.Risk_Busy,
+                    on_change=lambda v: S.set_risk("method", v),
+                ),
+                rx.flex(
+                    _risk_input("Jumlah jalur", "paths", S.Risk_Paths),
+                    rx.cond(S.Risk_Method == "block", _risk_input("Panjang blok (trade)", "block", S.Risk_Block)),
+                    _risk_input("Seed", "seed", S.Risk_Seed),
+                    wrap="wrap",
+                    spacing="2",
+                    width="100%",
+                ),
+                _note(
+                    "100 sampai 100.000 jalur, maksimal 20 juta trade simulasi. Seed yang sama mengulang acakan "
+                    "yang sama. Blok minimal satu trade."
+                ),
+                rx.button(
+                    rx.cond(S.Risk_Busy, "Menghitung...", "Jalankan simulasi"),
+                    on_click=S.simulate,
+                    disabled=S.Risk_Busy,
+                    size="2",
+                ),
+                rx.cond(S.Risk_Error != "", rx.callout(S.Risk_Error, icon="info", color_scheme="orange", size="1")),
+                align="stretch",
+                spacing="3",
+                width="100%",
+            ),
+            _note(
+                "Belum ada arsip untuk hasil terakhir. Buka Strategy › Detail › Kurva modal untuk melihat "
+                "cara membuat arsip, lalu tekan Muat ulang."
+            ),
+        ),
+        rx.button("Muat ulang", variant="soft", on_click=S.reload, disabled=S.Risk_Busy, size="1"),
+    )
+
+
+def _risk_summary() -> rx.Component:
+    """Dua tabel dengan petunjuk untuk membaca persentil dan peluang."""
+
+    def metric(row: Any) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["ukuran"]),
+            *[
+                rx.table.cell(_share(row[key], row[f"{key}_opacity"]))
+                for key in ("p5", "p25", "p50", "p75", "p95", "asli")
+            ],
+        )
+
+    def probability(row: Any) -> rx.Component:
+        return rx.table.row(rx.table.cell(row["peristiwa"]), rx.table.cell(_share(row["peluang"], row["opacity"])))
+
+    return _card(
+        "Ringkasan",
+        "table",
+        _note(S.Risk_Settings),
+        _note(
+            "P50 adalah nilai tengah. Untuk melihat jalur yang buruk, baca P5 hasil akhir dan P95 penurunan "
+            "terdalam. Kolom Asli menempatkan urutan historis di antara simulasi. Makin pekat, makin besar "
+            "angkanya dalam satu baris."
+        ),
+        _table(["Ukuran", "P5", "P25", "P50", "P75", "P95", "Asli"], S.Risk_Rows, metric, "Belum ada simulasi."),
+        _note(
+            "Peluang adalah bagian jalur yang mengalami kejadian tersebut. Angka lebih pekat berarti lebih "
+            "sering terjadi. Tanda - berarti batas tidak tercatat, bukan peluang nol."
+        ),
+        _table(["Kejadian", "Peluang"], S.Risk_Probabilities, probability, "Belum ada simulasi."),
+    )
+
+
+def _panel_risk() -> rx.Component:
+    """Simulasi jalur dari arsip, tanpa mengubah peringkat atau putusan kelayakan."""
+    return rx.vstack(
+        rx.heading("Risiko urutan trade", size="5"),
+        _note(
+            "Monte Carlo mengacak ulang trade setelah biaya dari arsip terakhir. Simulasi ini tidak menjalankan "
+            "backtest, tidak menulis ke tracker dan tidak menambah jumlah pengujian."
+        ),
+        rx.cond(S.Error != "", rx.callout(S.Error, icon="info", color_scheme="orange", size="1")),
+        rx.box(
+            _risk_controls(),
+            _card(
+                "Sebaran kurva modal",
+                "chart-line",
+                rx.cond(
+                    S.Risk_Settings != "",
+                    rx.vstack(
+                        rx.text(S.Risk_Source, size="2", weight="medium"),
+                        rx.foreach(S.Risk_Warnings, lambda w: rx.text(w, size="2", color_scheme="orange")),
+                        _note(
+                            "Garis putih menunjukkan urutan asli. Garis biru adalah nilai tengah di tiap nomor trade. "
+                            "Pita pekat memuat 50% tengah jalur dan pita tipis 90%. P50 bukan satu jalur nyata."
+                        ),
+                        _plot(S.Risk_Figure),
+                        align="stretch",
+                        width="100%",
+                        spacing="2",
+                    ),
+                    _note(
+                        rx.cond(
+                            S.Risk_Busy, "Menghitung...", "Jalankan simulasi untuk melihat rentang perubahan modal."
+                        )
+                    ),
+                ),
+            ),
+            display="grid",
+            grid_template_columns=rx.breakpoints(initial="minmax(0, 1fr)", lg="minmax(300px, 1fr) minmax(0, 2fr)"),
+            gap="12px",
+            width="100%",
+            align_items="start",
+        ),
+        rx.cond(S.Risk_Settings != "", _risk_summary()),
+        _card(
+            "Kegunaan, cara baca, batasan",
+            "book-open",
+            _note(
+                "Seberapa dalam modal bisa turun jika rangkaian trade berbeda? Tiap jalur mengambil sampel "
+                "sebanyak trade asli. Trade yang sama bisa muncul berulang kali atau tidak terambil."
+            ),
+            _note(
+                "Per trade (iid) mengacak satu per satu dan memutus kaitan antartrade. Blok mengambil beberapa "
+                "trade berurutan sekaligus, kembali ke awal bila melewati akhir arsip. Rentetan rugi di dalam "
+                "blok tetap utuh."
+            ),
+            _note(
+                "Drawdown adalah jarak dari puncak modal. Di sini modal hanya dilihat saat trade selesai. "
+                "Penurunan biasanya lebih dangkal daripada backtest per candle karena rugi saat posisi masih "
+                "terbuka tidak terlihat."
+            ),
+            _note(
+                "Jalur terus berjalan meski melewati batas penghentian (kill switch). Aturan risiko tidak "
+                "diterapkan ulang. Simulasi tidak memperhitungkan perubahan pasar di masa depan dan tidak "
+                "membuktikan strategi akan untung."
+            ),
+        ),
+        align="stretch",
+        width="100%",
+        spacing="3",
+        padding="4px 16px 32px 0",
     )
 
 

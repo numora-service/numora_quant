@@ -1,16 +1,16 @@
 # Halaman Strategy: daftar, detail, perbandingan (M8), metode (M9)
 
-Alamat: `http://localhost:3000/terminal/strategy_n_risk` (tab Strategy). Tab Risk di halaman yang sama belum
-diisi.
+Alamat: `http://localhost:3000/terminal/strategy_n_risk` (tab Strategy). Tab Risk di halaman yang sama
+menyediakan simulasi Monte Carlo dari trade yang diarsipkan.
 
-Halaman ini PENAMPIL. Ia membaca dua hal dan tidak menulis apa pun:
+Halaman ini membaca tiga sumber dan tidak menulis apa pun:
 
-- daftar strategi terdaftar (`STRATEGY_REGISTRY`), dan
-- catatan pengujian di `research/test_tracker.jsonl`.
+- daftar strategi terdaftar (`STRATEGY_REGISTRY`),
+- catatan pengujian di `research/test_tracker.jsonl`, dan
+- arsip per nomor catatan di `research/runs/` bila tersedia.
 
 Membuka halaman tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah jumlah pengujian. Semua
-angka adalah angka yang tersimpan saat pengujian dijalankan (`scripts/run_backtest.py`); tidak ada yang
-dihitung ulang. Angka masa lalu bukan janji hasil ke depan.
+hasil historis berasal dari catatan tersimpan, bukan pengujian ulang. Angka masa lalu bukan janji hasil ke depan.
 
 ## Empat sub-tab
 
@@ -132,3 +132,37 @@ python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024
 
 Setiap kali perintah ini dijalankan, jumlah pengujian bertambah dan p terkoreksi makin berat. Tulis hipotesis
 dan kriteria lulusnya sebelum menjalankan.
+
+## Kurva modal
+
+Buka **Strategy › Detail** lalu pilih strategi. Kurva selalu memakai nomor catatan hasil historis terakhir
+di Detail. Jika arsip itu belum ada, layar menunjukkan perintah dasar untuk membuatnya. Untuk catatan lama,
+sertakan juga aturan bursa yang dulu dipakai, sesuai [panduan arsip ulang](BACKTEST.md). Tidak ada penggantian
+dengan hasil lama. Arsip rusak, tidak cocok atau bertanda holdout ditolak.
+
+Grafik atas menunjukkan modal dalam USDT, mulai dari modal awal lalu titik terakhir tiap hari UTC. Waktu
+tampil dalam WITA (batas hari pukul 08.00). Untuk walk-forward, hanya jendela uji yang disambung. Grafik
+bawah menunjukkan penurunan dari puncak sampai saat itu: dari 100 ke 90 berarti turun 10%. Titik harian
+bisa melewatkan penurunan di tengah hari, jadi angka ini bisa berbeda dari penurunan per candle di tabel.
+
+## Tab Risk
+
+Pilih strategi yang punya arsip terakhir. Isi jumlah jalur (100 sampai 100.000, maksimal 20 juta trade
+simulasi), metode, panjang blok bila dipakai, dan seed (bilangan bulat tak negatif untuk mengulang acakan).
+Tekan **Jalankan simulasi**. Mengubah isian menghapus hasil lama. Jika arsip baru dibuat, tekan **Muat ulang**.
+
+Monte Carlo mengambil sampel dari hasil bersih trade lama. Tiap jalur sepanjang jumlah trade asli, tetapi
+satu trade bisa terambil berkali-kali atau tidak sama sekali. Metode iid mengambil satu trade tiap kali.
+Metode blok mengambil beberapa trade berurutan agar sebagian rentetan rugi tetap ada. Jika mencapai ujung
+arsip, urutan berlanjut dari awal. Simulasi tidak menjalankan backtest, menulis tracker, menambah jumlah
+pengujian, atau mengubah putusan strategi.
+
+Garis putih adalah urutan asli, garis biru nilai tengah tiap nomor trade. Pita P25 sampai P75 memuat
+50% tengah dan P5 sampai P95 memuat 90% tengah pada titik itu, bukan jaminan satu jalur akan tetap di dalam
+pita. Untuk melihat skenario buruk, periksa P5 hasil akhir dan P95 drawdown. Peluang menyatakan bagian jalur
+yang mengalami kejadian tersebut. Tanda `-` berarti batas tidak tercatat, bukan peluang nol.
+
+Penurunan dihitung saat tiap trade selesai, jadi kerugian saat posisi masih terbuka tidak terlihat dan angka
+biasanya lebih dangkal daripada penurunan per candle. Jalur terus berjalan sesudah melewati batas kill switch.
+Aturan risiko tidak diterapkan ulang. Simulasi tidak memodelkan perubahan pasar di masa depan. Terutama bila
+trade kurang dari 30, angka belum bisa dipegang. Ini bukan bukti strategi untung.
