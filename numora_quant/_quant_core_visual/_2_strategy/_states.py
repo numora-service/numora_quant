@@ -1,4 +1,4 @@
-"""State halaman Strategy (M8): daftar, detail, dan perbandingan strategi.
+"""State halaman Strategy (M8, M9): daftar, detail, perbandingan strategi, dan Method Library.
 
 Halaman ini PENAMPIL. Ia tidak menjalankan pengujian, tidak membaca candle, dan tidak menambah catatan tracker.
 Semua teks berasal dari `strategy_view` di `_quant_core_calculation`; tidak ada rumus di sini. Catatan dibaca
@@ -11,9 +11,10 @@ from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._2_strategy.methods import catalog as mcat
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 
-SUB_TABS = ["Daftar", "Detail", "Bandingkan"]
+SUB_TABS = ["Daftar", "Detail", "Bandingkan", "Metode"]
 
 
 class Strategy_State(rx.State):
@@ -39,6 +40,17 @@ class Strategy_State(rx.State):
     Compare_Rows: list[dict[str, str]] = []
     Compare_Warnings: list[str] = []
 
+    # Method Library (M9). Teksnya dari katalog metode; putusan uji dari catatan yang sama dengan Daftar.
+    Method_Summary: dict[str, str] = {}
+    Method_Tiers: list[dict[str, str]] = []
+    Method_Rows: list[dict[str, str]] = []
+    Method_Key: str = ""
+    Method_Found: bool = False
+    Method: dict[str, str] = {}
+    Method_Modules: list[str] = []
+    Method_Tests: list[str] = []
+    Method_Refs: list[dict[str, str]] = []
+
     _catalog: dict[str, Any] = {}  # katalog terakhir yang berhasil dibaca
 
     # ------------------------------------------------------------------ pembantu
@@ -53,6 +65,32 @@ class Strategy_State(rx.State):
         self.About, self.Result = {}, dict(empty["result"])
         self.Checklist, self.Folds, self.History = [], [], []
         self.Compare_Error, self.Compare_Rows, self.Compare_Warnings = "", [], []
+        self._show_methods()  # katalog metode tidak bergantung pada tracker; putusan ujinya "Tidak diketahui"
+
+    def _verdicts(self) -> dict[str, str] | None:
+        """Putusan checklist per strategi yang punya hasil historis, dari baris Daftar yang sedang tampil.
+
+        `None` saat tracker tidak terbaca: putusan uji ditulis "Tidak diketahui", bukan "Belum pernah diuji".
+        """
+        if self.Error:
+            return None
+        return {row["name"]: row["verdict"] for row in self.Rows if row["verdict"] != stv.NO_RESULT}
+
+    def _show_methods(self) -> None:
+        """Isi sub-tab Metode. Katalognya tetap; yang bisa berubah hanya putusan uji strategi."""
+        verdicts = self._verdicts()
+        self.Method_Summary = mcat.summary_fields()
+        self.Method_Tiers = mcat.tier_rows()
+        self.Method_Rows = mcat.method_rows(verdicts)
+        keys = mcat.method_keys()
+        if self.Method_Key not in keys:
+            self.Method_Key = keys[0] if keys else ""
+        shown = mcat.method_detail(self.Method_Key, verdicts)
+        self.Method_Found = bool(shown["found"])
+        self.Method = dict(shown["fields"])
+        self.Method_Modules = list(shown["modules"])
+        self.Method_Tests = list(shown["tests"])
+        self.Method_Refs = list(shown["references"])
 
     def _show(self) -> None:
         """Isi Detail dan Bandingkan dari katalog yang sedang dipegang. Keduanya disiapkan dulu, baru dipasang."""
@@ -72,6 +110,7 @@ class Strategy_State(rx.State):
         self.Compare_Error = str(pair["error"])
         self.Compare_Rows = list(pair["rows"])
         self.Compare_Warnings = list(pair["warnings"])
+        self._show_methods()
 
     def _load(self) -> None:
         try:
@@ -139,3 +178,10 @@ class Strategy_State(rx.State):
         if name in self.Names:
             self.Right = name
             self._show()
+
+    @rx.event
+    def select_method(self, key: str):
+        """Pilih metode di sub-tab Metode. Key dari browser yang tidak ada di katalog diabaikan."""
+        if key in mcat.method_keys():
+            self.Method_Key = key
+            self._show_methods()
