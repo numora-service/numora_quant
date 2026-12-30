@@ -17,7 +17,7 @@ Pembaruan terakhir: 30 Des 2026 (sesi M9 tier 1: Method Library, dan pelengkap M
 | M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
 | M8 | Strategy List, Detail, perbandingan | Sudah di `main` (PR #30 lewat PR #31). Halaman penampil: hanya membaca daftar strategi dan test tracker. Pelengkap 30 Des (bersama PR M9): Daftar diurutkan dengan skor komposit dan memberi peringatan bila trade kurang dari 30; dua hal ini diminta prompt induk tetapi terlewat di PR #30. Portofolio belum ada (butuh kurva modal per catatan) |
-| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 selesai di PR M9 (menunggu merge): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Satu walk-forward TSMOM dijalankan (T000016): BELUM LAYAK. GARCH dan meta-labeling belum dinilai pada data asli. Tier 2 sampai 5 baru dikatalogkan |
+| M9 | Method Library tier 1, lalu tier berikutnya | Tier 1 selesai di PR #32 (menunggu merge): katalog 17 metode di 5 tier, sub-tab Metode, strategi `tsmom`, triple barrier + meta-label + purged k-fold, GARCH(1,1). Satu walk-forward TSMOM dijalankan (T000016): BELUM LAYAK. GARCH dan meta-labeling belum dinilai pada data asli. Tier 2 sampai 5 baru dikatalogkan |
 
 ## Yang sudah ada (jangan ditulis ulang)
 
@@ -1483,7 +1483,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    supaya ada perbandingan yang setara (menambah hitungan pengujian); (w) arsip trade dan kurva modal mau
    disimpan per nomor catatan atau tidak, supaya Detail bisa menampilkan chart; (x) berikutnya M9 (Method
    Library), tab Risk dan Monte Carlo, atau sisa M7 (tampilan ML).
-17. M9 tier 1 (30 Des 2026): pemilik review dan merge PR M9 (satu PR ke `main`, memuat juga skor komposit).
+17. M9 tier 1 (30 Des 2026): pemilik review dan merge PR #32 (satu PR ke `main`, memuat juga skor komposit).
    Di mesin sendiri: `git pull`, `reflex run`, buka `/terminal/strategy_n_risk`, lihat kolom Peringkat dan
    Skor di Daftar, lalu sub-tab Metode. Pertanyaan: (y) bobot dan rumus skor komposit sudah sesuai atau mau
    diubah; (z) strategi dengan kurang dari 30 trade tanpa nomor peringkat sudah sesuai, atau cukup peringatan;
