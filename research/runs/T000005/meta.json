@@ -8,10 +8,12 @@
   "total_cost": 325.21413824812896,
   "net_return_pct": -5.766459117927136,
   "touches_holdout": false,
-  "schema_version": 1,
+  "data_start": "2024-01-01 00:00",
+  "data_end": "2026-05-01 00:00",
+  "schema_version": 2,
   "sha256": {
     "trades.parquet": "182b0235abbb581176f9238753b9b26f90746ada389e2f16497f1b7b7e69f4ce",
     "equity.parquet": "a045c49a6263af442080dc2bfb73d19db077d1135083dfca7a98021833b5a6dd"
   },
-  "created_at": "2026-12-30T05:24:52+00:00"
+  "created_at": "2026-12-30T05:39:52+00:00"
 }
