@@ -110,7 +110,11 @@ def _toolbar() -> rx.Component:
             rx.flex(
                 _health_badge(),
                 rx.cond(S.Synthetic, _badge("Candle BUATAN (demo), bukan data pasar", "orange")),
-                _badge("Akun tiruan: tidak ada order ke bursa", "gray"),
+                rx.cond(
+                    S.Account["testnet"] == "1",
+                    _badge("Testnet: order uang mainan ke Binance Demo Trading", "amber"),
+                    _badge("Akun tiruan: tidak ada order ke bursa", "gray"),
+                ),
                 rx.cond(S.Kill_File, _badge("KILL aktif: order baru ditolak", "orange")),
                 align="center",
                 spacing="2",
@@ -242,6 +246,35 @@ def _account_card() -> rx.Component:
         _row("Hasil bersih trade", a["net_pnl"], "Jumlah untung rugi trade tertutup setelah biaya."),
         _row("Order ditolak", a["rejections"]),
         _note("Angka akun tiruan. Belum tentu sama dengan hasil nyata dan bukan bukti strategi menguntungkan."),
+        rx.cond(
+            a["testnet"] == "1",
+            rx.fragment(
+                _section("Order testnet (uang mainan)"),
+                _row(
+                    "Keadaan",
+                    a["exchange_state"],
+                    "Kegunaan: menguji pipa order (tanda tangan, kirim, isi, cocokkan posisi) di Binance Demo "
+                    "Trading. Bila berhenti, order pembuka tidak dikirim lagi; order penutup tetap dikirim.",
+                ),
+                _row(
+                    "Posisi",
+                    a["exchange_position"],
+                    "Catatan sesi = posisi akibat order sesi ini. Harus sama dengan posisi di akun testnet. Bila "
+                    "tidak cocok, sesi berhenti membuka posisi dan file KILL dibuat.",
+                ),
+                _row("Order", a["exchange_orders"], "Tidak dikirim = kejadian basi atau cermin sedang berhenti."),
+                _row(
+                    "Selisih harga isi",
+                    a["exchange_slip"],
+                    "Rata-rata selisih harga isi testnet dari harga acuan akun tiruan; positif = lebih buruk. "
+                    "Memuat pergerakan harga selama jeda kirim, jadi bukan ukuran kualitas eksekusi.",
+                ),
+                _note(
+                    "Order dikirim setelah candle dasar tutup, jadi terlambat sekitar satu candle dasar dari harga "
+                    "akun tiruan. Tidak ada order stop di bursa: bila program mati, posisi testnet tetap terbuka."
+                ),
+            ),
+        ),
     )
 
 
@@ -542,7 +575,8 @@ def _usage() -> rx.Component:
             line(
                 "Batasan",
                 _note(
-                    "Akun tiruan: tidak ada order ke bursa, tanpa antrean, funding tidak dihitung. Timeframe "
+                    "Akun tiruan: tanpa antrean, funding tidak dihitung. Tidak ada order ke bursa, kecuali sesi "
+                    "`--mode testnet` yang mengirim order uang mainan ke Binance Demo Trading. Timeframe "
                     "chart di bawah timeframe sesi disusun dari candle 1 menit yang disimpan sesi, jadi riwayatnya "
                     "sepanjang simpanan itu. Halaman ini tidak memulai atau menghentikan sesi."
                 ),

@@ -2,8 +2,8 @@
 
 Kode: `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/`. Perintah: `scripts/run_live.py`.
 
-Tidak ada order sungguhan di bagian ini, dan tidak ada API key yang dibaca. Pengiriman order ke testnet
-(bagian 2) belum dibuat.
+Tidak ada order sungguhan di bagian ini. Mode `replay`, `paper`, `parity`, dan `demo` tidak membaca API key.
+Pengiriman order uang mainan ke testnet (bagian 2, mode `testnet`) dijelaskan di `docs/TESTNET.md`.
 
 ## Apa ini dan untuk apa
 
@@ -21,7 +21,10 @@ Kegunaannya:
 Yang TIDAK dilakukan: mencari atau membuktikan keuntungan. Akun paper tidak merasakan antrean order,
 likuiditas, atau funding. Hasil paper yang bagus bukan bukti strategi layak.
 
-## Empat mode
+## Lima mode
+
+Mode kelima, `testnet`, adalah sesi paper yang tiap masuk dan keluarnya juga dikirim sebagai order MARKET ke
+Binance Demo Trading. Panduannya terpisah: `docs/TESTNET.md`.
 
 Semua dari root repo. Angka aturan ukuran order (`--step`, `--min-qty`, `--min-notional`) diambil dari
 `python scripts/risk_check.py` di mesin sendiri.
@@ -154,7 +157,8 @@ Tiap sesi paper punya folder `runtime/live/<nama sesi>/` di root repo. Folder `r
 | `trades.jsonl` | Satu baris per trade tertutup, kolomnya sama dengan tabel trade backtest |
 | `journal.jsonl` | Buku harian: mulai, sinyal, order ditolak, masuk, keluar, kill switch, status stream, berhenti |
 | `live.json` | Denyut untuk chart live: candle strategi yang sedang berjalan (`forming`), candle dasar yang sedang berjalan (`forming_base`), ringkasan transaksi menit yang sedang berjalan (`forming_flow`) dan keadaan stream transaksi (`flow`), harga terakhir, ekuitas di harga itu, keadaan stream. Ditulis ulang tiap candle dasar tutup dan tiap detik. Hanya untuk ditampilkan; tidak dibaca saat `--resume` |
-| `KILL` | File kosong buatan pemilik (lihat bawah) |
+| `orders.jsonl` | Hanya di sesi testnet: catatan order yang dikirim ke Binance Demo Trading (niat, hasil, penolakan, pencocokan posisi). Dibaca saat `--resume` untuk membangun ulang catatan posisi. Rinciannya di `docs/TESTNET.md` |
+| `KILL` | File kosong buatan pemilik (lihat bawah). Di sesi testnet juga dibuat otomatis saat cermin order berhenti |
 
 Bila program mati di tengah penulisan, saat dilanjutkan baris `bars.jsonl` dan `trades.jsonl` yang lebih baru
 dari `state.json` dibuang lalu candle itu diproses ulang, sehingga tidak ada trade ganda. `journal.jsonl`
@@ -268,7 +272,8 @@ ditolak. Posisi terbuka tidak ditutup saat berhenti.
   naik tepat 1 (tidak terdokumentasi), jadi transaksi yang hilang di tengah satu koneksi tidak terdeteksi dari
   nomornya; layar menilainya dari cakupan volume terhadap kline.
 - Satu simbol, satu posisi, satu strategi per sesi.
-- Tidak ada mode LIVE. Order sungguhan butuh izin eksplisit pemilik dan belum ada kodenya.
+- Tidak ada mode LIVE. Order sungguhan butuh izin eksplisit pemilik dan belum ada kodenya. Mode `testnet`
+  hanya bisa menuju alamat Demo Trading.
 
 ## Tes
 
@@ -286,3 +291,5 @@ Di `_4_execution_n_paper_trade/tests/`, semuanya tanpa jaringan luar:
 - `test_session_view.py`: pembaca folder sesi untuk halaman Execution (lihat `docs/LIVE_UI.md`).
 - `test_trade_stream.py`, `test_trade_flow.py`, `test_demo_trades.py`: stream transaksi, penumpukan per menit,
   footprint per candle, dan transaksi buatan mode demo.
+- `test_exchange_mirror.py`, `test_testnet_cli.py`: cermin order testnet dan perintah `--mode testnet` dengan
+  bursa tiruan (lihat `docs/TESTNET.md`).

@@ -30,8 +30,9 @@ pip install -r requirements.txt -r requirements-dev.txt
 cp -n .env.example .env
 ```
 
-Riset dan grafik berjalan tanpa kunci API apa pun. `.env` baru diperlukan untuk
-eksekusi (pilar 4, belum dibuat). Gunakan kunci testnet terpisah untuk simulasi.
+Riset, grafik, dan sesi paper berjalan tanpa kunci API apa pun. Kunci hanya dipakai sesi testnet
+(`scripts/run_live.py --mode testnet`): kunci Binance Demo Trading yang terpisah dari akun asli, dibaca dari
+environment variable `BINANCE_TESTNET_API_KEY` dan `BINANCE_TESTNET_API_SECRET`. Tidak ada mode order sungguhan.
 Jangan pernah memasukkan `.env`, kunci API, atau token ke Git.
 
 ## Pemeriksaan dan cara menjalankan
@@ -78,5 +79,6 @@ Sesi harian dimulai pukul 08.00 WITA (00.00 UTC).
 - [Progres pengembangan](docs/PROGRESS.md)
 - [Binance: endpoint, batas pemakaian, dan pipeline data](docs/BINANCE.md)
 - [Live engine: replay, paper, demo](docs/LIVE_ENGINE.md)
+- [Sesi testnet: order uang mainan ke Binance Demo Trading](docs/TESTNET.md)
 - [Halaman Execution: chart live sesi paper](docs/LIVE_UI.md)
 - [Rancangan lima pilar dan kontrak data](docs/blueprint/)

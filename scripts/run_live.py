@@ -1,7 +1,9 @@
-"""Live engine Numora: replay candle tersimpan, sesi paper di data pasar langsung, atau cek paritas mesin.
+"""Live engine Numora: replay candle tersimpan, sesi paper di data pasar langsung, cek paritas mesin, atau sesi
+testnet (order uang mainan ke Binance Demo Trading).
 
-Tidak ada order sungguhan di mode mana pun, dan tidak butuh API key. Cara pakai (dari root repo); angka aturan
-bursa diambil dari `python scripts/risk_check.py` di mesin sendiri:
+Tidak ada order sungguhan di mode mana pun. Hanya mode testnet yang butuh kunci, dan itu kunci Demo Trading yang
+dibaca dari environment variable. Cara pakai (dari root repo); angka aturan bursa diambil dari
+`python scripts/risk_check.py` di mesin sendiri:
 
     # 1. Cek mesin: live engine harus menghasilkan trade yang sama persis dengan backtest.
     python scripts/run_live.py --mode parity --strategy donchian_breakout --tf 60 \\
@@ -15,6 +17,11 @@ bursa diambil dari `python scripts/risk_check.py` di mesin sendiri:
     # 3. Paper: data pasar langsung dari Binance, akun tiruan. Berhenti sendiri setelah 120 menit.
     python scripts/run_live.py --mode paper --session coba1 --strategy donchian_breakout --tf 15 \\
         --step 0.001 --min-qty 0.001 --min-notional 50 --max-minutes 120 --hypothesis "..."
+
+    # 4. Testnet: sesi paper yang tiap masuk dan keluarnya juga dikirim ke Binance Demo Trading (uang mainan).
+    #    Butuh BINANCE_TESTNET_API_KEY dan BINANCE_TESTNET_API_SECRET di environment. Panduan: docs/TESTNET.md.
+    python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_breakout --tf 15 \\
+        --max-minutes 120 --hypothesis "..."
 
 Penjelasan argumen: `python scripts/run_live.py --help`. Logikanya ada di
 `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/cli.py`. Cara membaca hasil: `docs/LIVE_ENGINE.md`.

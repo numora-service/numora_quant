@@ -1814,3 +1814,130 @@ def test_forming_minute_of_the_last_stored_minute_replaces_it_only_when_newer(fo
     )
     last = footprint_view(folder, chart_minutes=1)["footprints"][-1]
     assert last["open_time"] == start and last["buy_total"] == expected
+
+
+# ---------------------------------------------------------------------- bagian "Order testnet" (M6 bagian 2)
+def block(**changes):
+    base = {
+        "state": "ok",
+        "reason": "",
+        "held": "0.010",
+        "exchange": "0.010",
+        "checked_ms": T0,
+        "check_error": "",
+        "sent": 3,
+        "filled": 2,
+        "rejected": 1,
+        "unknown": 0,
+        "skipped": 4,
+        "slip_bps_mean": 1.25,
+        "delay_ms_mean": 1500.0,
+    }
+    return {**base, **changes}
+
+
+def test_exchange_fields_paper_biasa_tidak_menampilkan_bagian_testnet():
+    fields = sv.exchange_fields(None)
+    assert fields["testnet"] == ""
+    assert {key: value for key, value in fields.items() if key != "testnet"} == {
+        "exchange_state": "-",
+        "exchange_position": "-",
+        "exchange_orders": "-",
+        "exchange_slip": "-",
+    }
+    assert sv.exchange_fields("bukan blok")["testnet"] == ""
+
+
+def test_exchange_fields_testnet_tanpa_blok_menjelaskan_sebabnya():
+    fields = sv.exchange_fields(None, testnet=True)
+    assert fields["testnet"] == "1"
+    assert "--heartbeat-seconds 0" in fields["exchange_state"] and "orders.jsonl" in fields["exchange_state"]
+    assert fields["exchange_position"] == "-" and fields["exchange_orders"] == "-"
+
+
+def test_exchange_fields_blok_sehat():
+    fields = sv.exchange_fields(block())
+    assert fields["testnet"] == "1"  # blok exchange saja sudah cukup menandai sesi testnet
+    assert fields["exchange_state"].startswith("Aktif")
+    assert fields["exchange_position"] == (
+        f"Catatan sesi 0,010; akun testnet 0,010 (cocok), dicek {sv.wita(float(T0))}"
+    )
+    assert fields["exchange_orders"] == "3 dikirim, 2 terisi, 1 ditolak, 0 tidak diketahui, 4 tidak dikirim"
+    assert fields["exchange_slip"].startswith("+1,2") and "bps per order; jeda kirim" in fields["exchange_slip"]
+
+
+def test_exchange_fields_berhenti_membuka_posisi_menampilkan_alasan():
+    fields = sv.exchange_fields(block(state="halted", reason="Order tidak jelas nasibnya"))
+    assert fields["exchange_state"] == "BERHENTI membuka posisi. Order tidak jelas nasibnya"
+    assert sv.exchange_fields(block(state="halted", reason=""))["exchange_state"].endswith("tidak tercatat")
+
+
+@pytest.mark.parametrize(
+    ("held", "venue", "word"),
+    [("0", "0.000", "(cocok)"), ("-0.109", "-0.1090", "(cocok)"), ("0.010", "0.011", "(TIDAK COCOK)")],
+)
+def test_exchange_fields_posisi_dibandingkan_sebagai_desimal_persis(held, venue, word):
+    assert word in sv.exchange_fields(block(held=held, exchange=venue))["exchange_position"]
+
+
+def test_exchange_fields_akun_belum_dicek_dan_pengecekan_gagal():
+    unchecked = sv.exchange_fields(block(exchange=None))["exchange_position"]
+    assert unchecked == "Catatan sesi 0,010; akun testnet belum dicek"
+    failed = sv.exchange_fields(block(check_error="BinanceNetworkError"))["exchange_position"]
+    assert failed.endswith("Pengecekan terakhir gagal: bursa tidak bisa dihubungi")
+    assert "BinanceNetworkError" not in failed
+
+
+def test_exchange_fields_biaya_kosong_dan_tanpa_jeda():
+    assert sv.exchange_fields(block(slip_bps_mean=None))["exchange_slip"] == "-"
+    no_delay = sv.exchange_fields(block(delay_ms_mean=None))["exchange_slip"]
+    assert no_delay.endswith("bps per order") and "jeda" not in no_delay
+
+
+def test_exchange_fields_hitungan_rusak_menjadi_nol():
+    fields = sv.exchange_fields(block(sent="x", filled=None, rejected=True))
+    assert fields["exchange_orders"].startswith("0 dikirim, 0 terisi")
+
+
+def test_exchange_fields_sesi_tidak_berjalan_menyebut_keadaan_terakhir():
+    ok = sv.exchange_fields(block(), running=False)["exchange_state"]
+    assert ok.startswith("Sesi tidak berjalan") and "Keadaan terakhir" in ok and not ok.startswith("Aktif")
+    halted = sv.exchange_fields(block(state="halted", reason="KILL"), running=False)["exchange_state"]
+    assert halted == "Sesi tidak berjalan. Keadaan terakhir: BERHENTI membuka posisi. KILL"
+
+
+def test_blok_exchange_dari_live_json_sampai_ke_kartu_akun(folder):
+    set_live(folder, running=True, exchange=block())
+    view = sv.load_view(folder, now=beat_time(folder) + 1)
+    assert view["exchange"]["held"] == "0.010"
+    account = sv.display_fields(view)["account"]
+    assert account["testnet"] == "1" and account["exchange_state"].startswith("Aktif")
+    assert "(cocok)" in account["exchange_position"]
+
+
+def test_blok_exchange_bukan_dict_diabaikan_dan_sesi_paper_tetap_paper(folder):
+    set_live(folder, running=True, exchange="rusak")
+    view = sv.load_view(folder, now=beat_time(folder) + 1)
+    assert view["exchange"] is None and view["info"]["mode"] == "demo"
+    assert sv.display_fields(view)["account"]["testnet"] == ""
+
+
+def test_mode_testnet_dari_catatan_mulai_menandai_sesi_testnet(folder):
+    rows = lines_of(folder / "journal.jsonl")
+    for row in rows:
+        if row.get("type") == "start":
+            row["mode"] = "testnet"
+    (folder / "journal.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))
+    live.pop("exchange", None)
+    (folder / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    view = sv.load_view(folder, now=beat_time(folder) + 1)
+    assert view["info"]["mode"] == "testnet"
+    account = sv.display_fields(view)["account"]
+    assert account["testnet"] == "1" and "--heartbeat-seconds 0" in account["exchange_state"]
+
+
+def test_sesi_berhenti_menampilkan_keadaan_terakhir(folder):
+    set_live(folder, running=False, exchange=block())
+    view = sv.load_view(folder, now=beat_time(folder) + 10_000)
+    assert sv.display_fields(view)["account"]["exchange_state"].startswith("Sesi tidak berjalan")
