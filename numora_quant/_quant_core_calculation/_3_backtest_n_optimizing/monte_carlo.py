@@ -204,8 +204,8 @@ def _simulate_paths(
             k = min(block, horizon - t0)
             for p0 in range(0, n_paths, piece):
                 p1 = min(p0 + piece, n_paths)
-                starts = rng.integers(0, n, size=p1 - p0)
-                index = (starts[:, None] + offsets[:k]) % n
+                first = rng.integers(0, n, size=p1 - p0)
+                index = (first[:, None] + offsets[:k]) % n
                 _process(r[index], equity, state, slice(p0, p1), t0)
     final = (equity[:, -1] - 1.0) * 100.0
     return equity, final, state.max_dd * 100.0, state.best
