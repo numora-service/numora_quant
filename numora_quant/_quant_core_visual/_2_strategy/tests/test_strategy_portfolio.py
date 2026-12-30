@@ -17,7 +17,7 @@ def test_portfolio_state(tmp_path, monkeypatch):
     monkeypatch.setattr(stv, "build_catalog", lambda: initial)
     state = Strategy_State(_reflex_internal_init=True)
     state.on_load()
-    assert SUB_TABS == ["Daftar", "Detail", "Bandingkan", "Metode", "Portofolio"]
+    assert SUB_TABS == ["Daftar", "Detail", "Simulasi", "Bandingkan", "Metode", "Portofolio"]
     assert not state.Portfolio_Ready
     state.set_sub_tab("Portofolio")
     assert state.Portfolio_Ready and state.Portfolio_Choices

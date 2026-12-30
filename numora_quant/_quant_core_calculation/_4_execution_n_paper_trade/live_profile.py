@@ -15,6 +15,12 @@ Batasan yang perlu diketahui pembaca chart:
 - Warna bull dan bear mengikuti arah candle dasar (tutup di atas buka = bull), bukan pembeli atau penjual agresif.
 - TPO dihitung dengan blok 30 menit mengikuti jam (aturan `segment_block_minutes` untuk segmen sehari).
 - Hanya untuk ditampilkan. Engine tidak pernah membaca hasil modul ini untuk mengambil keputusan.
+
+`range_profile` menghitung profil untuk rentang waktu bebas (dipakai profil rentang di chart simulasi, yang
+ditarik dengan mouse). Rentang sampai 24 jam dihitung `Segmented_TPO` sebagai satu segmen. Rentang yang lebih
+panjang dipotong per 24 jam dari awal rentang, tiap potong dihitung `Segmented_TPO`, lalu volume dan TPO tiap
+baris harga DIJUMLAHKAN (profil gabungan). POC gabungan = baris terbesar, dan value area gabungan dihitung
+`Generate_Value_Area`, fungsi yang sama dengan yang dipakai rumus harian.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from typing import Any
 
 import pandas as pd
 
-from .._1_data_n_research.features._tpo_compute import Segmented_TPO
+from .._1_data_n_research.features._tpo_compute import Generate_Value_Area, Segmented_TPO
 from .._1_data_n_research.features.price_level import get_row_size
 
 DAY_MS = 86_400_000
@@ -34,6 +40,7 @@ DEFAULT_TICKS_PER_ROW = 200
 DEFAULT_VA_PERCENT = 70
 MAX_DAYS = 31  # paling banyak sekian hari terakhir yang dihitung dan dikirim ke layar
 MAX_ROWS_PER_DAY = 800  # baris harga per hari; lebih dari ini hitungan lambat dan gambarnya tidak terbaca
+MAX_RANGE_DAYS = 31  # profil rentang paling panjang; lebih dari ini hitungan lambat
 BLOCK_SIZE = "30m"
 _CACHE_MAX = 96
 
@@ -236,15 +243,118 @@ def day_profiles(
     return out
 
 
+def _merge(parts: list[Row], size: int, va_percent: int) -> Row:
+    """Gabungkan profil beberapa potong 24 jam: volume dan TPO tiap baris harga dijumlahkan."""
+    tpo: dict[int, int] = {}
+    vp: dict[int, float] = {}
+    bull: dict[int, float] = {}
+    bear: dict[int, float] = {}
+    for part in parts:
+        for index, price in enumerate(part["prices"]):
+            key = int(round(price))
+            tpo[key] = tpo.get(key, 0) + part["tpo"][index]
+            vp[key] = vp.get(key, 0.0) + part["vp"][index]
+            bull[key] = bull.get(key, 0.0) + part["vp_bull"][index]
+            bear[key] = bear.get(key, 0.0) + part["vp_bear"][index]
+    prices = sorted(tpo)
+    high = max(part["high"] for part in parts)
+    low = min(part["low"] for part in parts)
+    middle = (high + low) / 2.0
+
+    def area(values: Mapping[Any, Any]) -> tuple[float, float, float]:
+        # Seri: baris yang paling dekat ke tengah rentang, lalu yang lebih rendah (aturan POC `Ultra_TPO`).
+        top = max(values.values())
+        poc = min((price for price in prices if values[price] == top), key=lambda price: (abs(price - middle), price))
+        vah, val = Generate_Value_Area(dict(values), size, va_percent, poc)
+        return float(poc), float(vah), float(val)
+
+    tpo_poc, tpo_vah, tpo_val = area(tpo)
+    vp_poc, vp_vah, vp_val = area(vp)
+    return {
+        "prices": [float(price) for price in prices],
+        "tpo": [tpo[price] for price in prices],
+        "vp": [round(vp[price], 6) for price in prices],
+        "vp_bull": [round(bull[price], 6) for price in prices],
+        "vp_bear": [round(bear[price], 6) for price in prices],
+        "tpo_poc": tpo_poc,
+        "tpo_vah": tpo_vah,
+        "tpo_val": tpo_val,
+        "vp_poc": vp_poc,
+        "vp_vah": vp_vah,
+        "vp_val": vp_val,
+        "high": float(high),
+        "low": float(low),
+    }
+
+
+def range_profile(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    symbol: str,
+    start_ms: int,
+    end_ms: int,
+    ticks_per_row: int = DEFAULT_TICKS_PER_ROW,
+    va_percent: int = DEFAULT_VA_PERCENT,
+    base_ms: int = 60_000,
+) -> Row | None:
+    """Volume Profile dan TPO untuk rentang waktu bebas `[start_ms, end_ms)`. None bila candle dasarnya kurang dari 2.
+
+    Isi hasilnya sama dengan satu hari dari `day_profiles` (`prices`, `tpo`, `vp`, `vp_bull`, `vp_bear`, level),
+    ditambah `first_ms`, `last_ms`, `bars`, `partial` (ada candle dasar yang hilang di dalam rentang), dan `parts`
+    (jumlah potong 24 jam yang digabung; 1 = dihitung sebagai satu segmen seperti profil harian).
+
+    Raises:
+        ProfileError: Pengaturan tidak bisa dipakai, rentang terbalik, atau lebih panjang dari `MAX_RANGE_DAYS`.
+    """
+    if isinstance(va_percent, bool) or not isinstance(va_percent, int) or not 1 <= va_percent <= 100:
+        raise ProfileError("Value area harus bilangan bulat 1 sampai 100 persen.")
+    if end_ms <= start_ms:
+        raise ProfileError("Akhir rentang harus sesudah awalnya.")
+    if end_ms - start_ms > MAX_RANGE_DAYS * DAY_MS:
+        raise ProfileError(f"Rentang profil paling panjang {MAX_RANGE_DAYS} hari.")
+    size = row_size(symbol, ticks_per_row)
+    members = [row for row in clean_base_cached(rows) if start_ms <= row["open_time"] < end_ms]
+    if len(members) < 2:
+        return None
+    parts: list[Row] = []
+    for chunk_start in range(start_ms, end_ms, DAY_MS):
+        chunk = [row for row in members if chunk_start <= row["open_time"] < chunk_start + DAY_MS]
+        body = _compute_day(chunk, symbol, ticks_per_row, va_percent, size)
+        if body is not None:
+            parts.append(body)
+    if not parts:
+        return None
+    body = parts[0] if len(parts) == 1 else _merge(parts, size, va_percent)
+    if (body["high"] - body["low"]) / size > MAX_ROWS_PER_DAY:
+        raise ProfileError(
+            f"Tick per baris {ticks_per_row} terlalu kecil: rentang ini menjadi lebih dari {MAX_ROWS_PER_DAY} baris "
+            "harga. Perbesar angkanya."
+        )
+    first_ms, last_ms = members[0]["open_time"], members[-1]["open_time"]
+    expected = (last_ms - first_ms) // base_ms + 1
+    return {
+        "first_ms": first_ms,
+        "last_ms": last_ms,
+        "bars": len(members),
+        "partial": len(members) < expected,
+        "developing": False,
+        "row_size": size,
+        "parts": len(parts),
+        **body,
+    }
+
+
 __all__ = [
     "DAY_MS",
     "DEFAULT_TICKS_PER_ROW",
     "DEFAULT_VA_PERCENT",
     "MAX_DAYS",
+    "MAX_RANGE_DAYS",
     "MAX_ROWS_PER_DAY",
     "ProfileError",
     "clean_base",
     "clear_cache",
     "day_profiles",
+    "range_profile",
     "row_size",
 ]

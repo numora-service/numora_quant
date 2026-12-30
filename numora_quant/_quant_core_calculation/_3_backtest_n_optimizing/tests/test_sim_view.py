@@ -1,0 +1,449 @@
+"""Tes penyusun layar chart simulasi. Arsip dan candle buatan (2024), tanpa jaringan. Bukan uji strategi."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
+from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
+from numora_quant._quant_core_calculation._2_strategy.strategies import STRATEGY_REGISTRY
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import archive
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sv
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.bars import resample_minutes
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import TRADE_COLUMNS
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT
+
+from ._helpers import DAY, HOUR, MINUTE, T0, random_bars, raw_klines
+
+DAYS = 12
+RUN = "T000001"
+# (jam masuk sejak T0, jam keluar sejak T0, sisi, hasil bersih)
+PLAN = [(30, 34, "LONG", 12.0), (100, 101, "SHORT", -8.0), (150, 170, "LONG", -5.0), (250, 251, "SHORT", 20.0)]
+
+
+def record(**changes):
+    base = {
+        "id": RUN,
+        "strategy": "donchian_breakout",
+        "n_tests": 1,
+        "kind": "backtest",
+        "touches_holdout": False,
+        "symbol": "BTCUSDT",
+        "market": "futures",
+        "timeframe_minutes": 60,
+        "initial_equity": 10_000,
+        "n_trades": len(PLAN),
+        "total_cost": 8,
+        "verdict": "BELUM LAYAK",
+        "params": {"entry_period": 24, "exit_period": 12, "atr_period": 14, "atr_mult": 2.0},
+        "metrics": {"final_equity": 10_019, "net_return_pct": 0.19},
+        "risk": {"max_drawdown": 0.15, "max_consecutive_losses": 2},
+        "data_start": "2024-01-01 00:00",
+        "data_end": f"2024-01-{DAYS + 1:02d} 00:00",
+    }
+    return {**base, **changes}
+
+
+def make_trades():
+    trades = pd.DataFrame(0.0, columns=list(TRADE_COLUMNS), index=range(len(PLAN)))
+    trades["entry_time"] = [T0 + a * HOUR for a, _, _, _ in PLAN]
+    trades["signal_time"] = trades["entry_time"]
+    trades["exit_time"] = [T0 + b * HOUR + HOUR - 1 for _, b, _, _ in PLAN]
+    trades["side"] = [side for _, _, side, _ in PLAN]
+    trades["net_pnl"] = [net for _, _, _, net in PLAN]
+    trades["entry_price"] = 30_000.0
+    trades["exit_price"] = 30_100.0
+    trades["stop"] = 29_500.0
+    trades["take_profit"] = np.nan
+    trades["exit_reason"] = "STOP"
+    trades["bound_by"] = "RISK"
+    trades["bars_held"] = [b - a for a, b, _, _ in PLAN]
+    trades["fees"] = 1.5
+    trades["slippage_cost"] = 0.5
+    trades["r_multiple"] = [net / 10 for _, _, _, net in PLAN]
+    trades["equity_before"] = 10_000.0
+    return trades
+
+
+def save(root, rec, trades=None):
+    trades = make_trades() if trades is None else trades
+    equity = pd.DataFrame(
+        {"time_ms": trades["exit_time"], "equity": rec["initial_equity"] + trades["net_pnl"].cumsum()}
+    )
+    archive.save_run(root, rec, trades, equity)
+    return rec
+
+
+@pytest.fixture(scope="module")
+def minute_bars():
+    return random_bars(DAYS * 1440, seed=4, step=MINUTE, vol=0.0005)
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory, minute_bars):
+    root = tmp_path_factory.mktemp("store")
+    write_klines(root, rows_to_frame(raw_klines(minute_bars)), "BTCUSDT", "1m")
+    return root
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory):
+    root = tmp_path_factory.mktemp("runs")
+    return root, [save(root, record())]
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    sv.clear_cache()
+    yield
+    sv.clear_cache()
+
+
+def view(runs, store, **kwargs):
+    root, records = runs
+    kwargs.setdefault("bars", 60)
+    return sv.build(records, RUN, runs_root=root, data_dir=store, **kwargs)
+
+
+# ---------------------------------------------------------------------- daftar catatan
+def test_sources_list_only_archived_results_outside_the_holdout(runs, tmp_path):
+    root, records = runs
+    held = record(id="T000002", touches_holdout=True)
+    unmarked = {key: value for key, value in record(id="T000003").items() if key != "touches_holdout"}
+    inside = record(id="T000004", data_end="2026-06-01 00:00")  # berakhir di dalam holdout
+    no_archive = record(id="T000005")
+    other_kind = record(id="T000006", kind="catatan")
+    rows = sv.sources([*records, held, unmarked, inside, no_archive, other_kind, {"id": 7}], root)
+    assert [row["id"] for row in rows] == [RUN]
+    assert rows[0]["strategy"] == "donchian_breakout" and "4 trade" in rows[0]["label"]
+    assert sv.sources(records, tmp_path) == []  # folder arsip kosong
+
+
+def test_unknown_record_missing_archive_and_bad_inputs_are_refused_with_a_message(runs, store, tmp_path):
+    root, records = runs
+    with pytest.raises(sv.SimError, match="tidak ada di test tracker"):
+        sv.build(records, "T999999", runs_root=root, data_dir=store)
+    with pytest.raises(sv.SimError, match="--rearchive"):
+        sv.build(records, RUN, runs_root=tmp_path, data_dir=store)
+    for bad in (0, 5, True, 2.5, len(PLAN) + 1):
+        with pytest.raises(sv.SimError, match="Nomor trade"):
+            view(runs, store, trade_no=bad)
+    for bad in (sv.MIN_BARS - 1, sv.MAX_BARS + 1, "300", True):
+        with pytest.raises(sv.SimError, match="Jumlah candle"):
+            view(runs, store, bars=bad)
+    with pytest.raises(sv.SimError, match="timeframe"):
+        sv.build([record(timeframe_minutes="60")], RUN, runs_root=root, data_dir=store)
+    with pytest.raises(sv.SimError, match="tidak ada di store"):
+        sv.build(records, RUN, runs_root=root, data_dir=tmp_path)
+
+
+def test_a_record_inside_the_holdout_is_never_drawn(tmp_path, store):
+    start = pd.Timestamp(PROJECT_HOLDOUT.start_ms, unit="ms")
+    rec = record(
+        data_start=start.strftime("%Y-%m-%d %H:%M"), data_end=(start + pd.Timedelta(days=5)).strftime("%Y-%m-%d %H:%M")
+    )
+    with pytest.raises(sv.SimError, match="holdout"):
+        sv._span(rec)
+    # Catatan yang berakhir di dalam holdout dipotong tepat di awal holdout.
+    assert sv._span(record(data_end="2026-12-01 00:00")) == (T0, PROJECT_HOLDOUT.start_ms)
+    with pytest.raises(sv.SimError, match="holdout"):
+        sv._minutes("BTCUSDT", "futures", PROJECT_HOLDOUT.start_ms, PROJECT_HOLDOUT.start_ms + DAY, store)
+    with pytest.raises(sv.SimError, match="rentang data"):
+        sv._span(record(data_start=None))
+
+
+# ---------------------------------------------------------------------- jendela dan candle
+def test_window_centres_the_trade_and_stays_inside_the_record():
+    span = (T0, T0 + DAYS * DAY)
+    trade = {"entry_time": T0 + 150 * HOUR, "exit_time": T0 + 171 * HOUR - 1}
+    start, end = sv._window(trade, 60, HOUR, span)
+    assert end - start == 60 * HOUR and start % HOUR == 0
+    assert start <= trade["entry_time"] and trade["exit_time"] < end
+    assert sv._window({"entry_time": T0, "exit_time": T0 + HOUR}, 60, HOUR, span) == (T0, T0 + 60 * HOUR)
+    late = {"entry_time": span[1] - HOUR, "exit_time": span[1] - 1}
+    assert sv._window(late, 60, HOUR, span) == (span[1] - 60 * HOUR, span[1])
+    assert sv._window(late, 2000, HOUR, span) == (T0, span[1])  # catatan lebih pendek dari layar
+
+
+def test_candles_equal_the_resampled_store_and_nothing_after_the_window_is_sent(runs, store, minute_bars):
+    out = view(runs, store, trade_no=3)
+    payload = out["payload"]
+    assert out["total"] == len(PLAN) and out["trade_no"] == 3 and out["tf_ms"] == HOUR
+    candles = payload["candles"]
+    assert len(candles) == 60 == payload["visible_bars"]
+    times = [candle["time"] for candle in candles]
+    assert times == sorted(times) and np.diff(times).tolist() == [3600] * 59
+    assert out["start_ms"] == times[0] * 1000 and out["end_ms"] == times[-1] * 1000
+    frame = minute_bars.assign(taker_buy_base=0.5)
+    expected, dropped = resample_minutes(frame, 60)
+    assert dropped == 0
+    by_time = expected.set_index("open_time")
+    for candle in (candles[0], candles[31], candles[-1]):
+        row = by_time.loc[candle["time"] * 1000]
+        assert (candle["open"], candle["high"], candle["low"], candle["close"]) == pytest.approx(
+            (row["open"], row["high"], row["low"], row["close"])
+        )
+        assert candle["volume"] == pytest.approx(60.0)
+        assert candle["delta"] == pytest.approx(2 * 0.5 * 60 - 60.0)
+    assert payload["chart_seconds"] == 3600 and payload["tz_offset_seconds"] == 8 * 3600
+    assert payload["focus"] == 3 and payload["keep_view"] is True
+    assert payload["options"]["wheel"] is True and payload["options"]["trades"] is True
+    assert view(runs, store, trade_no=3, wheel=False)["payload"]["options"]["wheel"] is False
+
+
+def test_trades_in_the_window_become_boxes_markers_and_table_rows(runs, store):
+    out = view(runs, store, trade_no=3, bars=120)
+    payload = out["payload"]
+    boxes = {box["no"]: box for box in payload["trades"]}
+    assert set(boxes) == {2, 3}
+    assert boxes[3]["from"] == (T0 + 150 * HOUR) // 1000 and boxes[3]["to"] == (T0 + 170 * HOUR) // 1000
+    assert boxes[3]["side"] == "LONG" and boxes[3]["win"] is False and boxes[2]["side"] == "SHORT"
+    assert boxes[3]["stop"] == 29_500.0 and boxes[3]["take_profit"] is None
+    assert not boxes[3]["open_left"] and not boxes[3]["open_right"]
+    assert "-5,00 USDT" in boxes[3]["text"] and "Trade #3 LONG" in boxes[3]["info"]
+    kinds = [(mark["kind"], mark["text"]) for mark in payload["markers"]]
+    assert ("entry", "#3") in kinds and ("entry", "#2") in kinds
+    assert sum(kind == "exit" for kind, _ in kinds) == 2
+    rows = out["rows"]
+    assert [row["no"] for row in rows] == ["2", "3"] and [row["selected"] for row in rows] == ["0", "1"]
+    assert rows[1]["entry_time"] == "2024-01-07 14:00" and rows[1]["cost"] == "2,00" and rows[1]["fold"] == stv.EMPTY
+    head = out["head"]
+    assert head["trade"] == "#3 LONG" and head["trades_window"] == "2 dari 4" and head["net_window"] == "-13,00 USDT"
+    assert head["verdict"] == "BELUM LAYAK" and head["net_total"] == "+0,19%" and head["candles"] == "120"
+    assert "fee 1,50" in head["trade_cost"] and head["trade_fold"] == stv.EMPTY
+
+
+def test_a_trade_cut_by_the_window_edge_is_marked_open(runs, store):
+    rows = sv._trade_rows(
+        make_trades().assign(no=range(1, 5)),
+        T0 + 160 * HOUR,
+        T0 + 220 * HOUR,
+        HOUR,
+        [T0 + hour * HOUR for hour in range(160, 220)],
+    )
+    (box,) = sv._boxes(rows)
+    assert box["no"] == 3 and box["open_left"] and not box["open_right"]
+    assert [mark["kind"] for mark in sv._markers(rows)] == ["exit"]
+    assert sv._trade_rows(make_trades().assign(no=range(1, 5)), T0, T0 + HOUR, HOUR, []) == []
+
+
+def test_trade_at_reads_the_date_as_wita(runs):
+    root, records = runs
+    assert sv.trade_at(records, RUN, "2024-01-01", root) == 1
+    assert sv.trade_at(records, RUN, "2024-01-05 12:00", root) == 2  # 100 jam sejak 08.00 WITA 1 Jan = 5 Jan 12.00
+    assert sv.trade_at(records, RUN, "2024-01-05 12:01", root) == 3
+    with pytest.raises(sv.SimError, match="YYYY-MM-DD"):
+        sv.trade_at(records, RUN, "5 Januari", root)
+    with pytest.raises(sv.SimError, match="YYYY-MM-DD"):
+        sv.trade_at(records, RUN, None, root)
+    with pytest.raises(sv.SimError, match="Tidak ada trade"):
+        sv.trade_at(records, RUN, "2025-01-01", root)
+
+
+# ---------------------------------------------------------------------- indikator terpasang
+def test_default_active_and_new_item_rules():
+    active = sv.default_active("donchian_breakout")
+    assert [item["key"] for item in active] == ["strategy", "volume", "vp"]
+    assert [item["id"] for item in active] == ["i1", "i2", "i3"] and all(item["visible"] for item in active)
+    assert [item["key"] for item in sv.default_active("random_entry")] == ["volume", "vp"]
+    assert [item["key"] for item in sv.default_active("tidak_terdaftar")] == ["volume", "vp"]
+    with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
+        sv.new_item("vp", active)
+    first = sv.new_item("ema", active, {"period": "50"})
+    assert first == {"id": "i4", "key": "ema", "params": {"period": 50}, "visible": True}
+    second = sv.new_item("ema", [active[0], active[2], first])  # nomor yang kosong dipakai lagi
+    assert second["id"] == "i2"
+    with pytest.raises(ci.IndicatorError):
+        sv.new_item("ema", active, {"period": "0"})
+    with pytest.raises(ci.IndicatorError):
+        sv.new_item("tidak_ada", active)
+
+
+def test_with_params_edit_fields_and_about():
+    active = [sv.new_item("bollinger", [])]
+    changed = sv.with_params(active, "i1", {"period": "30", "num_dev": "2,5"})
+    assert changed[0]["params"] == {"period": 30, "num_dev": 2.5} and active[0]["params"]["period"] == 20
+    assert sv.with_params(active, "i9", {"period": "30"}) == active
+    with pytest.raises(ci.IndicatorError):
+        sv.with_params(active, "i1", {"period": "abc"})
+    fields = {field["key"]: field for field in sv.edit_fields(changed[0])}
+    assert fields["period"]["value"] == "30" and fields["num_dev"]["value"] == "2,5"
+    assert fields["period"]["label"] and fields["period"]["kind"] == ci.INT
+    switches = {field["key"]: field["value"] for field in sv.edit_fields(sv.new_item("range", []))}
+    assert switches["vp"] in {"0", "1"} and set(switches) >= {"vp", "tpo", "levels", "ticks_per_row", "va_percent"}
+    about = sv.about("vp")
+    assert set(about) == {"name", "use", "read", "limits"} and all(about.values())
+    with pytest.raises(ci.IndicatorError):
+        sv.about("tidak_ada")
+
+
+def test_place_range_adds_moves_and_refuses():
+    active = sv.default_active("donchian_breakout")
+    placed = sv.place_range(active, "", T0, T0 + 5 * HOUR)
+    assert len(placed) == len(active) + 1 and len(active) == 3
+    fresh = placed[-1]
+    assert fresh["key"] == "range" and fresh["params"]["from_ms"] == T0 and fresh["params"]["to_ms"] == T0 + 5 * HOUR
+    edited = sv.with_params(placed, fresh["id"], {"va_percent": "60"})
+    assert edited[-1]["params"]["va_percent"] == 60 and edited[-1]["params"]["from_ms"] == T0  # rentang tidak hilang
+    moved = sv.place_range(edited, fresh["id"], T0 + HOUR, T0 + 9 * HOUR)
+    assert moved[-1]["params"]["to_ms"] == T0 + 9 * HOUR and moved[-1]["params"]["va_percent"] == 60
+    for start, end in ((T0, T0), (T0 + HOUR, T0), (float(T0), T0 + HOUR), (True, T0), ("a", "b")):
+        with pytest.raises(ci.IndicatorError):
+            sv.place_range(active, "", start, end)
+    with pytest.raises(ci.IndicatorError, match="tidak terpasang"):
+        sv.place_range(active, "i2", T0, T0 + HOUR)  # i2 = volume, bukan profil rentang
+    full = active
+    for index in range(sv.MAX_RANGES):
+        full = sv.place_range(full, None, T0 + index * HOUR, T0 + (index + 2) * HOUR)
+    with pytest.raises(ci.IndicatorError, match="Paling banyak"):
+        sv.place_range(full, "", T0, T0 + HOUR)
+
+
+# ---------------------------------------------------------------------- isi chart
+def test_legend_panes_and_hidden_indicators(runs, store):
+    active = sv.default_active("donchian_breakout")
+    for key in ("ema", "rsi", "delta", "atr"):
+        active.append(sv.new_item(key, active))
+    out = view(runs, store, trade_no=3, active=active)
+    payload, legend = out["payload"], out["legend"]
+    assert [row["key"] for row in legend] == ["strategy", "volume", "vp", "ema", "rsi", "delta", "atr"]
+    assert legend[0]["title"] == "Garis strategi donchian_breakout" and legend[0]["settings"] is False
+    assert legend[3]["title"] == "EMA 20" and legend[3]["settings"] is True
+    assert payload["options"]["volume"] and payload["options"]["delta"] and payload["options"]["vp"]
+    groups = {row["group"]: row["pane"] for row in payload["overlays"]}
+    assert groups[active[0]["id"]] == 0 and groups[active[3]["id"]] == 0
+    assert groups[active[4]["id"]] == 2 and groups[active[6]["id"]] == 3  # panel 1 = delta
+    rsi = next(row for row in payload["overlays"] if row["group"] == active[4]["id"])
+    assert rsi["title"] == "RSI 14" and [level["price"] for level in rsi["levels"]]
+    assert all(len(row["data"]) == 60 for row in payload["overlays"])
+    assert len(payload["profiles"]) >= 2 and all(entry["show"]["vp"] for entry in payload["profiles"])
+
+    hidden = [dict(item, visible=item["key"] not in {"rsi", "delta", "vp", "strategy"}) for item in active]
+    quiet = view(runs, store, trade_no=3, active=hidden)
+    quiet_groups = {row["group"]: row["pane"] for row in quiet["payload"]["overlays"]}
+    assert set(quiet_groups) == {active[3]["id"], active[6]["id"]} and quiet_groups[active[6]["id"]] == 1
+    assert not quiet["payload"]["options"]["delta"] and not quiet["payload"]["profiles"]
+    assert [row["visible"] for row in quiet["legend"]] == [False, True, False, True, False, False, True]
+    assert quiet["payload"]["key"] != payload["key"] and quiet["payload"]["view_key"] == payload["view_key"]
+
+
+def test_indicator_lines_equal_the_catalog_on_all_history_and_do_not_depend_on_the_window(runs, store, minute_bars):
+    active = [sv.new_item("ema", [], {"period": "20"})]
+    out = view(runs, store, trade_no=3, active=active)
+    (line,) = out["payload"]["overlays"]
+    frame, _ = resample_minutes(minute_bars.assign(taker_buy_base=0.5), 60)
+    expected = frame["close"].ewm(span=20, adjust=False).mean()
+    by_time = dict(zip(frame["open_time"] // 1000, expected, strict=True))
+    for point in (line["data"][0], line["data"][-1]):
+        assert point["value"] == pytest.approx(by_time[point["time"]], rel=1e-3)  # pemanasan cukup panjang
+    wider = view(runs, store, trade_no=3, active=active, bars=120)["payload"]["overlays"][0]["data"]
+    wide = {point["time"]: point["value"] for point in wider}
+    assert all(wide[point["time"]] == pytest.approx(point["value"], rel=1e-3) for point in line["data"])
+
+
+def test_strategy_lines_use_the_recorded_parameters(runs, store, minute_bars):
+    active = sv.default_active("donchian_breakout")[:1]
+    out = view(runs, store, trade_no=3, active=active)
+    lines = out["payload"]["overlays"]
+    assert [line["name"] for line in lines] == ["Masuk LONG", "Masuk SHORT", "Keluar LONG", "Keluar SHORT"]
+    assert [line["dashed"] for line in lines] == [False, False, True, True]
+    assert out["legend"][0]["detail"] == stv.params_text(record()["params"])
+    frame, _ = resample_minutes(minute_bars, 60)
+    upper = frame["high"].rolling(24).max().shift(1)
+    by_time = dict(zip(frame["open_time"] // 1000, upper, strict=True))
+    long_line = next(line for line in lines if line["name"].startswith("Masuk LONG"))
+    point = long_line["data"][30]
+    assert point["value"] == pytest.approx(by_time[point["time"]])
+
+    root, _ = runs
+    for changes, text in (
+        ({"strategy": "random_entry"}, "tidak punya garis"),
+        ({"strategy": "hilang"}, "tidak terdaftar"),
+        ({"params": {"entry_period": [24, 48]}}, "tidak tercatat"),
+    ):
+        other = sv.build([record(**changes)], RUN, bars=60, active=active, runs_root=root, data_dir=store)
+        assert not other["payload"]["overlays"] and text in other["legend"][0]["detail"]
+
+
+def test_walk_forward_lines_follow_the_fold_that_owns_each_candle(tmp_path, store):
+    folds = [
+        {"fold": 0, "test_start": "2024-01-01 00:00", "test_end": "2024-01-07 00:00", "params": {"entry_period": 24}},
+        {"fold": 1, "test_start": "2024-01-07 00:00", "test_end": "2024-01-13 00:00", "params": {"entry_period": 48}},
+    ]
+    rec = record(kind="walk_forward", folds=folds, params={"entry_period": [24, 48]})
+    spec = STRATEGY_REGISTRY["donchian_breakout"]
+    parsed = sv._fold_params(rec, spec.defaults)
+    assert [params["entry_period"] for _, _, _, params in parsed] == [24, 48]
+    trades = make_trades().assign(fold=[0, 0, 1, 1])
+    save(tmp_path, rec, trades)
+    out = sv.build(
+        [rec],
+        RUN,
+        trade_no=3,
+        bars=120,
+        active=sv.default_active(rec["strategy"])[:1],
+        runs_root=tmp_path,
+        data_dir=store,
+    )
+    assert out["head"]["trade_fold"] == "1" and out["rows"][0]["fold"] == "0"
+    assert "Parameter berganti" in " ".join([*out["notes"], out["legend"][0]["detail"]])
+    assert len(out["payload"]["overlays"]) == 4
+
+
+def test_range_profile_in_and_out_of_the_window(runs, store):
+    base = view(runs, store, trade_no=3)
+    first, last = base["start_ms"], base["end_ms"]
+    active = sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR)
+    out = view(runs, store, trade_no=3, active=active)
+    (entry,) = out["payload"]["ranges"]
+    assert entry["id"] == "i1" and entry["range"] is True and entry["from"] == (first + 5 * HOUR) // 1000
+    assert entry["to"] == (first + 16 * HOUR) // 1000 and entry["span"] == 12 * 3600
+    assert entry["show"] == {"vp": True, "tpo": False, "both": False, "levels": True}
+    assert len(entry["prices"]) == len(entry["vp"]) == len(entry["tpo"]) and sum(entry["vp"]) == pytest.approx(12 * 60)
+    assert entry["vp_val"] <= entry["vp_poc"] <= entry["vp_vah"]
+    assert "WITA" in out["legend"][0]["detail"] and "terpotong" not in out["legend"][0]["detail"]
+
+    long_range = sv.place_range([], "", first - 10 * HOUR, first + 40 * HOUR)
+    cut = view(runs, store, trade_no=3, active=long_range)
+    assert cut["payload"]["ranges"][0]["from"] == first // 1000
+    assert "terpotong tepi layar" in cut["legend"][0]["detail"] and "gabungan 2 potong" in cut["legend"][0]["detail"]
+
+    away = sv.place_range([], "", last + 30 * HOUR, last + 40 * HOUR)
+    gone = view(runs, store, trade_no=3, active=away)
+    assert gone["payload"]["ranges"] == [] and "di luar layar" in gone["legend"][0]["detail"]
+
+    hidden = [dict(active[0], visible=False)]
+    assert view(runs, store, trade_no=3, active=hidden)["payload"]["ranges"] == []
+
+    tiny = sv.with_params(active, "i1", {"ticks_per_row": "10"})
+    tiny[0]["params"]["ticks_per_row"] = 1  # di bawah batas mesin: pesannya sampai ke legenda, chart tetap jalan
+    refused = view(runs, store, trade_no=3, active=tiny)
+    assert refused["payload"]["ranges"][0].get("empty") is True and refused["legend"][0]["detail"]
+
+
+def test_daily_profiles_merge_when_vp_and_tpo_share_settings(runs, store):
+    both = [sv.new_item("vp", []), sv.new_item("tpo", [{"id": "i1"}])]
+    same = view(runs, store, trade_no=3, active=both)["payload"]
+    days = {entry["from"] for entry in same["profiles"]}
+    assert len(same["profiles"]) == len(days) and all(entry["show"]["both"] for entry in same["profiles"])
+    assert same["options"]["vp"] and same["options"]["tpo"]
+    split = sv.with_params(both, "i2", {"va_percent": "60"})
+    apart = view(runs, store, trade_no=3, active=split)["payload"]
+    assert len(apart["profiles"]) == 2 * len(days)
+    only_tpo = view(runs, store, trade_no=3, active=both[1:])["payload"]
+    assert only_tpo["options"]["tpo"] and not only_tpo["options"]["vp"]
+    broken = [dict(both[0], params={**both[0]["params"], "ticks_per_row": 1})]
+    out = view(runs, store, trade_no=3, active=broken)
+    assert not out["payload"]["profiles"] and any("Profil harian tidak digambar" in note for note in out["notes"])
+
+
+def test_caches_are_bounded_and_cleared(runs, store):
+    view(runs, store, trade_no=1)
+    view(runs, store, trade_no=4)
+    assert sv._RUNS and sv._MINUTES and len(sv._MINUTES) <= sv._MINUTES_MAX
+    sv.clear_cache()
+    assert not sv._RUNS and not sv._MINUTES
+    assert "bukan pengujian" in sv.NOT_A_TEST.lower() and "aggTrades" in sv.NO_FOOTPRINT

@@ -88,6 +88,16 @@ def tsmom(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
     return out
 
 
+def tsmom_plots(bars: pd.DataFrame, params: Mapping[str, Any]) -> dict[str, pd.Series]:
+    """Garis pembanding TSMOM: close `lookback` candle sebelumnya.
+
+    Momentum positif persis saat close candle ini di atas garis, negatif saat di bawahnya. Harga yang memotong
+    garis ke atas = sinyal LONG, ke bawah = sinyal SHORT (bila ATR sudah ada).
+    """
+    lookback = int(params["lookback"])
+    return {f"Close {lookback} candle lalu": bars["close"].astype(float).shift(lookback)}
+
+
 TSMOM = register_strategy(
     StrategySpec(
         name="tsmom",
@@ -96,5 +106,6 @@ TSMOM = register_strategy(
         description="Ikut arah return aset itu sendiri selama N candle terakhir (time series momentum).",
         note="Metode tier 1 Method Library. Setelah terkena stop, tidak masuk lagi sampai momentum berbalik.",
         min_history=history_needed,
+        plots=tsmom_plots,
     )
 )
