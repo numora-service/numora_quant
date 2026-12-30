@@ -53,6 +53,26 @@ def equity_figure(data: dict[str, Any]) -> go.Figure:
     return _style(fig)
 
 
+def portfolio_figure(data: dict[str, list[Any]]) -> go.Figure:
+    """Kurva gabungan mulai dari indeks 100, hanya untuk periode setelah penentuan bobot."""
+    fig = go.Figure()
+    if data:
+        fig.add_trace(
+            go.Scatter(
+                x=data["time"],
+                y=data["index"],
+                name="Indeks modal",
+                mode="lines",
+                line=dict(color=INK, width=1.8),
+                hovertemplate="Indeks %{y:,.2f}<extra></extra>",
+            )
+        )
+        fig.add_hline(y=100, line_dash="dot", line_color="rgba(255,255,255,0.45)")
+        fig.update_xaxes(type="date", title_text="Waktu (WITA)", hoverformat="%d/%m/%Y %H:%M WITA")
+        fig.update_yaxes(title_text="Indeks modal")
+    return _style(fig)
+
+
 def fan_figure(data: dict[str, list[float]]) -> go.Figure:
     """Dua pita persentil dan garis urutan asli pada nomor trade yang sama."""
     fig = go.Figure()

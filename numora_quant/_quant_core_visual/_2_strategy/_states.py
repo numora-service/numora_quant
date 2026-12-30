@@ -16,10 +16,12 @@ import reflex as rx
 from numora_quant._quant_core_calculation._2_strategy.methods import catalog as mcat
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import risk_view as rv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.portfolio import METHODS
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.portfolio_view import portfolio_view
 
-from ._risk_charts import equity_figure, fan_figure
+from ._risk_charts import equity_figure, fan_figure, portfolio_figure
 
-SUB_TABS = ["Daftar", "Detail", "Bandingkan", "Metode"]
+SUB_TABS = ["Daftar", "Detail", "Bandingkan", "Metode", "Portofolio"]
 
 
 class Strategy_State(rx.State):
@@ -75,6 +77,42 @@ class Strategy_State(rx.State):
     Risk_Probabilities: list[dict[str, str]] = []
     _fan_data: dict[str, list[float]] = {}
     _revision: int = 0
+
+    Portfolio_Method: str = "equal"
+    Portfolio_Choices: bool = False
+    Portfolio_Ready: bool = False
+    Portfolio_Message: str = ""
+    Portfolio_Excluded: list[dict[str, str]] = []
+    Portfolio_Rows: list[dict[str, str]] = []
+    Portfolio_Summary: dict[str, str] = {}
+    Portfolio_Warnings: list[str] = []
+    _portfolio_curve: dict[str, list[Any]] = {}
+
+    @rx.var
+    def Portfolio_Figure(self) -> go.Figure:
+        """Indeks modal gabungan. Grafik kosong tidak dipasang di layar."""
+        return portfolio_figure(self._portfolio_curve)
+
+    def _show_portfolio(self) -> None:
+        """Hanya baca arsip bila sub-tab aktif. Hapus hasil lama bila pilihan tidak lagi sah."""
+        view: dict[str, Any] = {}
+        if self.Sub_Tab == "Portofolio" and self._catalog:
+            view = portfolio_view(self._catalog, self.Portfolio_Method)
+        self.Portfolio_Choices = view.get("can_choose", False)
+        self.Portfolio_Ready = view.get("available", False)
+        self.Portfolio_Message = view.get("message", "")
+        self.Portfolio_Excluded = view.get("excluded", [])
+        self.Portfolio_Rows = view.get("rows", [])
+        self.Portfolio_Summary = view.get("summary", {})
+        self.Portfolio_Warnings = view.get("warnings", [])
+        self._portfolio_curve = view.get("curve", {})
+
+    @rx.event
+    def set_portfolio_method(self, method: str) -> None:
+        """Ubah bobot tanpa memilih ulang strategi berdasarkan hasilnya."""
+        if self.Sub_Tab == "Portofolio" and self.Portfolio_Choices and method in METHODS:
+            self.Portfolio_Method = method
+            self._show_portfolio()
 
     @rx.var
     def Equity_Figure(self) -> go.Figure:
@@ -164,6 +202,7 @@ class Strategy_State(rx.State):
         """Kosongkan semua tampilan. Hitungan parsial atau angka lama tidak pernah dibiarkan di layar."""
         self.Error = message
         self._catalog = {}
+        self._show_portfolio()
         self.Names, self.Rows, self.Summary = [], [], {}
         self.Selected = self.Left = self.Right = ""
         empty = stv.detail({}, "")
@@ -234,6 +273,7 @@ class Strategy_State(rx.State):
             return
         self.Error = ""
         self._catalog = catalog
+        self._show_portfolio()
         self._reset_risk()
         self.Names, self.Summary, self.Rows = found, summary, rows
         if self.Selected not in self.Names:
@@ -262,6 +302,7 @@ class Strategy_State(rx.State):
         if value in SUB_TABS:
             self.Sub_Tab = value
             self._show_equity()
+            self._show_portfolio()
 
     @rx.event
     def select(self, name: str):

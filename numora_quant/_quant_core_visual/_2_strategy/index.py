@@ -13,6 +13,7 @@ from numora_quant._components.template.terminal_template import terminal_templat
 from numora_quant._quant_core_calculation._2_strategy.methods import catalog as mcat
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.checklist import FAIL, PASS, VERDICT_OK, WARN
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.portfolio import METHODS
 
 from ._risk_charts import PLOT_CONFIG
 from ._states import SUB_TABS, Strategy_State
@@ -739,6 +740,111 @@ def _usage() -> rx.Component:
     )
 
 
+def _portfolio_tab() -> rx.Component:
+    """Pisahkan alasan tidak ikut dari hasil gabungan. Jangan isi keadaan kosong dengan angka contoh."""
+
+    def excluded(row: Any) -> rx.Component:
+        return rx.table.row(rx.table.cell(row["name"]), rx.table.cell(row["verdict"]), rx.table.cell(row["reason"]))
+
+    def allocation(row: Any) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["name"]),
+            rx.table.cell(row["id"]),
+            rx.table.cell(_share(row["weight"], row["weight_opacity"])),
+            rx.table.cell(_share(row["risk"], row["risk_opacity"])),
+            rx.table.cell(row["trades"]),
+            rx.table.cell(row["cost"]),
+        )
+
+    summary = S.Portfolio_Summary
+    return rx.vstack(
+        _card(
+            "Portofolio",
+            "layers",
+            rx.cond(S.Portfolio_Message != "", rx.text(S.Portfolio_Message, size="2", weight="medium")),
+            rx.cond(
+                S.Portfolio_Choices,
+                rx.segmented_control.root(
+                    *[rx.segmented_control.item(label, value=key) for key, label in METHODS.items()],
+                    value=S.Portfolio_Method,
+                    size="1",
+                    on_change=lambda v: S.set_portfolio_method(v),
+                ),
+            ),
+            _note(
+                "Bobot adalah bagian modal untuk tiap strategi. Sama rata membagi modal sama besar. HRP "
+                "mengelompokkan strategi yang bergerak mirip, lalu memberi bagian lebih kecil ke kelompok "
+                "yang lebih berisiko. Varians minimum mencari pembagian dengan gejolak gabungan terendah."
+            ),
+            _note(
+                "Bobot memakai masa lalu. Korelasi bisa berubah dan pembagian modal tidak membuat strategi "
+                "yang rugi menjadi untung."
+            ),
+        ),
+        rx.cond(
+            S.Portfolio_Ready,
+            rx.vstack(
+                _card(
+                    "Pembagian modal dan risiko",
+                    "scale",
+                    _note(
+                        "Bobot dan kontribusi risiko memakai 30 hari pertama yang lengkap untuk semua strategi. "
+                        "Kontribusi negatif berarti strategi meredam gejolak gabungan. Teks makin pekat berarti "
+                        "angka makin besar di kolomnya. Tanda - berarti tidak bisa dihitung."
+                    ),
+                    _note(
+                        "Jumlah trade dan biaya berasal dari seluruh catatan masing-masing, bukan transaksi "
+                        "portofolio. Hanya tanggal bersama yang dipakai untuk kurva."
+                    ),
+                    _table(
+                        ["Strategi", "Catatan", "Bobot", "Kontribusi risiko", "Trade", "Biaya (USDT)"],
+                        S.Portfolio_Rows,
+                        allocation,
+                        "Tidak ada pembobotan.",
+                    ),
+                    _row("Jumlah pengujian di tracker", summary["tests"]),
+                ),
+                _card(
+                    "Risiko dan kurva gabungan",
+                    "chart-line",
+                    rx.foreach(S.Portfolio_Warnings, lambda w: rx.text(w, size="2", color_scheme="amber")),
+                    _row("Periode setelah pembobotan", summary["period"]),
+                    _row("Hari yang dihitung", summary["days"]),
+                    _row("Volatilitas tahunan", summary["volatility"]),
+                    _row("Penurunan terdalam", summary["drawdown"]),
+                    _note(
+                        "Indeks mulai dari 100 setelah bobot ditetapkan. Volatilitas mengukur besar perubahan "
+                        "harian dalam skala setahun. Penurunan dihitung dari puncak sebelumnya, bukan dari 100."
+                    ),
+                    _note(
+                        "Strategi dipilih dengan putusan saat ini, bukan putusan di masa lalu. Ini ilustrasi "
+                        "historis dengan bobot dikembalikan setiap hari, tanpa biaya tambahan penyesuaian bobot."
+                    ),
+                    _plot(S.Portfolio_Figure),
+                ),
+                align="stretch",
+                width="100%",
+                spacing="3",
+            ),
+        ),
+        rx.cond(
+            S.Portfolio_Excluded.length() > 0,
+            _card(
+                "Strategi yang belum ikut",
+                "list-checks",
+                _note(
+                    "Baca alasan di kolom terakhir. Hanya hasil historis terbaru yang diperiksa, bukan yang "
+                    "terbaik. Tanda - berarti putusan tidak tersedia atau hasil tidak boleh ditampilkan."
+                ),
+                _table(["Strategi", "Putusan", "Alasan tidak ikut"], S.Portfolio_Excluded, excluded, "Tidak ada."),
+            ),
+        ),
+        align="stretch",
+        width="100%",
+        spacing="3",
+    )
+
+
 def _panel_strategy() -> rx.Component:
     return rx.vstack(
         rx.cond(
@@ -758,6 +864,7 @@ def _panel_strategy() -> rx.Component:
                         value=S.Sub_Tab,
                         size="1",
                         on_change=lambda v: Strategy_State.set_sub_tab(v),
+                        flex_shrink="0",
                     ),
                     rx.icon_button(
                         rx.icon("refresh-cw", size=13),
@@ -768,6 +875,8 @@ def _panel_strategy() -> rx.Component:
                     ),
                     align="center",
                     spacing="2",
+                    max_width="100%",
+                    overflow_x="auto",
                 ),
                 justify="between",
                 align="center",
@@ -782,6 +891,7 @@ def _panel_strategy() -> rx.Component:
                     (SUB_TABS[1], _detail_tab()),
                     (SUB_TABS[2], _compare_tab()),
                     (SUB_TABS[3], _method_tab()),
+                    (SUB_TABS[4], _portfolio_tab()),
                     _list_tab(),
                 ),
                 padding="12px",
