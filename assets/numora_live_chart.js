@@ -18,7 +18,12 @@
  * dihitung di Python dari tiap transaksi. Footprint butuh candle yang lebar: di bawah FP_MIN_SPACING piksel per
  * candle ia tidak digambar, dan angka baru muncul bila selnya cukup besar.
  *
- * Roda mouse sengaja TIDAK men-zoom dan tidak menggeser chart, supaya halaman tetap bisa digulir.
+ * Kotak posisi terbuka (gaya alat posisi TradingView) digambar lewat primitive ketiga: area merah dari harga
+ * masuk ke stop, area hijau dari harga masuk ke take profit (bila ada), dan label PnL berjalan di garis masuk.
+ * Semua angka dan teks label dihitung di Python (session_view._position_box); file ini hanya menggambar.
+ *
+ * Roda mouse men-zoom sumbu waktu hanya bila options.wheel menyala (saklar "Zoom roda mouse" di Setting chart).
+ * Bila mati, chart tidak menangkap roda mouse sama sekali dan halaman tetap bisa digulir.
  * Geser chart dengan menyeret; zoom dengan tombol + dan - atau menyeret sumbu waktu.
  */
 (function () {
@@ -38,6 +43,11 @@
   var FP_TEXT_WIDTH = 26; // lebar sel minimal supaya angka ditulis
   var FP_DELTA_SPACING = 48; // piksel per candle minimal supaya delta ditulis di bawah candle
   var FP_TEXT_HEIGHT = 10; // tinggi sel minimal supaya angka ditulis
+  var BOX_FILL = 0.16; // kepekatan area kotak posisi; candle di depannya tetap terbaca
+  var BOX_LABEL_FONT = "600 12px sans-serif";
+  var BOX_LABEL_HEIGHT = 20;
+  var BOX_LABEL_PAD = 8;
+  var BOX_TITLE_GAP = 96; // ruang di kanan untuk tulisan "Masuk", "Stop", "TP" milik garis harga
   var charts = {};
 
   function lib() {
@@ -336,6 +346,189 @@
     };
   }
 
+  // ---------------------------------------------------------------- Kotak posisi terbuka (kanvas)
+  // Kiriman Python -> kotak dengan waktu yang sudah digeser ke WITA. null = tidak ada posisi.
+  function toPosition(payload) {
+    var box = payload.position;
+    if (!box || typeof box.entry !== "number") return null;
+    var has = box.time !== undefined && box.time !== null;
+    return {
+      side: box.side,
+      time: has ? shift(box.time, payload) : null,
+      entry: box.entry,
+      stop: typeof box.stop === "number" ? box.stop : null,
+      target: typeof box.take_profit === "number" ? box.take_profit : null,
+      pnl: typeof box.pnl === "number" ? box.pnl : null,
+      pnlText: box.pnl_text || "",
+      stopText: box.stop_text || "",
+      targetText: box.target_text || "",
+    };
+  }
+
+  // Letak kotak dalam piksel panel harga. null = tidak ada yang bisa digambar.
+  function positionGeometry(held, size) {
+    var box = held.position;
+    if (!box) return null;
+    var yEntry = held.candle.priceToCoordinate(box.entry);
+    if (yEntry === null) return null;
+    var scale = held.chart.timeScale();
+    var spacing = scale.options().barSpacing;
+    var left = 0; // candle masuk sudah di luar data chart: mulai dari tepi kiri
+    if (box.time !== null && held.byTime[box.time]) {
+      var x = scale.timeToCoordinate(box.time);
+      if (x !== null) left = x - spacing / 2;
+    }
+    left = Math.max(left, 0);
+    var right = size.width;
+    if (right - left < 2) return null;
+    return {
+      left: left,
+      right: right,
+      yEntry: yEntry,
+      yStop: box.stop === null ? null : held.candle.priceToCoordinate(box.stop),
+      yTarget: box.target === null ? null : held.candle.priceToCoordinate(box.target),
+    };
+  }
+
+  function drawPositionAreas(held, ctx, size) {
+    var at = positionGeometry(held, size);
+    held.boxDrawn = { areas: 0, labels: [], left: null, right: null };
+    if (!at) return;
+    held.boxDrawn.left = at.left;
+    held.boxDrawn.right = at.right;
+    ctx.save();
+    [
+      [at.yStop, DOWN_RGB],
+      [at.yTarget, UP_RGB],
+    ].forEach(function (pair) {
+      if (pair[0] === null) return;
+      var top = Math.min(at.yEntry, pair[0]);
+      var height = Math.abs(at.yEntry - pair[0]);
+      if (height < 1) return;
+      ctx.fillStyle = "rgba(" + pair[1] + "," + BOX_FILL + ")";
+      ctx.fillRect(at.left, top, at.right - at.left, height);
+      held.boxDrawn.areas++;
+    });
+    ctx.restore();
+  }
+
+  // Letak teks keterangan di pojok kiri atas chart (OHLC, profil, footprint), dalam piksel panel harga.
+  function legendBlocks(held) {
+    var host = document.getElementById(held.id);
+    if (!host || !document.createRange) return [];
+    var origin = host.getBoundingClientRect();
+    var blocks = [];
+    ["-legend", "-profile", "-footprint"].forEach(function (suffix) {
+      var node = document.getElementById(held.id + suffix);
+      if (!node || !node.textContent) return;
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      var rect = range.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      blocks.push({
+        left: rect.left - origin.left,
+        right: rect.right - origin.left,
+        top: rect.top - origin.top,
+        bottom: rect.bottom - origin.top,
+      });
+    });
+    return blocks;
+  }
+
+  // Label berlatar pekat, teks putih, di tengah kotak. `y` = garis tengah label.
+  function boxLabel(held, ctx, size, at, text, y, rgb, legends) {
+    if (!text || y === null) return;
+    ctx.font = BOX_LABEL_FONT;
+    var width = Math.ceil(ctx.measureText(text).width) + BOX_LABEL_PAD * 2;
+    var limit = size.width - BOX_TITLE_GAP - width; // jangan menimpa tulisan garis harga di kanan
+    var x = (at.left + at.right) / 2 - width / 2;
+    x = Math.max(Math.min(x, limit), 4);
+    var top = Math.min(Math.max(y - BOX_LABEL_HEIGHT / 2, 2), size.height - BOX_LABEL_HEIGHT - 2);
+    // Teks keterangan di pojok kiri atas tetap terbaca: label digeser ke kanannya, atau ke bawahnya bila sempit.
+    (legends || []).forEach(function (block) {
+      var hit = x < block.right + 6 && x + width > block.left && top < block.bottom && top + BOX_LABEL_HEIGHT > block.top;
+      if (!hit) return;
+      if (block.right + 8 <= limit) x = block.right + 8;
+      else top = block.bottom + 2;
+    });
+    ctx.fillStyle = "rgba(" + rgb + ",0.92)";
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, top, width, BOX_LABEL_HEIGHT, 4);
+    else ctx.rect(x, top, width, BOX_LABEL_HEIGHT);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + width / 2, top + BOX_LABEL_HEIGHT / 2 + 0.5);
+    held.boxDrawn.labels.push({ text: text, x: x, y: top, width: width, rgb: rgb });
+  }
+
+  function drawPositionLabels(held, ctx, size) {
+    var at = positionGeometry(held, size);
+    var box = held.position;
+    if (!at || !box) return;
+    if (!held.boxDrawn) held.boxDrawn = { areas: 0, labels: [], left: at.left, right: at.right };
+    held.boxDrawn.labels = [];
+    var legends = legendBlocks(held);
+    var away = BOX_LABEL_HEIGHT / 2 + 3;
+    // Label stop dan target menempel di tepi luar areanya, di sisi dalam. Area yang terlalu tipis (label akan
+    // menimpa label PnL di garis masuk): label pindah ke sisi luar.
+    function edge(yLevel) {
+      var room = Math.abs(yLevel - at.yEntry) >= BOX_LABEL_HEIGHT * 1.5 + 6;
+      var outward = yLevel >= at.yEntry ? 1 : -1;
+      return yLevel + (room ? -outward : outward) * away;
+    }
+    ctx.save();
+    if (at.yStop !== null) boxLabel(held, ctx, size, at, box.stopText, edge(at.yStop), DOWN_RGB, legends);
+    if (at.yTarget !== null) boxLabel(held, ctx, size, at, box.targetText, edge(at.yTarget), UP_RGB, legends);
+    // PnL berjalan di garis masuk: hijau bila untung atau impas, merah bila rugi.
+    var tone = box.pnl !== null && box.pnl < 0 ? DOWN_RGB : UP_RGB;
+    boxLabel(held, ctx, size, at, box.pnlText, at.yEntry, tone, legends);
+    ctx.restore();
+  }
+
+  function positionPrimitive(held) {
+    function layer(draw, order) {
+      var renderer = {
+        draw: function (target) {
+          target.useMediaCoordinateSpace(function (scope) {
+            draw(held, scope.context, scope.mediaSize);
+          });
+        },
+      };
+      return {
+        zOrder: function () {
+          return order;
+        },
+        renderer: function () {
+          return renderer;
+        },
+      };
+    }
+    var views = [layer(drawPositionAreas, "bottom"), layer(drawPositionLabels, "top")]; // area di belakang candle
+    return {
+      attached: function (param) {
+        held.redrawBox = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawBox = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return views;
+      },
+      // Stop dan take profit ikut menentukan rentang sumbu harga, supaya areanya tidak terpotong.
+      autoscaleInfo: function () {
+        var box = held.position;
+        if (!box) return null;
+        var prices = [box.entry, box.stop, box.target].filter(function (price) {
+          return price !== null;
+        });
+        return { priceRange: { minValue: Math.min.apply(null, prices), maxValue: Math.max.apply(null, prices) } };
+      },
+    };
+  }
+
   // ---------------------------------------------------------------- Footprint per candle (kanvas)
   function drawPrint(held, ctx, bar, print, x, spacing, stats) {
     var series = held.candle;
@@ -521,6 +714,7 @@
   function build(id, el, payload) {
     var L = lib();
     var options = payload.options || {};
+    var wheel = !!options.wheel;
     var chart = L.createChart(el, {
       autoSize: true,
       layout: {
@@ -540,9 +734,10 @@
         rightOffset: 6,
         shiftVisibleRangeOnNewBar: true,
       },
-      // Roda mouse dimatikan: halaman tetap bisa digulir saat kursor di atas chart.
-      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
+      // Roda mouse: zoom sumbu waktu seperti TradingView bila saklarnya menyala. Mati: halaman tetap bisa
+      // digulir saat kursor di atas chart.
+      handleScroll: { mouseWheel: wheel, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: wheel, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
     });
     var candle = chart.addSeries(L.CandlestickSeries, {
       upColor: UP,
@@ -566,6 +761,9 @@
       chartSeconds: payload.chart_seconds || 60,
       redraw: null,
       redrawPrints: null,
+      redrawBox: null,
+      position: null,
+      boxDrawn: { areas: 0, labels: [], left: null, right: null },
       drawn: { days: 0, rows: 0 },
       printed: { candles: 0, cells: 0, text: false, spacing: 0, rowPx: 0 },
       markers: L.createSeriesMarkers(candle, []),
@@ -606,6 +804,7 @@
       panes[index].setHeight(Math.round(el.clientHeight * share));
     }
     if (options.vp || options.tpo) candle.attachPrimitive(profilePrimitive(held));
+    candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
       paintLegend(held, param && param.time !== undefined ? param.time : null);
@@ -690,6 +889,9 @@
       });
     }
     held.markers.setMarkers(marks);
+
+    held.position = toPosition(payload);
+    if (held.redrawBox) held.redrawBox();
 
     held.lines.forEach(function (line) {
       held.candle.removePriceLine(line);
@@ -871,6 +1073,9 @@
       last: count ? held.candles[count - 1] : null,
       range: held.chart.timeScale().getVisibleLogicalRange(),
       lines: held.lines.length,
+      position: held.position,
+      box: held.boxDrawn,
+      wheel: !!held.options.wheel,
       panes: held.chart.panes().length,
       delta: !!held.delta,
       profiles: held.profiles.length,

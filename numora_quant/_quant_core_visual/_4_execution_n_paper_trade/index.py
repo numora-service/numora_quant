@@ -142,7 +142,7 @@ def _zoom_button(icon: str, title: str, script: str) -> rx.Component:
 
 
 def _chart() -> rx.Component:
-    """Kotak chart. Roda mouse tidak ditangkap chart; zoom lewat tombol di pojok kanan atas."""
+    """Kotak chart. Zoom lewat roda mouse (bisa dimatikan di Setting chart) atau tombol di pojok kanan atas."""
     call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
     return rx.box(
         rx.box(id=CHART_ID, width="100%", height="100%"),
@@ -364,11 +364,22 @@ def _settings_card() -> rx.Component:
         _switch("Volume", "Show_Volume", "Batang volume di bawah candle."),
         _switch("Ekuitas", "Show_Equity", "Garis ekuitas akun tiruan di panel bawah."),
         _switch("Penanda trade", "Show_Markers", "Panah masuk, titik keluar, kotak order ditolak."),
-        _switch("Garis posisi", "Show_Lines", "Garis harga masuk, stop, dan take profit posisi terbuka."),
+        _switch(
+            "Garis posisi",
+            "Show_Lines",
+            "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label PnL.",
+        ),
         _section("Cara pakai"),
+        _switch(
+            "Zoom roda mouse",
+            "Wheel_Zoom",
+            "Roda mouse di atas chart melebarkan dan menyempitkan candle. Dimatikan: roda mouse menggulir halaman.",
+        ),
         _note(
-            "Roda mouse tidak men-zoom chart supaya halaman tetap bisa digulir. Geser chart dengan menyeret; "
-            "zoom dengan tombol + dan - di pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
+            "Zoom roda mouse menyala: gulir roda mouse di atas chart untuk melebarkan atau menyempitkan candle, "
+            "seperti TradingView; halaman tetap bisa digulir saat kursor di luar chart. Dimatikan: roda mouse "
+            "selalu menggulir halaman. Geser chart dengan menyeret; zoom juga bisa dengan tombol + dan - di "
+            "pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
         ),
         rx.cond(S.Chart_Note != "", _note(S.Chart_Note)),
     )
@@ -653,8 +664,12 @@ def _usage() -> rx.Component:
                 "Cara baca",
                 _note(
                     "Panah = masuk (ke atas LONG, ke bawah SHORT), titik = keluar, kotak = order ditolak. Garis "
-                    "putus-putus = stop atau take profit posisi terbuka. Candle paling kanan masih berjalan dan "
-                    "bisa berubah sampai tutup; engine tidak pernah mengambil keputusan darinya."
+                    "putus-putus = stop atau take profit posisi terbuka. Selama ada posisi: area merah = jarak "
+                    "dari harga masuk ke stop, area hijau = jarak dari harga masuk ke take profit (hanya bila "
+                    "strateginya memasang take profit). Label di garis masuk = untung rugi berjalan (hijau untung, "
+                    "merah rugi), sama dengan baris belum direalisasi di kartu Akun; label Stop dan Target = hasil "
+                    "bila posisi keluar tepat di harga itu, sebelum biaya keluar. Candle paling kanan masih "
+                    "berjalan dan bisa berubah sampai tutup; engine tidak pernah mengambil keputusan darinya."
                 ),
             ),
             line(

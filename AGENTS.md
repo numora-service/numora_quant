@@ -88,7 +88,8 @@ M7 dan M8 di `_quant_core_visual`, M9 di `_2_strategy`.
   tanpa permintaan pemilik.
 - Timeframe dipilih bebas dalam menit lewat input angka, bukan tombol tetap. Input angka lain juga bebas.
 - Persentase ditampilkan satu warna dengan opacity (makin tinggi makin pekat), bukan merah dan hijau.
-- Chart tidak boleh menangkap scroll halaman (`scrollZoom` mati).
+- Chart tidak boleh menangkap scroll halaman (`scrollZoom` mati). Pengecualian atas permintaan pemilik (30 Des
+  2026): chart live halaman Execution men-zoom dengan roda mouse lewat saklar "Zoom roda mouse" (bawaan nyala).
 - Setting dikelompokkan dalam kartu seperti panel Setting di tab Research, paling banyak 6 kartu, bagian
   yang berkaitan masuk sub tab. Tabel dan filter hanya menampilkan fitur per candle yang dicentang.
 - Setiap fitur ML menampilkan penjelasan: apa ini, kegunaan, cara baca, batasan. Di atas tiap tabel ada
@@ -224,7 +225,8 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
 - Pewaktu halaman: `rx.moment(interval=1000, on_change=State.tick)` di dalam kotak tersembunyi. Data ke chart
   dikirim dengan `rx.call_script("window.NumoraLive.update(...)", callback=State.chart_ack)`; chart menjawab
   `need_full` bila belum memegang data, lalu state mengirim data penuh.
-- Roda mouse di chart live dimatikan (`handleScroll.mouseWheel` dan `handleScale.mouseWheel` = false).
+- Roda mouse di chart live mengikuti saklar "Zoom roda mouse" (`Wheel_Zoom`, bawaan nyala):
+  `handleScroll.mouseWheel` dan `handleScale.mouseWheel` = nilai saklar. Chart Plotly tetap tanpa `scrollZoom`.
 - Volume Profile dan TPO di chart live dihitung `live_profile.py`, yang memanggil `Segmented_TPO`
   (`_1_data_n_research/features/_tpo_compute.py`) per hari. Jangan menulis rumus TPO atau Volume Profile
   kedua. Sumbernya `base.jsonl` di folder sesi (candle dasar, hanya untuk layar; engine tidak membacanya).

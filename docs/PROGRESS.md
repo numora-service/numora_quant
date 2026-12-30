@@ -1706,6 +1706,126 @@ tercapai di 99,6% jalur, batas rugi beruntun 3 trade tercapai di 100,0% jalur, d
   stop terpasang, kode saat harga take profit terlewati, dan status order terpicu. Menunggu `orders.jsonl`.
 - Holdout tidak dibuka.
 
+## Hasil sesi testnet `tn1`: tidak ada sinyal, tidak ada order (30 Des 2026 malam)
+
+Cabang `docs/tn1-result`, hanya dokumen. PR #41 sudah di-merge pemilik.
+
+### Hasil yang dikirim pemilik (30 Des 2026, 22.20 WITA)
+
+Sesi berhenti sendiri karena `--max-minutes 120` tercapai (sekitar 20.16 sampai 22.16 WITA).
+
+| Butir | Angka |
+| --- | --- |
+| Candle strategi diproses | 8 (15 menit), pemanasan 300 |
+| Trade tertutup | 0 |
+| Biaya | 0 USDT |
+| Hasil bersih | 0 USDT; ekuitas paper tetap 10.000 |
+| Order testnet | 0 dikirim, 0 terisi, 0 ditolak, 0 tidak diketahui nasibnya |
+| Order stop dan take profit bursa | 0 dipasang |
+| Posisi saat berhenti | catatan sesi 0, menurut bursa 0 |
+
+### Yang terbukti dan yang belum
+
+- Terbukti terhadap Binance Demo Trading: kunci diterima, pemeriksaan akun saat mulai, aturan simbol dari
+  bursa (step 0,0001), stream candle berjalan dua jam tanpa putus yang menghentikan sesi, dan pencocokan posisi
+  saat berhenti.
+- BELUM terbukti: semua hal yang menyangkut order. Tidak satu pun order dikirim, jadi step 0,0001, kode -2022,
+  kode harga take profit terlewati, dan status order terpicu masih belum terjawab.
+- Hasil 0 trade bukan bukti apa pun tentang strategi: tidak ada sinyal dalam 8 candle.
+
+### Seberapa sering sinyal muncul (deskriptif, bukan pengujian)
+
+Dihitung dari candle 15 menit futures 1 Mei 2025 sampai 30 Apr 2026 (35.040 candle; holdout tidak disentuh):
+candle yang tutup di luar channel 20 candle sebelumnya, tanpa untung rugi dan tanpa aturan risiko.
+
+| Lama sesi | Bagian jendela tanpa satu pun sinyal |
+| --- | --- |
+| 2 jam | 54,3% |
+| 4 jam | 29,1% |
+| 8 jam | 6,9% |
+| 12 jam | 1,5% |
+
+Rata-rata 9,3 candle bersinyal per hari. Jadi sesi 2 jam lebih sering kosong daripada tidak; sesi 8 jam atau
+lebih hampir selalu mendapat sinyal. Sinyal belum tentu menjadi order: aturan risiko masih bisa menolaknya.
+
+Pemilik bertanya (22.25 WITA) apakah timeframe 5 menit membuat sinyal lebih cepat muncul. Hitungan yang sama
+pada candle 5 menit (105.120 candle, rentang yang sama):
+
+| Ukuran | 5 menit | 15 menit |
+| --- | --- | --- |
+| Candle bersinyal per hari | 31,0 | 9,3 |
+| Jendela 1 jam tanpa sinyal | 36,2% | 72,2% |
+| Jendela 2 jam tanpa sinyal | 11,4% | 54,3% |
+| Jendela 4 jam tanpa sinyal | 0,8% | 29,1% |
+| Nilai tengah jarak stop (2 x ATR / harga) | 0,28% | 0,54% |
+| Sinyal dengan jarak stop di bawah 0,1% (ditolak aturan risiko) | 5,2% | 0,1% |
+| Sinyal yang ukurannya dipotong batas leverage 3x | 18,7% | 1,9% |
+
+ATR di sini hitungan perkiraan (perataan Wilder), jadi tiga baris terakhir adalah perkiraan. Timeframe berbeda
+berarti sesi baru (`tn2`, +1 pengujian); `tn1` tidak bisa dilanjutkan dengan timeframe lain. Dengan sinyal yang
+lebih rapat, batas 3 rugi beruntun dan 10 trade per hari lebih mungkin menghentikan sesi sebelum waktunya.
+
+### Yang TIDAK dilakukan
+
+- Tidak ada perubahan kode. Tidak ada pengujian strategi; hitungan tetap 2.645. Holdout tidak dibuka.
+## Execution: kotak posisi, label PnL, dan zoom roda mouse di chart (30 Des 2026 malam)
+
+Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
+
+### Permintaan pemilik (30 Des 2026, 23.18 WITA)
+
+- Stop loss dan take profit digambar sebagai area seperti alat posisi TradingView: merah dari harga masuk ke
+  stop, hijau dari harga masuk ke take profit.
+- PnL posisi terbuka (untung atau rugi) tampil di chart.
+- (23.30 WITA) Chart bisa dilebarkan dan disempitkan dengan roda mouse seperti TradingView.
+- (23.29 WITA) Area stop dan take profit bisa diseret. BELUM dikerjakan: lihat pertanyaan (av) di bawah.
+
+### Yang selesai
+
+- **Hitungan (calculation).** `session_view._position_box` menghasilkan kunci view baru `position_box`: sisi,
+  awal candle masuk, harga masuk, stop, take profit, qty, PnL, dan tiga teks label. PnL = angka belum
+  direalisasi akun (ekuitas dikurangi kas, sama dengan kartu Akun); persennya terhadap harga masuk x qty. Teks
+  Stop dan Target = hasil bila keluar tepat di harga itu, sebelum biaya keluar. `chart_position` menyiapkan
+  kirimannya ke chart.
+- **Gambar (visual).** `assets/numora_live_chart.js` mendapat primitive ketiga: area di belakang candle
+  (kepekatan 0,16), tiga label berlatar pekat di depan. Label digeser bila menimpa teks keterangan pojok kiri
+  atas. Stop dan take profit ikut menentukan rentang sumbu harga. Kotak ikut saklar "Garis posisi".
+- Strategi tanpa take profit hanya mendapat area merah. Tidak ada take profit yang dikarang.
+- **Zoom roda mouse.** Saklar baru "Zoom roda mouse" di kartu Setting chart (`Wheel_Zoom`, bawaan nyala).
+  Menyala: roda mouse di atas chart men-zoom sumbu waktu; di luar chart halaman tetap tergulir. Dimatikan:
+  perilaku lama (roda mouse selalu menggulir halaman). Ini mengubah aturan lama "chart tidak menangkap
+  scroll" khusus untuk chart live Execution, atas permintaan pemilik; `AGENTS.md` diperbarui. Chart Plotly
+  tidak berubah.
+- Teks "Cara baca" di halaman Execution dan `docs/LIVE_UI.md` diperbarui.
+
+### Uji browser (sandbox, tiga sesi `demo` dengan candle buatan)
+
+- LONG dengan stop dan take profit: 2 area, 3 label, 3 garis. SHORT dengan take profit: area merah di atas
+  garis masuk, hijau di bawahnya, area mulai di candle masuk. SHORT tanpa take profit: 1 area, 2 label.
+- Saklar "Garis posisi" dimatikan: kotak, label, dan garis hilang, sumbu harga kembali ke rentang candle.
+- Zoom roda mouse menyala: roda di atas chart mengubah lebar candle (8,7 px menjadi 11,6 px lalu 6,2 px) dan
+  halaman tidak tergulir; roda di luar chart menggulir halaman dan rentang chart tetap. Dimatikan: roda di
+  atas chart menggulir halaman dan rentang chart tetap.
+- Dua dari tiga sesi uji memakai `state.json` yang diubah tangan (arah dan take profit) hanya untuk melihat
+  tata letak; angka PnL-nya bukan hasil strategi. Folder sesi uji dihapus.
+
+### Pertanyaan terbuka
+
+- (av) Menyeret area stop dan take profit: (1) hanya alat ukur di layar (menggeser level untuk melihat
+  untung rugi di harga itu, stop sesi tidak berubah), atau (2) benar-benar mengubah stop dan take profit sesi
+  yang berjalan? Pilihan (2) butuh jalur perintah baru dari halaman ke engine (sekarang hanya file KILL),
+  di sesi testnet berarti membatalkan dan memasang ulang order stop di Binance Demo Trading, dan membuat hasil
+  sesi bukan lagi hasil murni strategi (stop digeser tangan). Belum dikerjakan sampai pemilik memilih.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Menyeret stop dan take profit belum ada (pertanyaan (av)).
+- Tidak ada tes otomatis untuk gambar kanvas dan untuk kiriman `Execution_State`; keduanya hanya diuji lewat
+  browser. Hitungan dan teks label diuji otomatis.
+- Label PnL adalah PnL akun paper sesi, bukan PnL akun Binance Demo Trading.
+- Hasil lengkap sesi `tn2` belum dicatat; menunggu ringkasan akhir dan `orders.jsonl` dari pemilik.
+- Tidak ada backtest, tidak ada catatan tracker baru. Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1811,6 +1931,14 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan). Sesi uang simulasi dihitung sebagai satu pengujian strategi `donchian_breakout`. Holdout tidak dibuka.
 - Risk: kotak keterangan, Kesimpulan, tata letak (30 Des 2026 malam): tidak ada pengujian strategi; Monte Carlo
   bukan pengujian. Hitungan tetap 2.645. Holdout tidak dibuka.
+- Hasil sesi `tn1` (30 Des 2026 malam): 0 order, 0 trade. Hitungan sinyal Donchian 15 menit memakai data 1 Mei
+  2025 sampai 30 Apr 2026 dan hanya menghitung kemunculan sinyal; bukan pengujian. Hitungan tetap 2.645. Holdout
+  tidak dibuka.
+- Sesi testnet kedua (30 Des 2026 malam): pemilik menjalankan sesi `tn2` (`donchian_breakout` 5 menit) di
+  Binance Demo Trading (uang simulasi). Tracker mencatat T000025; hitungan naik dari 2.645 menjadi 2.646 (25
+  catatan). Holdout tidak dibuka.
+- Execution: kotak posisi, label PnL, zoom roda mouse (30 Des 2026 malam): perubahan tampilan saja, tidak ada pengujian
+  strategi. Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2089,3 +2217,12 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    tidak menutup posisi). Sesudah itu pemilik memilih arah berikutnya: (A) menuntaskan jalur testnet, (B)
    stream akun, (C) riset carry/basis dari data funding, (D) halaman Dashboard, (E) beres-beres. Masih terbuka:
    (au), (an), (af).
+27. Hasil sesi `tn1` (30 Des 2026 malam): pipa order belum teruji karena tidak ada sinyal. Pemilik menjalankan
+   sesi yang lebih panjang (8 jam atau lebih) di Mac. Melanjutkan `tn1` dengan `--resume` tidak menambah hitungan
+   pengujian, tetapi sinyal yang muncul selama sesi mati hanya tercatat di akun paper dan tidak dikirim ke
+   bursa; bila jedanya panjang, sesi baru (`tn2`, +1 pengujian) lebih bersih. Sesudah itu kirim ringkasan layar
+   dan `orders.jsonl`.
+28. Execution: kotak posisi dan zoom roda mouse (30 Des 2026 malam): pemilik me-merge PR ini, menarik `main`,
+   lalu melihat chart Execution saat `tn2` punya posisi, dan menjawab pertanyaan (av) soal menyeret stop. Sesudah `tn2` berhenti, pemilik mengirim ringkasan akhir dan isi
+   `runtime/live/tn2/orders.jsonl`; dari situ dicatat hasil `tn2` (penutupan posisi, pembatalan order stop,
+   kode -2022, dan selisih harga isi akibat order bursa yang telat sekitar 61 detik dari harga acuan paper).

@@ -36,6 +36,7 @@ FLAGS = (
     "Show_Delta",
     "Show_Footprint",
     "Show_ML_Bounds",
+    "Wheel_Zoom",
 )
 VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent", "FP_Ticks", "FP_Ratio")
 
@@ -57,6 +58,9 @@ class Execution_State(rx.State):
     Show_Delta: bool = True  # panel volume delta
     Show_Footprint: bool = False  # footprint per candle (mengubah tampilan candle, jadi bawaan mati)
     Show_ML_Bounds: bool = False  # garis batas besar gerak ML (bawaan mati; bukan target harga)
+    # Roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView (permintaan pemilik 30 Des
+    # 2026). Dimatikan: roda mouse menggulir halaman walau kursor di atas chart.
+    Wheel_Zoom: bool = True
     Indicator_Tab: str = INDICATOR_TABS[0]
     FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
     FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
@@ -215,6 +219,8 @@ class Execution_State(rx.State):
             "tz_offset_seconds": sv.WITA_OFFSET_SECONDS,
             "markers": sv.chart_markers(view),
             "lines": base_lines + ml_lines,
+            # Kotak posisi ikut saklar "Garis posisi". None menghapus kotak yang lama.
+            "position": sv.chart_position(view) if self.Show_Lines else None,
             "max_bars": self._bars,
         }
         # Kiriman ekor hanya menambah dan menimpa. Bila yang berubah lebih dari ekornya (tab tertidur, candle
@@ -246,6 +252,7 @@ class Execution_State(rx.State):
                     "delta": self.Show_Delta,
                     "footprint": self.Show_Footprint,
                     "footprint_ticks": self._fp_ticks,
+                    "wheel": self.Wheel_Zoom,
                 },
             )
             call = "setData"

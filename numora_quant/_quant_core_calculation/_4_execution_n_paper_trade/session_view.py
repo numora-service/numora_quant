@@ -684,6 +684,58 @@ def _lines(held: Mapping[str, Any] | None) -> list[Row]:
     return out
 
 
+def _position_box(
+    held: Mapping[str, Any] | None, price: float | None, unrealized: float | None, times: set[int], ms: int
+) -> Row | None:
+    """Kotak posisi terbuka di chart: area masuk ke stop, area masuk ke take profit, dan PnL berjalan.
+
+    - `pnl` = untung rugi belum direalisasi akun tiruan (angka yang sama dengan kartu Akun & posisi). Bila
+      angka itu belum ada, dihitung dari harga terakhir: (harga - harga masuk) x qty x arah.
+    - Persen = `pnl` dibagi nilai posisi saat masuk, yaitu gerak harga searah posisi.
+    - Teks stop dan target = untung rugi bila harga keluar tepat di level itu, SEBELUM biaya keluar.
+    - `time_ms` = awal candle chart tempat posisi dibuka; None bila candle itu sudah di luar rentang chart
+      (kotak digambar dari tepi kiri).
+
+    Posisi tanpa harga masuk atau qty yang sah tidak digambar (None).
+    """
+    if held is None:
+        return None
+    entry, qty = _number(held.get("entry_price")), _number(held.get("qty"))
+    if entry is None or entry <= 0 or qty is None or qty <= 0:
+        return None
+    side = 1 if held.get("side") == 1 else -1
+
+    def level(value: Any, title: str) -> tuple[float | None, str]:
+        target = _number(value)
+        if target is None:
+            return None, ""
+        change = (target - entry) * side
+        return target, f"{title} {num(change * qty, 2, signed=True)} USDT ({_percent(change / entry, signed=True)})"
+
+    stop, stop_text = level(held.get("stop"), "Stop")
+    target, target_text = level(held.get("take_profit"), "Target")
+    pnl = unrealized
+    if pnl is None and price is not None:
+        pnl = (price - entry) * qty * side
+    text = ""
+    if pnl is not None:
+        text = f"PnL {num(pnl, 2, signed=True)} USDT ({_percent(pnl / (entry * qty), signed=True)})"
+    opened = held.get("entry_time")
+    start = int(opened) // ms * ms if isinstance(opened, (int, float)) and not isinstance(opened, bool) else None
+    return {
+        "side": "LONG" if side == 1 else "SHORT",
+        "time_ms": start if start in times else None,
+        "entry": entry,
+        "stop": stop,
+        "take_profit": target,
+        "qty": qty,
+        "pnl": pnl,
+        "pnl_text": text,
+        "stop_text": stop_text,
+        "target_text": target_text,
+    }
+
+
 # ---------------------------------------------------------------------- volume profile dan TPO
 NO_BASE_NOTE = (
     "Sesi ini belum menyimpan candle dasar (base.jsonl), jadi Volume Profile dan TPO belum bisa digambar. "
@@ -1066,6 +1118,13 @@ def load_view(
         "footprint_error": footprint_error,
         "markers": _markers(trades, held, rejections, times, chart_ms),
         "lines": _lines(held),
+        "position_box": _position_box(
+            held,
+            price,
+            None if held is None or equity_mark is None or cash is None else equity_mark - cash,
+            times,
+            chart_ms,
+        ),
         "health": _health(live, beat_age),
         "beat_age_seconds": beat_age,
         "connection": {
@@ -1473,6 +1532,15 @@ def footprint_changes(
     """
     changed = [row for row in chart_footprints(view) if sent.get(row["time"]) != marks[row["time"]]]
     return changed, sorted(time for time in sent if time not in marks)
+
+
+def chart_position(view: Mapping[str, Any]) -> Row | None:
+    """Kotak posisi terbuka untuk chart, waktu dalam detik UTC. None bila tidak ada posisi."""
+    box = view.get("position_box")
+    if not box:
+        return None
+    start = box["time_ms"]
+    return {**box, "time": None if start is None else start // 1000}
 
 
 def chart_markers(view: Mapping[str, Any]) -> list[Row]:

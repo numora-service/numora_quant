@@ -453,12 +453,20 @@ def test_view_of_a_real_session(folder):
     assert account["price"] == bars[-1]["close"]
     if held is None:
         assert view["lines"] == [] and account["unrealized"] is None
+        assert view["position_box"] is None and sv.chart_position(view) is None
     else:
         expected = (account["price"] - held["entry_price"]) * held["qty"] * held["side"]
         assert account["unrealized"] == pytest.approx(expected)
         assert view["lines"][0] == {"kind": "entry", "price": held["entry_price"], "title": "Masuk"}
         assert view["lines"][1] == {"kind": "stop", "price": held["stop"], "title": "Stop"}
         assert len(view["lines"]) == 2  # take profit kosong: tidak ada garisnya
+        # Kotak posisi: PnL = angka belum direalisasi yang sama, stop dari posisi, tanpa area take profit.
+        box = view["position_box"]
+        assert box["pnl"] == pytest.approx(expected) and box["entry"] == held["entry_price"]
+        assert box["stop"] == held["stop"] and box["take_profit"] is None and box["target_text"] == ""
+        assert box["pnl_text"].startswith(f"PnL {sv.num(expected, 2, signed=True)} USDT (")
+        assert box["time_ms"] in (None, held["entry_time"] // FIVE * FIVE)
+        assert sv.chart_position(view)["time"] == (None if box["time_ms"] is None else box["time_ms"] // 1000)
 
     # Risiko berasal dari RiskEngine sendiri, bukan rumus baru.
     assert view["risk"]["can_open"] is True and view["risk"]["blocks"] == []
@@ -487,6 +495,22 @@ def test_position_lines_include_take_profit_when_set(folder):
     assert view["markers"][-1]["side"] == "SHORT" and view["markers"][-1]["kind"] == "entry"
     money = sv.display_fields(view)["account"]
     assert money["position"] == "SHORT qty 0,500" and money["take_profit"] == "80,00" and money["stop"] == "110,00"
+    # Kotak posisi SHORT: stop di atas harga masuk (rugi), target di bawahnya (untung); angka sebelum biaya keluar.
+    box = view["position_box"]
+    assert (box["side"], box["entry"], box["stop"], box["take_profit"], box["qty"]) == (
+        "SHORT",
+        100.0,
+        110.0,
+        80.0,
+        0.5,
+    )
+    assert box["stop_text"] == "Stop -5,00 USDT (-10,00%)" and box["target_text"] == "Target +10,00 USDT (+20,00%)"
+    # PnL kotak = angka belum direalisasi milik akun (sama dengan kartu Akun), bukan hitungan ulang dari harga.
+    assert box["pnl"] == pytest.approx(view["account"]["unrealized"])
+    assert box["pnl_text"] == (
+        f"PnL {sv.num(box['pnl'], 2, signed=True)} USDT ({sv.num(box['pnl'] / 50.0 * 100, 2, signed=True)}%)"
+    )
+    json.dumps(sv.chart_position(view), allow_nan=False)
 
     state["engine"]["broker"]["position"] = None
     path.write_text(json.dumps(state) + " ", encoding="utf-8")
@@ -494,6 +518,41 @@ def test_position_lines_include_take_profit_when_set(folder):
     assert view["lines"] == [] and view["account"]["unrealized"] is None
     money = sv.display_fields(view)["account"]
     assert (money["position"], money["entry"], money["stop"], money["unrealized"]) == ("Tidak ada", "-", "-", "-")
+    assert view["position_box"] is None and sv.chart_position(view) is None
+
+
+def test_position_box_rules():
+    """Hitungan tangan: LONG 2 unit dari 100, stop 95, target 110, harga terakhir 103."""
+    held = {"side": 1, "qty": 2.0, "entry_price": 100.0, "stop": 95.0, "take_profit": 110.0, "entry_time": 600_123}
+    box = sv._position_box(held, 103.0, None, {300_000, 600_000}, 300_000)
+    assert box == {
+        "side": "LONG",
+        "time_ms": 600_000,  # dibulatkan ke awal candle chart
+        "entry": 100.0,
+        "stop": 95.0,
+        "take_profit": 110.0,
+        "qty": 2.0,
+        "pnl": pytest.approx(6.0),  # tanpa angka akun: (103 - 100) x 2
+        "pnl_text": "PnL +6,00 USDT (+3,00%)",
+        "stop_text": "Stop -10,00 USDT (-5,00%)",
+        "target_text": "Target +20,00 USDT (+10,00%)",
+    }
+    # Angka akun didahulukan, dan persennya mengikuti angka itu.
+    assert sv._position_box(held, 103.0, -4.0, set(), 300_000)["pnl_text"] == "PnL -4,00 USDT (-2,00%)"
+    # Candle masuk sudah di luar rentang chart, atau waktunya tidak tercatat: kotak dari tepi kiri.
+    assert sv._position_box(held, 103.0, None, {900_000}, 300_000)["time_ms"] is None
+    assert sv._position_box({**held, "entry_time": None}, 103.0, None, {600_000}, 300_000)["time_ms"] is None
+    # Tanpa harga terakhir dan tanpa angka akun: tidak ada label PnL, area tetap ada.
+    quiet = sv._position_box(held, None, None, {600_000}, 300_000)
+    assert quiet["pnl"] is None and quiet["pnl_text"] == "" and quiet["stop"] == 95.0
+    # Tanpa stop atau take profit: areanya tidak ada.
+    bare = sv._position_box({**held, "stop": None, "take_profit": float("nan")}, 100.0, None, set(), 300_000)
+    assert (bare["stop"], bare["take_profit"], bare["stop_text"], bare["target_text"]) == (None, None, "", "")
+    assert bare["pnl_text"] == "PnL +0,00 USDT (+0,00%)"
+    # Tidak ada posisi, atau harga masuk dan qty tidak sah: tidak digambar.
+    assert sv._position_box(None, 103.0, None, set(), 300_000) is None
+    for bad in ({"entry_price": 0.0}, {"entry_price": None}, {"qty": 0.0}, {"qty": "2"}, {"qty": True}):
+        assert sv._position_box({**held, **bad}, 103.0, None, set(), 300_000) is None
 
 
 def test_chart_timeframe_multiple_and_running_candle(folder):

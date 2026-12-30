@@ -51,7 +51,7 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Bagian | Isi |
 |---|---|
 | Baris atas | Pilihan sesi, tombol muat ulang daftar, lencana keadaan (Berjalan, Diam, Berhenti, Tidak diketahui), lencana DEMO, lencana KILL |
-| Chart | Candle, volume, Volume Profile dan TPO per hari, Footprint per candle, penanda trade, garis posisi, panel ekuitas dan panel delta di bawahnya |
+| Chart | Candle, volume, Volume Profile dan TPO per hari, Footprint per candle, penanda trade, garis posisi dan kotak posisi (area stop merah, area take profit hijau, label PnL), panel ekuitas dan panel delta di bawahnya |
 | Kartu Sesi & koneksi | Strategi, simbol, timeframe, sumber candle, catatan tracker, keadaan stream |
 | Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, order stop di bursa (terpasang di harga berapa dan kapan terakhir dipastikan), selisih harga (lihat `docs/TESTNET.md`) |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
@@ -70,8 +70,10 @@ untuk pewaktu satu detik. Butuh internet sekali.
 - Garis putus-putus = harga masuk, stop, dan take profit posisi yang sedang terbuka.
 - Panel bawah = ekuitas akun tiruan. Titik terakhirnya dinilai di harga terakhir, jadi ikut bergerak.
 - Waktu di sumbu chart dan di tabel memakai WITA.
-- Roda mouse tidak men-zoom chart, supaya halaman tetap bisa digulir. Zoom lewat tombol + dan - di pojok
-  chart atau dengan menyeret sumbu waktu. Geser chart dengan menyeretnya.
+- Roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView (saklar "Zoom roda mouse" di
+  kartu Setting chart, bawaan nyala). Saat kursor di luar chart, roda mouse menggulir halaman seperti biasa.
+  Saklar dimatikan: roda mouse selalu menggulir halaman. Zoom juga bisa lewat tombol + dan - di pojok chart atau
+  dengan menyeret sumbu waktu. Geser chart dengan menyeretnya.
 
 ## Indikator: Volume Profile, TPO, volume delta
 
@@ -164,7 +166,22 @@ demo (yang jamnya buatan) tetap dinilai benar.
     nilai sah terakhir.
   - Mengganti timeframe chart TIDAK mengubah strategi: sinyal tetap dihitung di timeframe sesi.
 - Jumlah candle: 10 sampai 5000, bawaan 500.
-- Saklar Volume, Ekuitas, Penanda trade, Garis posisi.
+- Saklar Volume, Ekuitas, Penanda trade, Garis posisi, Zoom roda mouse.
+
+Kotak posisi (ikut saklar Garis posisi, muncul selama ada posisi terbuka):
+
+- Area merah = dari harga masuk ke stop. Area hijau = dari harga masuk ke take profit. Area mulai di candle
+  masuk dan memanjang ke tepi kanan chart; bila candle masuk sudah di luar rentang chart, area mulai dari tepi
+  kiri. Strategi tanpa take profit (mis. `donchian_breakout`) hanya punya area merah; take profit tidak dikarang.
+- Label di garis masuk = untung rugi berjalan dalam USDT dan persen dari nilai posisi saat masuk (harga masuk x
+  qty). Angkanya sama dengan baris belum direalisasi di kartu Akun & posisi (ekuitas dikurangi kas), jadi sudah
+  memuat biaya masuk dan belum memuat biaya keluar. Hijau bila untung atau impas, merah bila rugi.
+- Label Stop dan Target = hasil bila posisi keluar tepat di harga itu: (harga keluar - harga masuk) x qty x arah,
+  sebelum biaya keluar dan tanpa slippage. Hasil nyata saat stop kena biasanya sedikit lebih buruk.
+- Stop dan take profit ikut menentukan rentang sumbu harga, supaya areanya tidak terpotong.
+- Di sesi testnet angka ini milik akun paper sesi, bukan PnL akun Binance Demo Trading; harga isi di bursa bisa
+  berbeda beberapa bps (lihat bagian "Order testnet" di kartu Akun).
+- Angka dan teks label dihitung di Python (`session_view._position_box`); JavaScript hanya menggambar.
 
 Kartu Indikator chart:
 
@@ -350,7 +367,7 @@ baris "Batas atas gerak (90%)".
   dan pembangunan pohon komponen halaman Execution.
 
 - `_4_execution_n_paper_trade/tests/test_session_view.py`: penggabungan candle, candle berjalan, penanda,
-  garis posisi, kesehatan sesi, file KILL, order ditolak, teks kartu, daftar sesi, cache, dan penolakan nama
+  garis posisi, kotak posisi (hitungan tangan PnL, stop, target), kesehatan sesi, file KILL, order ditolak, teks kartu, daftar sesi, cache, dan penolakan nama
   sesi yang menunjuk ke luar folder.
 - `test_live_profile.py`: profil harian dibandingkan dengan `Segmented_TPO` yang dipanggil langsung, potongan
   per hari, hari sebagian, hari berjalan, baris ganda dan baris rusak, batas hari dan baris, penolakan angka.

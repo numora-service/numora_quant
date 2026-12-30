@@ -18,3 +18,12 @@ def test_execution_page_and_ml_subtab_build():
     assert card_comp is not None
     assert usage_comp is not None
     assert page_comp is not None
+
+
+def test_wheel_zoom_and_position_switches():
+    """Zoom roda mouse dan garis posisi adalah saklar biasa (ikut kunci chart), keduanya menyala sejak awal."""
+    fields = _states.Execution_State.get_fields()
+    assert fields["Wheel_Zoom"].default is True and fields["Show_Lines"].default is True
+    assert "Wheel_Zoom" in _states.FLAGS and "Show_Lines" in _states.FLAGS
+    assert all(name in fields for name in _states.FLAGS)
+    assert index._settings_card() is not None
