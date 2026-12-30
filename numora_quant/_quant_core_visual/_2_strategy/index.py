@@ -1,27 +1,571 @@
+"""Halaman Strategy & Risk: daftar, detail, dan perbandingan strategi (M8).
+
+Halaman ini penampil. Pengujian dijalankan `scripts/run_backtest.py` dan `scripts/run_live.py` di terminal dan
+dicatat di `research/test_tracker.jsonl`; halaman ini hanya membaca catatan itu. Lihat `docs/STRATEGY_UI.md`.
+"""
+
 import reflex as rx
+
+from numora_quant._components.template._state import terminal_template_state
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.checklist import FAIL, PASS, VERDICT_OK, WARN
+
+from ._states import SUB_TABS, Strategy_State
+
+S = Strategy_State
+BORDER = "1px solid rgba(255,255,255,0.12)"
+PANEL = "rgba(19, 23, 34, 0.82)"
+BACKTEST_COMMAND = (
+    "python scripts/run_backtest.py --strategy donchian_breakout --tf 60 --start 2024-01-01 --end 2026-04-30 "
+    '--family "setup 1 jam" --hypothesis "..."'
+)
 
 
-class State(rx.State):
-    """The app state."""
+# ---------------------------------------------------------------------- potongan kecil
+def _section(title: str) -> rx.Component:
+    return rx.flex(
+        rx.text(title, size="1", weight="bold", color_scheme="green"),
+        rx.box(height="1px", flex="1", background="rgba(255,255,255,0.15)"),
+        align="center",
+        spacing="2",
+        width="100%",
+        padding_top="4px",
+    )
 
 
-@rx.page(route="/terminal/strategy_n_risk", title="Numora | Strategy & Risk Management")
-@terminal_template
-def index() -> rx.Component:
-    return rx.grid(
-        rx.vstack(
-            rx.heading("Risk Management", size="9", color="white", letter_spacing="2px"),
+def _card(title: str, icon: str, *children: rx.Component) -> rx.Component:
+    """Kartu panel, serupa kartu di halaman Execution dan kartu Setting chart di tab Research."""
+    return rx.box(
+        rx.flex(
+            rx.icon(icon, size=14),
+            rx.text(title, size="2", weight="bold"),
+            align="center",
+            spacing="2",
+            padding="8px 10px",
+            border_bottom=BORDER,
+        ),
+        rx.vstack(*children, spacing="2", width="100%", align="stretch", padding="8px 12px 12px 10px"),
+        min_width="0",
+        background=PANEL,
+        border=BORDER,
+        border_radius="10px",
+    )
+
+
+def _row(label: str, value, hint: str = "") -> rx.Component:
+    """Satu baris label dan nilai. `hint` muncul saat kursor di atas label."""
+    return rx.flex(
+        rx.text(label, size="1", color_scheme="gray", title=hint, flex_shrink="0"),
+        rx.text(value, size="1", weight="medium", text_align="right", style={"overflow_wrap": "anywhere"}),
+        justify="between",
+        spacing="3",
+        width="100%",
+    )
+
+
+def _block(label: str, value) -> rx.Component:
+    """Label di atas, teks panjang di bawah (hipotesis, parameter, aturan risiko)."""
+    return rx.box(
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.text(value, size="1", weight="medium", style={"overflow_wrap": "anywhere"}),
+        width="100%",
+    )
+
+
+def _note(text) -> rx.Component:
+    return rx.text(text, size="1", color_scheme="gray")
+
+
+def _badge(text, scheme: str) -> rx.Component:
+    return rx.badge(text, color_scheme=scheme, variant="soft", radius="full")
+
+
+def _verdict(text) -> rx.Component:
+    """Putusan checklist yang tersimpan. Bukan rekomendasi."""
+    return rx.match(
+        text,
+        (VERDICT_OK, _badge(text, "green")),
+        (stv.NO_RESULT, _badge(text, "gray")),
+        _badge(text, "orange"),
+    )
+
+
+def _status(text) -> rx.Component:
+    return rx.match(
+        text,
+        (PASS, _badge(text, "green")),
+        (WARN, _badge(text, "amber")),
+        (FAIL, _badge(text, "orange")),
+        _badge(text, "gray"),
+    )
+
+
+def _share(text, opacity, wrap: bool = False) -> rx.Component:
+    """Teks persentase: satu warna, kecerahan mengikuti besar angka (tertinggi paling terang)."""
+    return rx.el.span(text, style={"opacity": opacity, "white_space": "normal" if wrap else "nowrap"})
+
+
+def _table(headers: list[str], rows, line, empty: str, max_height: str = "420px") -> rx.Component:
+    return rx.cond(
+        rows.length() > 0,
+        rx.box(
+            rx.table.root(
+                rx.table.header(rx.table.row(*[rx.table.column_header_cell(text) for text in headers])),
+                rx.table.body(rx.foreach(rows, line)),
+                size="1",
+                variant="surface",
+                width="100%",
+            ),
+            max_height=max_height,
+            overflow="auto",
+            width="100%",
+        ),
+        _note(empty),
+    )
+
+
+def _picker(label: str, value, on_change) -> rx.Component:
+    return rx.flex(
+        rx.text(label, size="2", color_scheme="gray"),
+        rx.select(S.Names, value=value, placeholder="Belum ada strategi", size="1", on_change=on_change),
+        align="center",
+        spacing="2",
+    )
+
+
+# ---------------------------------------------------------------------- daftar
+def _list_tab() -> rx.Component:
+    def line(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(
+                rx.link(
+                    row["name"],
+                    size="1",
+                    weight="medium",
+                    underline="hover",
+                    cursor="pointer",
+                    title="Buka detail strategi ini",
+                    on_click=Strategy_State.open_detail(row["name"]),
+                )
+            ),
+            rx.table.cell(_verdict(row["verdict"])),
+            rx.table.cell(row["n_tests"]),
+            rx.table.cell(row["evidence"]),
+            rx.table.cell(row["period"]),
+            rx.table.cell(row["trades"]),
+            rx.table.cell(row["cost"]),
+            rx.table.cell(_share(row["net"], row["net_opacity"])),
+            rx.table.cell(row["drawdown"]),
+        )
+
+    m = S.Summary
+    return rx.vstack(
+        rx.flex(
+            _badge(rx.text("Strategi terdaftar: ", m["strategies"], as_="span"), "gray"),
+            _badge(rx.text("Punya hasil historis: ", m["with_result"], as_="span"), "gray"),
+            _badge(rx.text("Pengujian tercatat (semua): ", m["total_tests"], as_="span"), "gray"),
+            _badge(rx.text("Catatan: ", m["n_records"], as_="span"), "gray"),
+            spacing="2",
+            wrap="wrap",
+        ),
+        _note(
+            "Cara baca: satu baris = satu strategi terdaftar, urut nama (bukan peringkat). Putusan = hasil "
+            "checklist yang tersimpan saat pengujian dijalankan; BELUM LAYAK berarti ada syarat yang gagal atau "
+            "belum diperiksa. Pengujian = berapa kali strategi ini diuji (termasuk sesi paper). Bukti = nomor dan "
+            "jenis catatan hasil historis terakhir. Rentang data dalam WITA, ujung kanan tidak ikut. Biaya = fee + "
+            "slippage (dan funding bila dihitung) dalam USDT. Hasil bersih = perubahan modal setelah biaya. "
+            "Drawdown = penurunan terdalam dari puncak modal. Teks hasil bersih yang lebih terang = angkanya "
+            'lebih tinggi. "-" = tidak tercatat.'
+        ),
+        _table(
+            [
+                "Strategi",
+                "Putusan",
+                "Pengujian",
+                "Bukti",
+                "Rentang data",
+                "Trade",
+                "Biaya",
+                "Hasil bersih",
+                "Drawdown",
+            ],
+            S.Rows,
+            line,
+            "Belum ada strategi terdaftar.",
+        ),
+        _note(
             rx.text(
-                """" Value At Risk \n 
-                Sharpe Ratio \n 
-                Sortino Ratio \n 
-                Maximum Drawdown \n 
-                Monte Carlo Simulation 
-                """""
+                "Pengujian tercatat per keluarga hipotesis (dipakai untuk koreksi pengujian berganda): ",
+                m["families"],
+                as_="span",
             )
         ),
-        columns="1",
-        # background_color="red",
-        # min_height="100vh",
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
+
+
+# ---------------------------------------------------------------------- detail
+def _about_card() -> rx.Component:
+    a = S.About
+    return _card(
+        "Strategi",
+        "shield-check",
+        _row("Nama", a["name"]),
+        _block("Ide", a["description"]),
+        _block("Batasan", a["note"]),
+        _block("Parameter bawaan sekarang", a["defaults"]),
+        _section("Catatan pengujian"),
+        _note(a["counts"]),
+        _note(
+            "Parameter bawaan adalah isi kode sekarang. Parameter saat diuji ada di kartu Kondisi uji dan bisa berbeda."
+        ),
+    )
+
+
+def _conditions_card() -> rx.Component:
+    r = S.Result
+    return _card(
+        "Kondisi uji",
+        "flask-conical",
+        _row("Catatan", r["id"], "Nomor catatan di research/test_tracker.jsonl."),
+        _row("Metode", r["kind"], "Backtest = satu kali jalan. Walk-forward = parameter dipilih di data latih."),
+        _row("Dicatat (WITA)", r["recorded"]),
+        _row("Keluarga hipotesis", r["family"], "Pengujian dalam satu keluarga dikoreksi bersama."),
+        _block("Hipotesis (ditulis sebelum diuji)", r["hypothesis"]),
+        _block(r["params_label"], r["params"]),
+        rx.cond(r["walk"] != stv.EMPTY, _block("Walk-forward", r["walk"])),
+        _section("Data dan biaya"),
+        _row("Simbol", r["symbol"]),
+        _row("Timeframe", r["timeframe"]),
+        _block("Rentang data", r["period"]),
+        _row("Modal awal (USDT)", r["equity"]),
+        _block("Asumsi biaya", r["costs"]),
+        _block("Aturan risiko", r["risk"]),
+    )
+
+
+def _result_card() -> rx.Component:
+    r = S.Result
+    return _card(
+        "Hasil tersimpan",
+        "clipboard-list",
+        rx.flex(rx.text("Putusan checklist", size="1", color_scheme="gray"), _verdict(r["verdict"]), justify="between"),
+        _section("Trade dan biaya"),
+        _row("Jumlah trade", r["trades"]),
+        _row("Total biaya (USDT)", r["total_cost"], "Fee + slippage semua trade, ditambah funding bila dihitung."),
+        _row("Untung rugi sebelum biaya (USDT)", r["gross_pnl"]),
+        _row("Untung rugi bersih (USDT)", r["net_pnl"]),
+        _row("Hasil bersih", r["net"], "Perubahan modal setelah biaya."),
+        _row("Drawdown terdalam", r["drawdown"], "Penurunan terdalam dari puncak modal."),
+        _row("Trade untung", r["win_rate"]),
+        _row("Profit factor", r["profit_factor"], "Total untung dibagi total rugi. Di bawah 1 = rugi."),
+        _row("Rata-rata R per trade", r["mean_r"], "Hasil bersih dibagi risiko yang dipasang."),
+        _row("Sharpe tahunan", r["sharpe"]),
+        _row("Kill switch terpicu", r["kill_switch"], "Batas drawdown risk engine tercapai selama pengujian."),
+        _row("Periode positif", r["stability"]),
+        _section("Signifikansi"),
+        _row("p sebelum koreksi", r["p_value"], "Peluang hasil sebagus ini muncul bila strategi tidak punya edge."),
+        _row("Pengujian sekeluarga saat diuji", r["family_tests"]),
+        _row("p terkoreksi (keluarga)", r["p_adjusted"], "p dikali jumlah pengujian sekeluarga. Batas 0,05."),
+        _row("Semua pengujian saat diuji", r["all_tests"]),
+        _row("p terkoreksi (semua)", r["p_adjusted_all"]),
+        _note(
+            "p terkoreksi memakai jumlah pengujian SAAT catatan dibuat dan tidak dihitung ulang di sini. Makin "
+            "banyak yang dicoba, makin mudah satu hasil tampak bagus karena kebetulan."
+        ),
+    )
+
+
+def _detail_tab() -> rx.Component:
+    def check(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["name"]), rx.table.cell(_status(row["status"])), rx.table.cell(row["detail"])
+        )
+
+    def fold(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["fold"]),
+            rx.table.cell(row["test"]),
+            rx.table.cell(row["params"]),
+            rx.table.cell(row["train_score"]),
+            rx.table.cell(row["trades"]),
+            rx.table.cell(_share(row["net"], row["net_opacity"])),
+            rx.table.cell(row["drawdown"]),
+            rx.table.cell(row["kill_switch"]),
+        )
+
+    def past(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["id"]),
+            rx.table.cell(row["recorded"]),
+            rx.table.cell(row["kind"]),
+            rx.table.cell(row["family"]),
+            rx.table.cell(row["n_tests"]),
+            rx.table.cell(row["use"]),
+        )
+
+    return rx.vstack(
+        _picker("Strategi", S.Selected, lambda v: Strategy_State.select(v)),
+        rx.cond(
+            (S.Selected != "") & ~S.Has_Result,
+            rx.callout(
+                "Belum ada hasil historis untuk strategi ini. Angka di bawah kosong, bukan nol.",
+                icon="info",
+                color_scheme="gray",
+                size="1",
+                width="100%",
+            ),
+        ),
+        rx.box(
+            _about_card(),
+            _conditions_card(),
+            _result_card(),
+            display="grid",
+            grid_template_columns=rx.breakpoints(initial="minmax(0, 1fr)", lg="repeat(3, minmax(0, 1fr))"),
+            gap="12px",
+            width="100%",
+            align_items="start",
+        ),
+        _section("Checklist metode"),
+        _note(
+            "Cara baca: tujuh butir yang wajib lolos sebelum strategi boleh disebut layak. Status diambil dari "
+            "catatan pengujian, tidak ditentukan halaman ini. LULUS = syarat terpenuhi. PERINGATAN = terpenuhi "
+            "tetapi tipis. GAGAL = tidak terpenuhi. PERIKSA MANUAL = belum dikonfirmasi manusia. Putusan LAYAK "
+            "hanya bila tidak ada GAGAL dan tidak ada PERIKSA MANUAL."
+        ),
+        _table(["Butir", "Status", "Keterangan"], S.Checklist, check, "Catatan ini tidak memuat checklist."),
+        rx.cond(
+            S.Folds.length() > 0,
+            rx.vstack(
+                _section("Lipatan walk-forward"),
+                _note(
+                    "Cara baca: satu baris = satu lipatan. Parameter dipilih di data latih (kolom Skor latih = "
+                    "nilai sasaran di data latih; sasarannya tertulis di kartu Kondisi uji), lalu dipakai di "
+                    "rentang uji yang belum pernah dilihat. Yang dinilai adalah kolom uji. Rentang uji dalam WITA, "
+                    "ujung kanan tidak ikut. Teks hasil bersih yang lebih terang = angkanya lebih tinggi. Kill "
+                    "switch = batas drawdown risk engine tercapai di lipatan itu."
+                ),
+                _table(
+                    [
+                        "No",
+                        "Rentang uji",
+                        "Parameter terpilih",
+                        "Skor latih",
+                        "Trade uji",
+                        "Hasil bersih uji",
+                        "Drawdown uji",
+                        "Kill switch",
+                    ],
+                    S.Folds,
+                    fold,
+                    "Tidak ada lipatan.",
+                ),
+                spacing="2",
+                width="100%",
+                align="stretch",
+            ),
+        ),
+        _section("Riwayat catatan"),
+        _note(
+            "Cara baca: semua catatan tracker atas nama strategi ini, terlama di atas. Waktu WITA. Hitungan = "
+            "berapa pengujian yang diwakili catatan itu. Kolom Dipakai sebagai menjelaskan kenapa sebuah catatan "
+            "menjadi hasil di halaman ini atau tidak. Hasil yang ditampilkan selalu catatan hasil historis "
+            "TERAKHIR, bukan yang terbaik."
+        ),
+        _table(
+            ["Catatan", "Dicatat", "Jenis", "Keluarga", "Hitungan", "Dipakai sebagai"],
+            S.History,
+            past,
+            "Belum ada catatan pengujian untuk strategi ini.",
+            max_height="260px",
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
+    )
+
+
+# ---------------------------------------------------------------------- bandingkan
+def _compare_tab() -> rx.Component:
+    def line(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(rx.text(row["label"], size="1", color_scheme="gray")),
+            rx.table.cell(_share(row["left"], row["left_opacity"], wrap=True)),
+            rx.table.cell(_share(row["right"], row["right_opacity"], wrap=True)),
+        )
+
+    def warning(text) -> rx.Component:
+        return rx.callout(text, icon="triangle-alert", color_scheme="orange", size="1", width="100%")
+
+    return rx.vstack(
+        rx.flex(
+            _picker("Kiri", S.Left, lambda v: Strategy_State.set_left(v)),
+            _picker("Kanan", S.Right, lambda v: Strategy_State.set_right(v)),
+            spacing="4",
+            wrap="wrap",
+        ),
+        rx.cond(
+            S.Compare_Error != "",
+            rx.callout(S.Compare_Error, icon="info", color_scheme="gray", size="1", width="100%"),
+            rx.vstack(
+                rx.foreach(S.Compare_Warnings, warning),
+                _note(
+                    "Cara baca: dua strategi pada baris yang sama, dari catatan hasil historis terakhir "
+                    "masing-masing. Tidak ada selisih, peringkat, atau pemenang. Selama ada peringatan kondisi uji "
+                    "di atas tabel, angka kedua kolom TIDAK sebanding: bedanya bisa berasal dari periode atau "
+                    "metode, bukan dari strateginya. Teks hasil bersih yang lebih terang = angkanya lebih tinggi. "
+                    'p terkoreksi di bawah 0,05 baru disebut signifikan. "-" = tidak tercatat.'
+                ),
+                rx.box(
+                    rx.table.root(
+                        rx.table.header(
+                            rx.table.row(
+                                rx.table.column_header_cell("Baris"),
+                                rx.table.column_header_cell(S.Left),
+                                rx.table.column_header_cell(S.Right),
+                            )
+                        ),
+                        rx.table.body(rx.foreach(S.Compare_Rows, line)),
+                        size="1",
+                        variant="surface",
+                        width="100%",
+                    ),
+                    overflow="auto",
+                    width="100%",
+                ),
+                spacing="3",
+                width="100%",
+                align="stretch",
+            ),
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
+    )
+
+
+# ---------------------------------------------------------------------- panel
+def _usage() -> rx.Component:
+    def line(label: str, *content) -> rx.Component:
+        return rx.box(rx.text(label, size="1", weight="bold", color_scheme="green"), *content)
+
+    return rx.card(
+        rx.vstack(
+            rx.flex(
+                rx.icon("info", size=14),
+                rx.text("Tentang halaman ini", size="2", weight="bold"),
+                align="center",
+                spacing="2",
+            ),
+            line(
+                "Apa ini",
+                _note(
+                    "Penampil strategi terdaftar dan hasil pengujian yang sudah tersimpan di "
+                    "research/test_tracker.jsonl. Membuka halaman ini tidak menjalankan pengujian dan tidak "
+                    "menambah jumlah pengujian."
+                ),
+            ),
+            line(
+                "Kegunaan",
+                _note(
+                    "Melihat strategi apa saja yang ada, sudah diuji berapa kali, dengan kondisi apa, berapa "
+                    "biayanya, dan apakah lolos checklist metode."
+                ),
+            ),
+            line(
+                "Batasan",
+                _note(
+                    "Hanya ringkasan yang tersimpan; kurva modal dan daftar trade tidak ada di sini. Hasil sesi "
+                    "paper dan testnet ada di halaman Execution dan tidak dicampur ke sini. Catatan yang menyentuh "
+                    "holdout tidak ditampilkan. Angka masa lalu bukan janji hasil ke depan."
+                ),
+            ),
+            line(
+                "Menambah hasil",
+                _note(
+                    "Jalankan pengujian di terminal, lalu tekan Muat ulang. Setiap kali dijalankan, jumlah pengujian "
+                    "bertambah dan p terkoreksi makin berat, jadi tulis hipotesisnya dulu:"
+                ),
+                rx.code(BACKTEST_COMMAND, size="1", style={"white_space": "pre-wrap", "overflow_wrap": "anywhere"}),
+            ),
+            spacing="2",
+            width="100%",
+            align="stretch",
+        ),
+        width="100%",
+    )
+
+
+def _panel_strategy() -> rx.Component:
+    return rx.vstack(
+        rx.cond(
+            S.Error != "", rx.callout(S.Error, icon="triangle-alert", color_scheme="orange", size="1", width="100%")
+        ),
+        rx.box(
+            rx.flex(
+                rx.flex(
+                    rx.icon("list-checks", size=14),
+                    rx.text("Strategi", size="2", weight="bold"),
+                    align="center",
+                    spacing="2",
+                ),
+                rx.flex(
+                    rx.segmented_control.root(
+                        *[rx.segmented_control.item(name, value=name) for name in SUB_TABS],
+                        value=S.Sub_Tab,
+                        size="1",
+                        on_change=lambda v: Strategy_State.set_sub_tab(v),
+                    ),
+                    rx.icon_button(
+                        rx.icon("refresh-cw", size=13),
+                        size="1",
+                        variant="soft",
+                        title="Muat ulang: baca lagi daftar strategi dan catatan pengujian",
+                        on_click=S.reload,
+                    ),
+                    align="center",
+                    spacing="2",
+                ),
+                justify="between",
+                align="center",
+                wrap="wrap",
+                spacing="2",
+                padding="8px 10px",
+                border_bottom=BORDER,
+            ),
+            rx.box(
+                rx.match(S.Sub_Tab, (SUB_TABS[1], _detail_tab()), (SUB_TABS[2], _compare_tab()), _list_tab()),
+                padding="12px",
+            ),
+            background=PANEL,
+            border=BORDER,
+            border_radius="10px",
+            width="100%",
+        ),
+        _usage(),
+        spacing="3",
+        width="100%",
+        padding="4px 16px 32px 0",
+    )
+
+
+def _panel_risk() -> rx.Component:
+    """Tab Risk belum diisi (Monte Carlo dan ukuran risiko portofolio belum dikerjakan)."""
+    return rx.vstack(
+        rx.heading("Risk Management", size="9", color="white", letter_spacing="2px"),
+        rx.text("Value At Risk"),
+        rx.text("Sharpe Ratio"),
+        rx.text("Sortino Ratio"),
+        rx.text("Maximum Drawdown"),
+        rx.text("Monte Carlo Simulation"),
+        _note("Belum dikerjakan. Aturan risiko yang sudah jalan (risk engine) terlihat di halaman Execution."),
+    )
+
+
+@rx.page(route="/terminal/strategy_n_risk", title="Numora | Strategy & Risk Management", on_load=Strategy_State.on_load)
+@terminal_template
+def index() -> rx.Component:
+    return rx.cond(terminal_template_state.tab_params == "risk", _panel_risk(), _panel_strategy())
