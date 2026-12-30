@@ -178,6 +178,40 @@ Garis putih adalah urutan asli, garis biru nilai tengah tiap nomor trade. Pita P
 pita. Untuk melihat skenario buruk, periksa P5 hasil akhir dan P95 drawdown. Peluang menyatakan bagian jalur
 yang mengalami kejadian tersebut. Tanda `-` berarti batas tidak tercatat, bukan peluang nol.
 
+### Batang sebaran hasil akhir (area hijau dan merah)
+
+Di ujung kanan chart ada batang mendatar yang berbagi sumbu tegak dengan kurva modal, jadi tiap batang sejajar
+dengan tempat jalur berakhir. Kegunaannya: melihat ke mana SEMUA jalur berakhir, bukan hanya lima persentilnya.
+
+- **Hijau** = jalur berakhir untung (hasil akhir > 0%). **Merah** = jalur berakhir rugi atau impas (<= 0%).
+  Batasnya garis putus-putus merah di 0% (modal awal). Tiap batang murni hijau atau murni merah karena 0%
+  selalu menjadi batas batang.
+- Panjang batang = bagian jalur yang berakhir di rentang itu; angkanya ditulis di ujung batang. Jumlah semua
+  batang 100%. Jumlah batang merah sama dengan baris "Hasil akhir rugi atau impas" di tabel peluang.
+- Garis tipis di belakang pita adalah 150 jalur contoh (hijau berakhir untung, merah berakhir rugi), diambil
+  merata dari jalur terendah sampai tertinggi menurut hasil akhirnya, supaya perbandingan warnanya mengikuti
+  semua jalur. Angka di batang dan di analisis tetap dihitung dari semua jalur.
+- Rentang gambar = persentil 0,5 sampai 99,5 hasil akhir. Jalur yang lebih ekstrem tidak dibuang: ia dihitung di
+  batang paling ujung areanya, dan bagiannya disebut di baris "Di luar gambar". Jalur contoh yang lebih ekstrem
+  terpotong di tepi gambar.
+- Batang tidak memunculkan kotak keterangan saat disorot (angkanya sudah tertulis); kotak keterangan tetap
+  membaca pita dan urutan asli pada satu nomor trade.
+
+Di bawah chart, **Analisis sebaran hasil akhir** disusun otomatis dengan aturan tetap (`monte_carlo.distribution_rows`):
+
+| Baris | Isi |
+| --- | --- |
+| Area hijau | Bagian jalur yang berakhir untung, nilai tengah, rata-rata, dan rentang separuh tengahnya. |
+| Area merah | Sama, untuk jalur yang berakhir rugi atau impas. |
+| Perbandingan | Berapa jalur hijau untuk tiap jalur merah (atau sebaliknya), dan sumbangan tiap area ke rata-rata hasil akhir: bagian jalur dikali rata-rata areanya. Jumlah keduanya = rata-rata semua jalur. |
+| Puncak sebaran | Batang terpanjang: rentang hasil akhir yang paling sering terjadi, dan di area mana. |
+| Bentuk sebaran | Rata-rata dibanding nilai tengah. Selisih lebih dari 10% lebar separuh tengah (P25 sampai P75) disebut ekor atas atau ekor bawah lebih panjang; selain itu "kira-kira setangkup". |
+| Di luar gambar | Muncul hanya bila ada jalur di luar rentang gambar. |
+
+Batasan: luas hijau berbanding merah adalah peluang berakhir untung berbanding rugi BILA trade yang sama datang
+dalam urutan lain. Itu bukan peluang untung ke depan dan tidak mengubah putusan kelayakan. Mengacak trade lama
+tidak menciptakan keunggulan: rata-rata return per trade tetap sama di semua jalur.
+
 Penurunan dihitung saat tiap trade selesai, jadi kerugian saat posisi masih terbuka tidak terlihat dan angka
 biasanya lebih dangkal daripada penurunan per candle. Jalur terus berjalan sesudah melewati batas kill switch.
 Aturan risiko tidak diterapkan ulang. Simulasi tidak memodelkan perubahan pasar di masa depan. Terutama bila

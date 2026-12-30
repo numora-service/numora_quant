@@ -1826,6 +1826,48 @@ Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
 - Hasil lengkap sesi `tn2` belum dicatat; menunggu ringkasan akhir dan `orders.jsonl` dari pemilik.
 - Tidak ada backtest, tidak ada catatan tracker baru. Holdout tidak dibuka.
 
+## Risk: batang sebaran hasil akhir dan analisis area hijau merah (31 Des 2026 dini hari)
+
+Cabang `feat/monte-carlo-distribution`, di atas `main` @ `fab7295`.
+
+### Permintaan pemilik (31 Des 2026, 00.40 dan 00.42 WITA)
+
+- Di chart Monte Carlo, di ujung kanan ada bar chart yang menunjukkan distribusi (contoh gambar: kurva modal di
+  kiri, batang "final value" di kanan).
+- Area merah dan hijau ditampilkan dan diberi analisis.
+
+### Yang selesai
+
+- **Hitungan (calculation).** `monte_carlo.distribution` mengelompokkan hasil akhir semua jalur ke batang
+  selebar sama. Lebar dibulatkan (1, 2, 2,5, 5 kali pangkat sepuluh) dan batas batang adalah kelipatannya, jadi
+  0% selalu batas batang: tiap batang murni hijau (untung) atau merah (rugi atau impas, sama dengan
+  `prob_loss_pct`). Rentang gambar persentil 0,5 sampai 99,5; jalur di luar itu dihitung di batang paling ujung
+  areanya dan bagiannya dilaporkan. `monte_carlo.sample_paths` mengambil 150 jalur contoh merata menurut hasil
+  akhir. `monte_carlo.distribution_rows` menyusun analisis dengan aturan tetap. `risk_view.monte_carlo_view`
+  menambah kunci `distribution`, `paths`, `analysis`.
+- **Gambar (visual).** `_risk_charts.fan_figure` sekarang dua bagian dengan sumbu tegak bersama: kiri jalur
+  contoh, pita, P50, urutan asli; kanan batang sebaran dengan persen di ujung tiap batang. Garis putus-putus di
+  0%. Kartu "Sebaran kurva modal" mendapat panduan baca dan blok "Analisis sebaran hasil akhir" (tanda warna
+  per area). Chart tetap Plotly tanpa zoom roda mouse.
+- Dokumen: `docs/STRATEGY_UI.md` (bagian baru cara baca batang dan tabel isi analisis).
+
+### Uji browser (sandbox)
+
+- `random_entry` (T000017, 687 trade, 1.000 jalur, blok 9, seed 0): 20 batang, 55,3% jalur hijau dan 44,7%
+  merah; angka merah sama dengan tabel peluang. Batang sejajar dengan sumbu kurva modal.
+- Temuan saat uji: kotak keterangan mode "satu nomor trade" memilih batang yang PANJANGNYA paling dekat dengan
+  kursor, bukan batang di bawah kursor. Karena itu batang tidak diberi kotak keterangan; persennya ditulis
+  langsung di batang.
+
+### Yang TIDAK dilakukan dan batasan
+
+- Bukan pengujian: tidak ada backtest, tidak ada catatan tracker baru. Holdout tidak dibuka.
+- Luas hijau berbanding merah bukan peluang untung ke depan. Semua strategi masih BELUM LAYAK.
+- Lebar batang mengikuti rentang hasil akhir; jumlah batang berubah-ubah (sekitar 12 sampai 25) dan tidak bisa
+  diatur dari halaman.
+- Pekerjaan chart simulasi strategi (indikator gaya TradingView, profil rentang) masih berjalan di cabang
+  `feat/strategy-sim-chart`, belum di-push.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -1939,6 +1981,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   catatan). Holdout tidak dibuka.
 - Execution: kotak posisi, label PnL, zoom roda mouse (30 Des 2026 malam): perubahan tampilan saja, tidak ada pengujian
   strategi. Hitungan tetap 2.646. Holdout tidak dibuka.
+- Risk: batang sebaran hasil akhir (31 Des 2026 dini hari): Monte Carlo mengacak trade arsip, bukan pengujian.
+  Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2226,3 +2270,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    lalu melihat chart Execution saat `tn2` punya posisi, dan menjawab pertanyaan (av) soal menyeret stop. Sesudah `tn2` berhenti, pemilik mengirim ringkasan akhir dan isi
    `runtime/live/tn2/orders.jsonl`; dari situ dicatat hasil `tn2` (penutupan posisi, pembatalan order stop,
    kode -2022, dan selisih harga isi akibat order bursa yang telat sekitar 61 detik dari harga acuan paper).
+29. Risk: batang sebaran (31 Des 2026 dini hari): pemilik me-merge PR ini dan menarik `main`. Berikutnya:
+   menyelesaikan chart simulasi strategi di sub-tab baru Strategy (cabang `feat/strategy-sim-chart`: trade arsip
+   di atas candle, tombol Indikator dengan daftar dan setting mengambang, Volume Profile dan TPO untuk rentang
+   yang ditarik dengan mouse). Alat gambar (garis, kotak) sesudah itu. Masih terbuka: (av), (au), (an), (af),
+   dan perbaikan order bursa yang telat sekitar satu menit.

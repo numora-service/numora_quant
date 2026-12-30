@@ -77,7 +77,10 @@ class Strategy_State(rx.State):
     Risk_Probabilities: list[dict[str, str]] = []
     Risk_Headline: str = ""
     Risk_Conclusion: list[dict[str, str]] = []
+    Risk_Analysis: list[dict[str, str]] = []
     _fan_data: dict[str, list[float]] = {}
+    _spread_data: dict[str, Any] = {}
+    _path_data: dict[str, Any] = {}
     _revision: int = 0
 
     Portfolio_Method: str = "equal"
@@ -124,7 +127,7 @@ class Strategy_State(rx.State):
     @rx.var
     def Risk_Figure(self) -> go.Figure:
         """Gambar dari pita hasil tombol simulasi, bukan pemicu hitung ulang."""
-        return fan_figure(self._fan_data)
+        return fan_figure(self._fan_data, self._spread_data, self._path_data)
 
     def _show_equity(self) -> None:
         """Baca Parquet hanya ketika Detail dibuka atau pilihan Detail berubah."""
@@ -143,7 +146,10 @@ class Strategy_State(rx.State):
         self.Risk_Probabilities = view.get("probabilities", [])
         self.Risk_Headline = view.get("headline", "")
         self.Risk_Conclusion = view.get("conclusion", [])
+        self.Risk_Analysis = view.get("analysis", [])
         self._fan_data = view.get("fan", {})
+        self._spread_data = view.get("distribution", {})
+        self._path_data = view.get("paths", {})
 
     def _reset_risk(self) -> None:
         """Muat ulang membatalkan tampilan hasil dari katalog lama, termasuk yang masih dihitung."""
