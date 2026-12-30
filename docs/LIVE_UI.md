@@ -56,7 +56,7 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, order stop di bursa (terpasang di harga berapa dan kapan terakhir dipastikan), selisih harga (lihat `docs/TESTNET.md`) |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
 | Kartu Setting chart | Timeframe chart, jumlah candle, saklar volume, ekuitas, penanda, garis |
-| Kartu Indikator chart | Saklar Volume Profile, TPO, garis POC/VAH/VAL; angka tick per baris dan value area |
+| Kartu Indikator chart | Sub tab "Profil harian" (saklar Volume Profile, TPO, garis POC/VAH/VAL; tick per baris, value area) dan sub tab "Volatilitas ML" (perkiraan range sesi berjalan dari keluaran M5/tab ML, batas gerak, rezim HMM bila tersimpan, saklar garis batas gerak) |
 | Kartu Order flow | Saklar volume delta dan Footprint; angka tick per baris footprint dan perbandingan imbalance |
 | Tabel | Sub tab Trade, Order ditolak, Jurnal; tiap tabel punya panduan baca di atasnya |
 | Tentang halaman ini | Ringkasan kegunaan, cara baca, batasan, perintah terminal |
@@ -323,7 +323,26 @@ https://www.tradingview.com/. Logo TradingView ditampilkan di chart dan tautanny
 halaman ini", sesuai syarat atribusi pustaka itu. Isi NOTICE pustakanya disalin di
 `assets/lightweight_chart.NOTICE.txt`.
 
+## Prediksi volatilitas sesi ini (Volatilitas ML)
+
+Sub tab "Volatilitas ML" berada di dalam kartu "Indikator chart" (sehingga jumlah kartu halaman tetap 6).
+Pembacaannya dilakukan fungsi murni di `_4_execution_n_paper_trade/ml_view.py` dari berkas yang sudah
+tersimpan di `_offline_data/<SYMBOL>/analysis/vol/`: `forecasts.parquet` (keluaran M5) dicek lebih dulu,
+lalu jatuh ke `result.parquet` (keluaran tab Machine Learning). Halaman tidak pernah melatih ulang model
+dan tidak memakai jaringan.
+
+| Hal | Isi |
+|---|---|
+| Kegunaan | Memperkirakan BESAR rentang gerak harga (tinggi dikurangi rendah) untuk SATU sesi yang sedang berjalan (08.00 WITA sampai 08.00 WITA esok hari / 00.00 UTC), bukan arah naik atau turun |
+| Cara baca | Tebakan range = gabungan HAR-X + LightGBM dalam % dan satuan harga dari harga buka sesi. "Sudah X% dari tebakan" membandingkan rentang yang sudah terjadi di sesi ini terhadap tebakan. Batas atas gerak (90%) memakai batas awal sebelum kalibrasi conformal. Rezim HMM menampilkan Tenang/Ramai beserta peluangnya bila kolomnya tersedia di berkas (bila tidak, ditampilkan `-`). Saklar "Garis batas gerak (bukan target)" (bawaan mati) menggambar dua garis putus-putus mendatar (harga buka +/- batas atas gerak 90%) sebagai pengingat batas besar gerak, BUKAN target harga atau sinyal beli/jual |
+| Batasan | Tidak menebak arah harga. Hanya menampilkan SATU sesi berjalan; tidak menampilkan metrik evaluasi atau deret historis, dan menolak menampilkan angka untuk tanggal di rentang holdout (1 Mei-25 Des 2026). Bila berkas tidak ada, rusak, atau perkiraannya bukan untuk sesi berjalan ("perkiraan usang"), angka tidak ditampilkan dan garis tidak digambar. Kalibrasi conformal gagal lulus penilaian M5 sehingga batas awal yang tetap dipakai. Kejutan berita tetap bisa menembus batas |
+
 ## Tes
+
+- `_4_execution_n_paper_trade/tests/test_ml_view.py`: pembacaan `forecasts.parquet` (M5) dan `result.parquet`
+  (tab ML), berkas tidak ada, perkiraan usang, berkas rusak, penolakan tanggal holdout, pergantian sesi tepat
+  00.00 UTC (08.00 WITA), hitungan tangan "sudah X% dari tebakan", bukti tanpa look-ahead, serta uji impor
+  dan pembangunan pohon komponen halaman Execution.
 
 - `_4_execution_n_paper_trade/tests/test_session_view.py`: penggabungan candle, candle berjalan, penanda,
   garis posisi, kesehatan sesi, file KILL, order ditolak, teks kartu, daftar sesi, cache, dan penolakan nama

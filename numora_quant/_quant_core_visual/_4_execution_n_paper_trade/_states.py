@@ -13,11 +13,13 @@ import json
 import reflex as rx
 
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
 
 CHART_ID = "numora-live-chart"
+INDICATOR_TABS = ["Profil harian", "Volatilitas ML"]
 TABLE_TABS = ["Trade", "Order ditolak", "Jurnal"]
 TAIL_BARS = 3  # candle tutup terakhir yang ikut dikirim tiap detik (menutup celah bila satu detik terlewat)
 VISIBLE_BARS = 150  # candle yang terlihat saat chart dibuka
@@ -33,6 +35,7 @@ FLAGS = (
     "Show_Levels",
     "Show_Delta",
     "Show_Footprint",
+    "Show_ML_Bounds",
 )
 VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent", "FP_Ticks", "FP_Ratio")
 
@@ -53,6 +56,8 @@ class Execution_State(rx.State):
     Show_Levels: bool = True  # garis POC, VAH, VAL
     Show_Delta: bool = True  # panel volume delta
     Show_Footprint: bool = False  # footprint per candle (mengubah tampilan candle, jadi bawaan mati)
+    Show_ML_Bounds: bool = False  # garis batas besar gerak ML (bawaan mati; bukan target harga)
+    Indicator_Tab: str = INDICATOR_TABS[0]
     FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
     FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
     Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
@@ -70,6 +75,7 @@ class Execution_State(rx.State):
     Head: dict[str, str] = {}
     Account: dict[str, str] = {}
     Risk: dict[str, str] = {}
+    ML: dict[str, str] = {}
     Trade_Rows: list[dict[str, str]] = []
     Rejection_Rows: list[dict[str, str]] = []
     Journal_Rows: list[dict[str, str]] = []
@@ -98,7 +104,7 @@ class Execution_State(rx.State):
     def _clear(self, message: str) -> None:
         self.Has_View = False
         self.Error = message
-        self.Head, self.Account, self.Risk = {}, {}, {}
+        self.Head, self.Account, self.Risk, self.ML = {}, {}, {}, {}
         self.Trade_Rows, self.Rejection_Rows, self.Journal_Rows = [], [], []
         self._chart_key = ""
         self.Profile_Note = ""
@@ -181,6 +187,8 @@ class Execution_State(rx.State):
 
         fields = sv.display_fields(view)
         self.Head, self.Account, self.Risk = fields["head"], fields["account"], fields["risk"]
+        ml_snap = mv.load_ml_for_view(view)
+        self.ML = mv.display_ml_fields(ml_snap)
         self.Trade_Rows = view["trade_rows"]
         self.Rejection_Rows = view["rejection_rows"]
         self.Journal_Rows = view["journal_rows"]
@@ -199,12 +207,14 @@ class Execution_State(rx.State):
         profile_key = f"{self._ticks}|{self._va}|{sv.profile_key(view)}"
         fp_setting = f"{self._fp_ticks}|{self._fp_ratio}"
         fp_marks = sv.footprint_marks(view)
+        base_lines = list(view["lines"]) if self.Show_Lines else []
+        ml_lines = list(ml_snap["lines"]) if self.Show_ML_Bounds else []
         payload = {
             "key": key,
             "view_key": view_key,
             "tz_offset_seconds": sv.WITA_OFFSET_SECONDS,
             "markers": sv.chart_markers(view),
-            "lines": view["lines"],
+            "lines": base_lines + ml_lines,
             "max_bars": self._bars,
         }
         # Kiriman ekor hanya menambah dan menimpa. Bila yang berubah lebih dari ekornya (tab tertidur, candle
@@ -229,7 +239,7 @@ class Execution_State(rx.State):
                     "volume": self.Show_Volume,
                     "equity": self.Show_Equity,
                     "markers": self.Show_Markers,
-                    "lines": self.Show_Lines,
+                    "lines": self.Show_Lines or self.Show_ML_Bounds,
                     "vp": self.Show_VP,
                     "tpo": self.Show_TPO,
                     "levels": self.Show_Levels,
@@ -312,6 +322,11 @@ class Execution_State(rx.State):
             # ulang. Pilihan lain mempertahankan posisi gulir.
             return self._refresh(full=True, keep_view=name != "Show_Footprint")
         return None
+
+    @rx.event
+    def set_indicator_tab(self, value: str):
+        if value in INDICATOR_TABS:
+            self.Indicator_Tab = value
 
     @rx.event
     def set_table_tab(self, value: str):

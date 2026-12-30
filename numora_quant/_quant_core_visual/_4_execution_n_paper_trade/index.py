@@ -7,10 +7,11 @@ import reflex as rx
 
 from numora_quant._components.template.terminal_template import terminal_template
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 
-from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, TABLE_TABS, Execution_State
+from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, INDICATOR_TABS, TABLE_TABS, Execution_State
 
 S = Execution_State
 BG = "#131722"
@@ -373,10 +374,19 @@ def _settings_card() -> rx.Component:
     )
 
 
+def _ml_status_badge() -> rx.Component:
+    return rx.match(
+        S.ML["status"],
+        (mv.STATUS_OK, _badge("Tersedia", "green")),
+        (mv.STATUS_STALE, _badge("Perkiraan usang", "orange")),
+        (mv.STATUS_HOLDOUT, _badge("Rentang holdout", "orange")),
+        (mv.STATUS_CORRUPT, _badge("Berkas rusak", "orange")),
+        _badge("Belum ada berkas", "gray"),
+    )
+
+
 def _indicator_card() -> rx.Component:
-    return _card(
-        "Indikator chart",
-        "chart-bar-big",
+    profiles_tab = rx.vstack(
         _section("Profil harian"),
         _switch("Volume Profile", "Show_VP", "Batang mendatar: volume yang terjadi di tiap baris harga, per hari."),
         _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga."),
@@ -395,6 +405,73 @@ def _indicator_card() -> rx.Component:
             "Penjelasan lengkap ada di kartu paling bawah."
         ),
         rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+    ml_tab = rx.vstack(
+        rx.flex(
+            rx.text("Prediksi volatilitas sesi ini", size="1", weight="bold", color_scheme="green"),
+            _ml_status_badge(),
+            justify="between",
+            align="center",
+            spacing="2",
+            width="100%",
+        ),
+        _row("Sesi", S.ML["session_date"], "Satu sesi = 08.00 WITA sampai 08.00 WITA esok hari (00.00 UTC)."),
+        _row(
+            "Tebakan range",
+            S.ML["range_text"],
+            "Perkiraan besar gerak (tinggi - rendah) gabungan HAR-X + LightGBM, bukan arah harga.",
+        ),
+        _row(
+            "Terjadi di sesi ini",
+            S.ML["progress_text"],
+            "Perbandingan range yang sudah terjadi di sesi ini terhadap tebakan.",
+        ),
+        _row(
+            "Batas atas gerak (90%)",
+            S.ML["bound_text"],
+            "Batas awal 90% dari harga buka sesi (conformal gagal lolos uji M5, jadi batas awal yang dipakai).",
+        ),
+        _row(
+            "Batas conformal",
+            S.ML["conformal_text"],
+            "Hanya catatan; tidak dipakai untuk garis karena gagal lulus penilaian M5.",
+        ),
+        _row(
+            "Rezim HMM",
+            S.ML["regime_text"],
+            "Tenang atau ramai beserta peluangnya bila tersimpan di berkas.",
+        ),
+        _row("Berkas", S.ML["source"]),
+        _row("Dibuat", S.ML["created"]),
+        rx.cond(S.ML["message"] != "", _note(S.ML["message"])),
+        _section("Garis di chart"),
+        _switch(
+            "Garis batas gerak (bukan target)",
+            "Show_ML_Bounds",
+            "Dua garis putus-putus mendatar (harga buka +/- batas atas gerak 90%). Hanya aktif bila perkiraan "
+            "cocok dengan sesi berjalan. Ini batas besar gerak, bukan target harga.",
+        ),
+        _section("Panduan & batasan"),
+        _note(f"Kegunaan: {mv.USAGE_TEXT['kegunaan']}"),
+        _note(f"Cara baca: {mv.USAGE_TEXT['cara_baca']}"),
+        _note(f"Batasan: {mv.USAGE_TEXT['batasan']}"),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+    return _card(
+        "Indikator chart",
+        "chart-bar-big",
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in INDICATOR_TABS],
+            value=S.Indicator_Tab,
+            size="1",
+            on_change=lambda v: Execution_State.set_indicator_tab(v),
+        ),
+        rx.match(S.Indicator_Tab, (INDICATOR_TABS[1], ml_tab), profiles_tab),
     )
 
 
@@ -631,6 +708,13 @@ def _usage() -> rx.Component:
                     "Binance, jadi hanya terisi selama proses sesi hidup; candle sebelum sesi dijalankan tidak "
                     "punya footprint. Candle yang transaksinya tidak lengkap ditandai 'sebagian'. Hanya tampilan: "
                     "strategi tidak membaca footprint, dan imbalance bukan sinyal yang sudah teruji."
+                ),
+            ),
+            line(
+                "Prediksi volatilitas sesi ini (ML M5)",
+                _note(
+                    f"Kegunaan: {mv.USAGE_TEXT['kegunaan']} Cara baca: {mv.USAGE_TEXT['cara_baca']} "
+                    f"Batasan: {mv.USAGE_TEXT['batasan']}"
                 ),
             ),
             line(
