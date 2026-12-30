@@ -248,3 +248,62 @@ def test_session_profiles_from_candles_hand_calculated_and_utc_boundary():
     assert [s.date for s in sessions_wita] == ["2024-03-01", "2024-03-02"]
     np.testing.assert_allclose(sessions_wita[0].profile, [0.5, 0.5], atol=1e-12)
     np.testing.assert_allclose(sessions_wita[1].profile, [0.75, 0.25], atol=1e-12)
+
+
+def test_novelty_alternating_equal_distances_percentile_is_one():
+    # Regresi: 24 sesi bergantian pA/pB dengan window=2 menghasilkan 22 jarak riwayat yang secara
+    # matematis sama persis dengan target_dist. Persentil wajib 1,0 (bukan turun karena galat ±1e-16).
+    p_a = np.array([0.3, 0.7, 0.0, 0.0, 0.0])
+    p_b = np.array([0.0, 0.0, 0.1, 0.6, 0.3])
+    start = pd.Timestamp("2024-01-01", tz="UTC")
+    history = [
+        SessionProfile(
+            (start + pd.Timedelta(days=i)).strftime("%Y-%m-%d"),
+            p_a if i % 2 == 0 else p_b,
+            100.0,
+            200.0,
+            1000.0,
+        )
+        for i in range(24)
+    ]
+    target = SessionProfile("2024-01-25", p_a, 100.0, 200.0, 1000.0)
+
+    res = novelty(history, target, window=2)
+    assert res.n_history == 22
+    assert res.percentile == pytest.approx(1.0, abs=1e-12)
+
+
+def test_session_profiles_from_candles_rejects_nan_nat_timestamps():
+    t0 = int(pd.Timestamp("2024-03-01T00:00:00Z").value // 10**6)
+    df_nan_ot = pd.DataFrame(
+        {
+            "open_time": [float(t0), math.nan],
+            "low": [100.0, 150.0],
+            "high": [150.0, 200.0],
+            "volume": [10.0, 10.0],
+        }
+    )
+    with pytest.raises(ValueError, match="open_time"):
+        session_profiles_from_candles(df_nan_ot, bins=4)
+
+    df_inf_ot = pd.DataFrame(
+        {
+            "open_time": [float(t0), math.inf],
+            "low": [100.0, 150.0],
+            "high": [150.0, 200.0],
+            "volume": [10.0, 10.0],
+        }
+    )
+    with pytest.raises(ValueError, match="open_time"):
+        session_profiles_from_candles(df_inf_ot, bins=4)
+
+    df_nat_dt = pd.DataFrame(
+        {
+            "datetime": [pd.Timestamp("2024-03-01T00:00:00Z"), pd.NaT],
+            "low": [100.0, 150.0],
+            "high": [150.0, 200.0],
+            "volume": [10.0, 10.0],
+        }
+    )
+    with pytest.raises(ValueError, match="datetime"):
+        session_profiles_from_candles(df_nat_dt, bins=4)

@@ -197,3 +197,37 @@ def test_pbo_combination_limit_and_runtime():
     elapsed = time.perf_counter() - t0
     assert res.n_combinations == 924
     assert elapsed < 5.0
+
+
+def test_pbo_is_ties_invariant_to_column_permutation():
+    # Regresi: matriks 8x3, S=4. Kolom 0 dan kolom 1 identik di blok 0 & 1 (seri sebagai juara IS
+    # pada split IS=(0,1)), tetapi berbeda jauh di blok 2 & 3 (OOS=(2,3): col 1 menang, col 0 kalah).
+    # Menukar urutan kolom tidak boleh mengubah PBO, logit, maupun degradation_slope.
+    import itertools
+
+    mat = np.array(
+        [
+            # Blok 0: col 0 == col 1 (kuat), col 2 lemah
+            [0.05, 0.05, -0.02],
+            [0.07, 0.07, -0.04],
+            # Blok 1: col 0 == col 1 (kuat), col 2 lemah
+            [0.04, 0.04, -0.03],
+            [0.06, 0.06, -0.01],
+            # Blok 2: col 0 jatuh, col 1 tetap kuat, col 2 menengah
+            [-0.05, 0.06, 0.01],
+            [-0.03, 0.08, 0.02],
+            # Blok 3: col 0 jatuh, col 1 tetap kuat, col 2 menengah
+            [-0.04, 0.05, 0.01],
+            [-0.06, 0.07, 0.02],
+        ]
+    )
+    base = compute_pbo(mat, n_blocks=4)
+    # Pada split IS=(0,1), OOS=(2,3): col 0 & col 1 seri juara IS; OOS rank col 0 = 1, col 1 = 3
+    # -> rata-rata rank = 2,0 -> omega = 2/4 = 0,5 -> logit = 0,0.
+    assert base.logits[0] == pytest.approx(0.0, abs=1e-12)
+
+    for perm in itertools.permutations([0, 1, 2]):
+        res = compute_pbo(mat[:, list(perm)], n_blocks=4)
+        assert res.pbo == pytest.approx(base.pbo, abs=1e-15)
+        np.testing.assert_allclose(res.logits, base.logits, atol=1e-12)
+        assert res.degradation_slope == pytest.approx(base.degradation_slope, abs=1e-12)

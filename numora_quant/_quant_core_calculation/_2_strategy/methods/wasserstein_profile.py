@@ -333,16 +333,16 @@ def novelty(
     target_prof = _validate_profile(target.profile, "target.profile")
     n_bins = target_prof.size
     mat = np.vstack([_validate_profile(s.profile) for s in past])  # (M, B), urut kronologis
-    cdfs = np.cumsum(mat, axis=1)  # (M, B)
 
-    # Profile rata-rata window sesi terakhir sebelum target.
-    ref_prof = np.mean(mat[-w:], axis=0)
-    ref_prof = ref_prof / float(ref_prof.sum())
+    # Hitung semua profile rata-rata jendela lewat jalur yang persis sama (tanpa prefix-sum drift)
+    # agar target_dist dan hist_dists bebas selisih pembulatan ±1e-16 saat jarak secara matematis sama.
+    windows = np.lib.stride_tricks.sliding_window_view(mat, w, axis=0)  # (M - w + 1, B, w)
+    ref_profs = np.mean(windows, axis=2)  # (M - w + 1, B)
+    ref_profs = ref_profs / ref_profs.sum(axis=1, keepdims=True)
+
+    ref_prof = ref_profs[-1].copy()
     target_dist = profile_distance(target_prof, ref_prof)
 
-    # Riwayat novelty kausal untuk setiap past[i] yang punya `window` sesi sebelumnya (i >= w).
-    # Karena rata-rata CDF = CDF dari rata-rata profile (linearitas cumsum), perhitungan bisa
-    # memakai prefix sum pada `cdfs` tanpa loop lambat.
     m = mat.shape[0]
     n_hist = m - w
     if n_hist == 0:
@@ -353,12 +353,10 @@ def novelty(
             reference_profile=ref_prof,
         )
 
-    prefix = np.zeros((m + 1, n_bins), dtype=float)
-    prefix[1:] = np.cumsum(cdfs, axis=0)
-    # Untuk i in [w..m-1], rata-rata CDF dari [i-w..i-1] adalah (prefix[i] - prefix[i-w]) / w.
-    hist_ref_cdfs = (prefix[w:m] - prefix[0 : m - w]) / float(w)
-    hist_dists = np.sum(np.abs(cdfs[w:m] - hist_ref_cdfs), axis=1) / n_bins
-    pct = float(np.mean(hist_dists <= target_dist))
+    cdfs = np.cumsum(mat[w:m], axis=1)
+    hist_ref_cdfs = np.cumsum(ref_profs[:-1], axis=1)
+    hist_dists = np.sum(np.abs(cdfs - hist_ref_cdfs), axis=1) / n_bins
+    pct = float(np.mean(hist_dists <= target_dist + 1e-12))
 
     return NoveltyResult(
         distance=target_dist,
@@ -371,17 +369,34 @@ def novelty(
 def _extract_utc_dates(candles: pd.DataFrame) -> np.ndarray:
     """Ambil string tanggal sesi UTC ('YYYY-MM-DD', mulai 00.00 UTC / 08.00 WITA) per baris."""
     if "open_time" in candles.columns:
-        ot = candles["open_time"].to_numpy(dtype="int64")
+        raw = candles["open_time"]
+        if raw.isna().any():
+            raise ValueError("Kolom 'open_time' berisi NaN atau nilai kosong.")
+        try:
+            ot_float = raw.to_numpy(dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Kolom 'open_time' harus berupa angka epoch milidetik UTC.") from exc
+        if not np.all(np.isfinite(ot_float)):
+            raise ValueError("Kolom 'open_time' berisi NaN atau inf.")
+        ot = ot_float.astype("int64")
         days = ot // _DAY_MS
         # Konversi unik saja agar cepat untuk jutaan baris.
         unique_days, inv = np.unique(days, return_inverse=True)
-        labels = np.array(
-            [pd.Timestamp(int(d) * _DAY_MS, unit="ms", tz="UTC").strftime("%Y-%m-%d") for d in unique_days],
-            dtype=object,
-        )
+        try:
+            labels = np.array(
+                [pd.Timestamp(int(d) * _DAY_MS, unit="ms", tz="UTC").strftime("%Y-%m-%d") for d in unique_days],
+                dtype=object,
+            )
+        except (OverflowError, ValueError, pd.errors.OutOfBoundsDatetime) as exc:
+            raise ValueError("Kolom 'open_time' berisi timestamp di luar rentang yang sah.") from exc
         return labels[inv]
     if "datetime" in candles.columns:
-        ts = pd.to_datetime(candles["datetime"], utc=True)
+        try:
+            ts = pd.to_datetime(candles["datetime"], utc=True)
+        except (TypeError, ValueError, pd.errors.OutOfBoundsDatetime) as exc:
+            raise ValueError("Kolom 'datetime' berisi nilai waktu yang tidak sah.") from exc
+        if ts.isna().any():
+            raise ValueError("Kolom 'datetime' berisi NaT atau nilai kosong.")
         return ts.dt.strftime("%Y-%m-%d").to_numpy(dtype=object)
     raise ValueError("DataFrame candle wajib memiliki kolom 'open_time' (epoch ms UTC) atau 'datetime'.")
 

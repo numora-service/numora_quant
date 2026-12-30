@@ -129,7 +129,9 @@ def compute_pbo(
     Setiap subset beranggotakan S/2 blok dievaluasi satu kali dengan `stats.sharpe_ratio` dan
     dipakai ulang sebagai IS maupun OOS pasangannya (memanfaatkan simetri CSCV).
 
-    Penanganan nilai seri (tie): peringkat OOS memakai `scipy.stats.rankdata(..., method='average')`
+    Penanganan nilai seri (tie): bila lebih dari satu konfigurasi seri sebagai juara IS (dalam
+    toleransi 1e-12), dipakai rata-rata peringkat OOS seluruh juara IS tersebut sehingga hasil
+    tidak bergantung pada urutan kolom. Peringkat OOS memakai `scipy.stats.rankdata(..., method='average')`
     (1 = terburuk, N = terbaik). Bila semua konfigurasi identik, seluruh peringkat rata-rata tepat
     (N + 1) / 2 sehingga omega = 0,5, semua logit = 0,0, dan PBO = 1,0 (konservatif: tidak ada
     keunggulan OOS di atas median).
@@ -190,13 +192,17 @@ def compute_pbo(
         is_sr = sharpe_cache[is_sub]
         oos_sr = sharpe_cache[oos_sub]
 
-        best_col = int(np.argmax(is_sr))
-        is_best_sharpes[idx] = is_sr[best_col]
-        oos_selected_sharpes[idx] = oos_sr[best_col]
+        # Bila lebih dari satu konfigurasi seri sebagai juara IS (toleransi 1e-12), pakai rata-rata
+        # peringkat dan Sharpe OOS seluruh juara agar hasil tidak bergantung pada urutan kolom.
+        max_is = float(np.max(is_sr))
+        winners = np.flatnonzero(is_sr >= max_is - 1e-12)
+        is_best_sharpes[idx] = float(np.mean(is_sr[winners]))
+        oos_selected_sharpes[idx] = float(np.mean(oos_sr[winners]))
 
         # Peringkat OOS menaik: 1 = terburuk, N = terbaik.
         ranks = sps.rankdata(oos_sr, method="average")
-        omega = float(ranks[best_col]) / denom_rank
+        mean_rank = float(np.mean(ranks[winners]))
+        omega = mean_rank / denom_rank
         logits[idx] = math.log(omega / (1.0 - omega))
 
     pbo_val = float(np.mean(logits <= 0.0))
