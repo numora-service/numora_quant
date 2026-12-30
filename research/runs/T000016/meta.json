@@ -1,0 +1,17 @@
+{
+  "id": "T000016",
+  "strategy": "tsmom",
+  "kind": "walk_forward",
+  "n_trades": 681,
+  "initial_equity": 10000.0,
+  "final_equity": 12178.42709189886,
+  "total_cost": 2464.7647832719485,
+  "net_return_pct": 21.784270918988604,
+  "touches_holdout": false,
+  "schema_version": 1,
+  "sha256": {
+    "trades.parquet": "06a21d4c768c01b8e47d94da65f05db23f1fd9eb84a5b71cf91628b6ebb604cb",
+    "equity.parquet": "5444023fd37af28b5b71013d9b6f2b2e39bec5ebcc49e58aecf7a645dd7ddd4b"
+  },
+  "created_at": "2026-12-30T05:20:25+00:00"
+}

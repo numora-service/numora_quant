@@ -1,0 +1,17 @@
+{
+  "id": "T000006",
+  "strategy": "donchian_breakout",
+  "kind": "walk_forward",
+  "n_trades": 637,
+  "initial_equity": 10000.0,
+  "final_equity": 7902.796365400788,
+  "total_cost": 1974.1766509763409,
+  "net_return_pct": -20.972036345992116,
+  "touches_holdout": false,
+  "schema_version": 1,
+  "sha256": {
+    "trades.parquet": "f50c3272536095387c0fad245d6971c3e4eb35faf10685d95c08ed02f0a72608",
+    "equity.parquet": "4fbdc1eda385dd2ca7f656bb38f50dde6b3279200d49c82ba029c9db32e30648"
+  },
+  "created_at": "2026-12-30T05:20:07+00:00"
+}
