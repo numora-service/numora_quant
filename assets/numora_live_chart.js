@@ -22,7 +22,8 @@
  * masuk ke stop, area hijau dari harga masuk ke take profit (bila ada), dan label PnL berjalan di garis masuk.
  * Semua angka dan teks label dihitung di Python (session_view._position_box); file ini hanya menggambar.
  *
- * Roda mouse sengaja TIDAK men-zoom dan tidak menggeser chart, supaya halaman tetap bisa digulir.
+ * Roda mouse men-zoom sumbu waktu hanya bila options.wheel menyala (saklar "Zoom roda mouse" di Setting chart).
+ * Bila mati, chart tidak menangkap roda mouse sama sekali dan halaman tetap bisa digulir.
  * Geser chart dengan menyeret; zoom dengan tombol + dan - atau menyeret sumbu waktu.
  */
 (function () {
@@ -713,6 +714,7 @@
   function build(id, el, payload) {
     var L = lib();
     var options = payload.options || {};
+    var wheel = !!options.wheel;
     var chart = L.createChart(el, {
       autoSize: true,
       layout: {
@@ -732,9 +734,10 @@
         rightOffset: 6,
         shiftVisibleRangeOnNewBar: true,
       },
-      // Roda mouse dimatikan: halaman tetap bisa digulir saat kursor di atas chart.
-      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
+      // Roda mouse: zoom sumbu waktu seperti TradingView bila saklarnya menyala. Mati: halaman tetap bisa
+      // digulir saat kursor di atas chart.
+      handleScroll: { mouseWheel: wheel, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: wheel, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
     });
     var candle = chart.addSeries(L.CandlestickSeries, {
       upColor: UP,
@@ -1072,6 +1075,7 @@
       lines: held.lines.length,
       position: held.position,
       box: held.boxDrawn,
+      wheel: !!held.options.wheel,
       panes: held.chart.panes().length,
       delta: !!held.delta,
       profiles: held.profiles.length,

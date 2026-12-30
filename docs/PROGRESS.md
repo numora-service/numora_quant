@@ -1706,7 +1706,7 @@ tercapai di 99,6% jalur, batas rugi beruntun 3 trade tercapai di 100,0% jalur, d
   stop terpasang, kode saat harga take profit terlewati, dan status order terpicu. Menunggu `orders.jsonl`.
 - Holdout tidak dibuka.
 
-## Execution: kotak posisi dan label PnL di chart (30 Des 2026 malam)
+## Execution: kotak posisi, label PnL, dan zoom roda mouse di chart (30 Des 2026 malam)
 
 Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
 
@@ -1715,6 +1715,8 @@ Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
 - Stop loss dan take profit digambar sebagai area seperti alat posisi TradingView: merah dari harga masuk ke
   stop, hijau dari harga masuk ke take profit.
 - PnL posisi terbuka (untung atau rugi) tampil di chart.
+- (23.30 WITA) Chart bisa dilebarkan dan disempitkan dengan roda mouse seperti TradingView.
+- (23.29 WITA) Area stop dan take profit bisa diseret. BELUM dikerjakan: lihat pertanyaan (av) di bawah.
 
 ### Yang selesai
 
@@ -1727,6 +1729,11 @@ Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
   (kepekatan 0,16), tiga label berlatar pekat di depan. Label digeser bila menimpa teks keterangan pojok kiri
   atas. Stop dan take profit ikut menentukan rentang sumbu harga. Kotak ikut saklar "Garis posisi".
 - Strategi tanpa take profit hanya mendapat area merah. Tidak ada take profit yang dikarang.
+- **Zoom roda mouse.** Saklar baru "Zoom roda mouse" di kartu Setting chart (`Wheel_Zoom`, bawaan nyala).
+  Menyala: roda mouse di atas chart men-zoom sumbu waktu; di luar chart halaman tetap tergulir. Dimatikan:
+  perilaku lama (roda mouse selalu menggulir halaman). Ini mengubah aturan lama "chart tidak menangkap
+  scroll" khusus untuk chart live Execution, atas permintaan pemilik; `AGENTS.md` diperbarui. Chart Plotly
+  tidak berubah.
 - Teks "Cara baca" di halaman Execution dan `docs/LIVE_UI.md` diperbarui.
 
 ### Uji browser (sandbox, tiga sesi `demo` dengan candle buatan)
@@ -1734,12 +1741,23 @@ Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
 - LONG dengan stop dan take profit: 2 area, 3 label, 3 garis. SHORT dengan take profit: area merah di atas
   garis masuk, hijau di bawahnya, area mulai di candle masuk. SHORT tanpa take profit: 1 area, 2 label.
 - Saklar "Garis posisi" dimatikan: kotak, label, dan garis hilang, sumbu harga kembali ke rentang candle.
-- Roda mouse di atas chart menggulir halaman dan tidak mengubah rentang chart.
+- Zoom roda mouse menyala: roda di atas chart mengubah lebar candle (8,7 px menjadi 11,6 px lalu 6,2 px) dan
+  halaman tidak tergulir; roda di luar chart menggulir halaman dan rentang chart tetap. Dimatikan: roda di
+  atas chart menggulir halaman dan rentang chart tetap.
 - Dua dari tiga sesi uji memakai `state.json` yang diubah tangan (arah dan take profit) hanya untuk melihat
   tata letak; angka PnL-nya bukan hasil strategi. Folder sesi uji dihapus.
 
+### Pertanyaan terbuka
+
+- (av) Menyeret area stop dan take profit: (1) hanya alat ukur di layar (menggeser level untuk melihat
+  untung rugi di harga itu, stop sesi tidak berubah), atau (2) benar-benar mengubah stop dan take profit sesi
+  yang berjalan? Pilihan (2) butuh jalur perintah baru dari halaman ke engine (sekarang hanya file KILL),
+  di sesi testnet berarti membatalkan dan memasang ulang order stop di Binance Demo Trading, dan membuat hasil
+  sesi bukan lagi hasil murni strategi (stop digeser tangan). Belum dikerjakan sampai pemilik memilih.
+
 ### Yang TIDAK dilakukan dan batasan
 
+- Menyeret stop dan take profit belum ada (pertanyaan (av)).
 - Tidak ada tes otomatis untuk gambar kanvas dan untuk kiriman `Execution_State`; keduanya hanya diuji lewat
   browser. Hitungan dan teks label diuji otomatis.
 - Label PnL adalah PnL akun paper sesi, bukan PnL akun Binance Demo Trading.
@@ -1854,7 +1872,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Sesi testnet kedua (30 Des 2026 malam): pemilik menjalankan sesi `tn2` (`donchian_breakout` 5 menit) di
   Binance Demo Trading (uang simulasi). Tracker mencatat T000025; hitungan naik dari 2.645 menjadi 2.646 (25
   catatan). Holdout tidak dibuka.
-- Execution: kotak posisi dan label PnL (30 Des 2026 malam): perubahan tampilan saja, tidak ada pengujian
+- Execution: kotak posisi, label PnL, zoom roda mouse (30 Des 2026 malam): perubahan tampilan saja, tidak ada pengujian
   strategi. Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
@@ -2134,7 +2152,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    tidak menutup posisi). Sesudah itu pemilik memilih arah berikutnya: (A) menuntaskan jalur testnet, (B)
    stream akun, (C) riset carry/basis dari data funding, (D) halaman Dashboard, (E) beres-beres. Masih terbuka:
    (au), (an), (af).
-28. Execution: kotak posisi (30 Des 2026 malam): pemilik me-merge PR ini, menarik `main`, lalu melihat chart
-   Execution saat `tn2` punya posisi. Sesudah `tn2` berhenti, pemilik mengirim ringkasan akhir dan isi
+28. Execution: kotak posisi dan zoom roda mouse (30 Des 2026 malam): pemilik me-merge PR ini, menarik `main`,
+   lalu melihat chart Execution saat `tn2` punya posisi, dan menjawab pertanyaan (av) soal menyeret stop. Sesudah `tn2` berhenti, pemilik mengirim ringkasan akhir dan isi
    `runtime/live/tn2/orders.jsonl`; dari situ dicatat hasil `tn2` (penutupan posisi, pembatalan order stop,
    kode -2022, dan selisih harga isi akibat order bursa yang telat sekitar 61 detik dari harga acuan paper).

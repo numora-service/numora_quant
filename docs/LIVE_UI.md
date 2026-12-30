@@ -70,8 +70,10 @@ untuk pewaktu satu detik. Butuh internet sekali.
 - Garis putus-putus = harga masuk, stop, dan take profit posisi yang sedang terbuka.
 - Panel bawah = ekuitas akun tiruan. Titik terakhirnya dinilai di harga terakhir, jadi ikut bergerak.
 - Waktu di sumbu chart dan di tabel memakai WITA.
-- Roda mouse tidak men-zoom chart, supaya halaman tetap bisa digulir. Zoom lewat tombol + dan - di pojok
-  chart atau dengan menyeret sumbu waktu. Geser chart dengan menyeretnya.
+- Roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView (saklar "Zoom roda mouse" di
+  kartu Setting chart, bawaan nyala). Saat kursor di luar chart, roda mouse menggulir halaman seperti biasa.
+  Saklar dimatikan: roda mouse selalu menggulir halaman. Zoom juga bisa lewat tombol + dan - di pojok chart atau
+  dengan menyeret sumbu waktu. Geser chart dengan menyeretnya.
 
 ## Indikator: Volume Profile, TPO, volume delta
 
@@ -164,7 +166,7 @@ demo (yang jamnya buatan) tetap dinilai benar.
     nilai sah terakhir.
   - Mengganti timeframe chart TIDAK mengubah strategi: sinyal tetap dihitung di timeframe sesi.
 - Jumlah candle: 10 sampai 5000, bawaan 500.
-- Saklar Volume, Ekuitas, Penanda trade, Garis posisi.
+- Saklar Volume, Ekuitas, Penanda trade, Garis posisi, Zoom roda mouse.
 
 Kotak posisi (ikut saklar Garis posisi, muncul selama ada posisi terbuka):
 

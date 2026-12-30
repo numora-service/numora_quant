@@ -142,7 +142,7 @@ def _zoom_button(icon: str, title: str, script: str) -> rx.Component:
 
 
 def _chart() -> rx.Component:
-    """Kotak chart. Roda mouse tidak ditangkap chart; zoom lewat tombol di pojok kanan atas."""
+    """Kotak chart. Zoom lewat roda mouse (bisa dimatikan di Setting chart) atau tombol di pojok kanan atas."""
     call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
     return rx.box(
         rx.box(id=CHART_ID, width="100%", height="100%"),
@@ -370,9 +370,16 @@ def _settings_card() -> rx.Component:
             "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label PnL.",
         ),
         _section("Cara pakai"),
+        _switch(
+            "Zoom roda mouse",
+            "Wheel_Zoom",
+            "Roda mouse di atas chart melebarkan dan menyempitkan candle. Dimatikan: roda mouse menggulir halaman.",
+        ),
         _note(
-            "Roda mouse tidak men-zoom chart supaya halaman tetap bisa digulir. Geser chart dengan menyeret; "
-            "zoom dengan tombol + dan - di pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
+            "Zoom roda mouse menyala: gulir roda mouse di atas chart untuk melebarkan atau menyempitkan candle, "
+            "seperti TradingView; halaman tetap bisa digulir saat kursor di luar chart. Dimatikan: roda mouse "
+            "selalu menggulir halaman. Geser chart dengan menyeret; zoom juga bisa dengan tombol + dan - di "
+            "pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
         ),
         rx.cond(S.Chart_Note != "", _note(S.Chart_Note)),
     )
