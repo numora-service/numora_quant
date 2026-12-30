@@ -67,7 +67,7 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 - Tier 1, kelompok Sinyal, status TERSEDIA.
 - Kegunaan: Aturan ikut tren paling sederhana: LONG bila return N candle terakhir positif, SHORT bila negatif. Dipakai sebagai strategi acuan ikut tren; strategi tren lain harus lebih baik dari ini.
 - Cara baca: Lihat hasil walk-forward di sub-tab Detail: jumlah trade, biaya, hasil bersih, dan putusan checklist. Satu sinyal berarti tanda momentum baru saja berubah.
-- Batasan: Saat harga bolak-balik di sekitar titik awal, sinyal sering berganti dan tiap pergantian membayar biaya. Versi ini memakai stop ATR dan satu aset, jadi tidak sama dengan makalah aslinya (banyak aset, tanpa stop, diseimbangkan tiap bulan). Bukti di literatur juga diperdebatkan.
+- Batasan: Saat harga bolak-balik di sekitar titik awal, sinyal sering berganti dan tiap pergantian membayar biaya. Versi ini memakai stop ATR dan satu aset, jadi tidak sama dengan makalah aslinya (banyak aset, tanpa stop, diseimbangkan tiap bulan). Bukti di literatur juga diperdebatkan. Diuji dua kali, keduanya BELUM LAYAK: T000016 tanpa funding (+21,78%, 681 trade) dan T000020 dengan funding historis (+17,94%, 680 trade, funding 357,83 USDT, p terkoreksi 1,0, PBO 0,63).
 - Data: Candle futures BTCUSDT (sudah ada).
 - Nama strategi: `tsmom` (dipakai di `--strategy`).
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/strategies/tsmom.py`
@@ -88,10 +88,10 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 
 ### Meta-labeling
 
-- Tier 1, kelompok Label, status TERSEDIA. Strategi: `meta_tsmom` (dan `meta_donchian`).
+- Tier 1, kelompok Label, status TERSEDIA. Strategi: `meta_impas_tsmom` (juga `meta_impas_donchian`, `meta_tsmom`, `meta_donchian`).
 - Kegunaan: Model kedua yang tidak menebak arah. Arah tetap dari strategi; model kedua hanya menjawab 'sinyal ini diambil atau dilewati'. Tujuannya membuang sinyal yang cenderung gagal.
-- Cara baca: Strategi meta_tsmom dan meta_donchian memakai sinyal strategi dasarnya, lalu model memberi peluang 'trade ini untung setelah biaya'. Peluang di bawah ambang 0,5 berarti sinyal dibatalkan. Bandingkan hasilnya dengan strategi dasar pada rentang yang sama, dan lihat berapa sinyal yang dibatalkan.
-- Batasan: Sudah diuji sekali untuk tiap strategi dasar (T000018 di atas tsmom, T000019 di atas donchian_breakout) dan tidak membantu: model membatalkan hampir semua sinyal, sehingga hanya 43 dan 15 trade yang tersisa dan 17 dari 21 jendela uji tidak berdagang. Penyebabnya: strategi ikut tren hanya menang sekitar 1 dari 4 trade, jadi peluang menang jarang melewati 0,5, padahal hasilnya datang dari sedikit trade besar. Mengganti ambang atau label adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung.
+- Cara baca: Model memberi peluang 'trade ini untung setelah biaya' untuk tiap sinyal strategi dasar. Rancangan pertama (meta_tsmom, meta_donchian) membatalkan sinyal bila peluang di bawah 0,5. Rancangan kedua (meta_impas_tsmom, meta_impas_donchian) memakai ambang titik impas yang dihitung dari hasil latih: rugi rata-rata dibagi (untung rata-rata + rugi rata-rata); menang 3 banding kalah 1 berarti ambang 0,25. Bandingkan dengan strategi dasar pada rentang dan biaya yang sama.
+- Batasan: Sudah diuji sekali untuk tiap strategi dasar (T000018 di atas tsmom, T000019 di atas donchian_breakout) dan tidak membantu: model membatalkan hampir semua sinyal, sehingga hanya 43 dan 15 trade yang tersisa dan 17 dari 21 jendela uji tidak berdagang. Penyebabnya: strategi ikut tren hanya menang sekitar 1 dari 4 trade, jadi peluang menang jarang melewati 0,5, padahal hasilnya datang dari sedikit trade besar. Rancangan kedua (ambang titik impas, funding historis) juga BELUM LAYAK: T000022 di atas tsmom +24,23% dari 531 trade (tsmom pada biaya sama, T000020: +17,94% dari 680 trade), T000023 di atas donchian_breakout -6,62% dari 631 trade (dasarnya, T000021: -24,80%). p terkoreksi keduanya 1,0 dan PBO 0,64 dan 0,67, jadi selisih itu belum bisa dibedakan dari kebetulan. Rancangan ketiga pada data yang sama adalah pengujian baru. Strategi dasar yang rugi tidak otomatis menjadi untung.
 - Data: Candle (sudah ada), sinyal strategi, dan fitur yang hanya memakai data sampai saat sinyal.
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/triple_barrier.py`
 - Kode: `numora_quant/_quant_core_calculation/_2_strategy/methods/purged_cv.py`
@@ -151,10 +151,10 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 ### Peluang overfitting backtest (PBO)
 
 - Tier 1, kelompok Validasi, status TERSEDIA.
-- Kegunaan: Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Dipanggil dari Python (`compute_pbo`); belum ada tombol di layar.
+- Kegunaan: Menaksir peluang kombinasi parameter terbaik di data latih ternyata di bawah rata-rata pada data sesudahnya. Pelengkap walk-forward dan Deflated Sharpe. Walk-forward sekarang menyimpan return harian semua kombinasi grid di jendela uji (`grid_returns.parquet`) dan mencatat PBO-nya; angkanya tampil di sub-tab Detail, bagian Signifikansi.
 - Cara baca: Angka 0 sampai 1, makin kecil makin baik. Sekitar 0,5 berarti memilih kombinasi terbaik di data latih tidak lebih baik dari menebak; di atas 0,5 berarti pemilihan itu justru merugikan di data sesudahnya. Kemiringan negatif berarti makin bagus di data latih, makin buruk sesudahnya.
-- Batasan: BELUM dinilai pada data asli proyek. Butuh return per periode dari SEMUA kombinasi yang dicoba; arsip sekarang hanya menyimpan kurva modal kombinasi yang terpilih, sehingga angka PBO untuk pengujian lama belum bisa dihitung. Membuang kombinasi yang kalah membuat angkanya terlalu bagus. PBO rendah tidak berarti strategi layak setelah biaya.
-- Data: Return per periode tiap kombinasi parameter pada rentang yang sama (belum diarsipkan).
+- Batasan: Hanya diagnostik: tidak mengubah putusan dan tidak menambah hitungan pengujian. Catatan sampai T000019 tidak menyimpan return semua kombinasi, jadi PBO-nya kosong. Dengan 6 kombinasi dan 8 blok angkanya kasar (70 pembagian). PBO rendah tidak berarti strategi layak setelah biaya: donchian_breakout (T000021) PBO 0,14 tetapi semua kombinasinya rugi. Membuang kombinasi yang kalah membuat angkanya terlalu bagus. Tidak dibuat saat holdout dibuka.
+- Data: Return harian tiap kombinasi grid di jendela uji (diarsipkan sejak T000020).
 - Kode: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/pbo.py`
 - Tes: `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/tests/test_pbo.py`
 - Rujukan: Bailey, Borwein, López de Prado, Zhu (2017), The probability of backtest overfitting, Journal of Computational Finance 20(4). <https://doi.org/10.21314/JCF.2016.322>
@@ -198,7 +198,7 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 - Tier 3, kelompok Sinyal, status RENCANA.
 - Kegunaan: Memanfaatkan selisih harga futures perpetual terhadap spot dan pembayaran funding: posisi yang menerima funding, atau sinyal dari funding yang ekstrem.
 - Cara baca: Belum ada keluaran strategi. Yang sudah ada: ringkasan riwayat funding per tahun (docs/DATA_FUNDING.md) dan biaya funding sesuai riwayat di backtest (`--funding historical`).
-- Batasan: Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua kali biaya, dan mesin backtest belum mendukung dua kaki sekaligus. Pembayaran funding di backtest memakai harga buka candle, bukan harga mark bursa. Strategi lama BELUM dijalankan ulang dengan funding historis.
+- Batasan: Funding bisa berbalik cepat. Lindung nilai futures terhadap spot butuh modal di dua tempat dan dua kali biaya, dan mesin backtest belum mendukung dua kaki sekaligus. Pembayaran funding di backtest memakai harga buka candle, bukan harga mark bursa. tsmom dan donchian_breakout sudah dijalankan ulang dengan funding historis (T000020, T000021): funding yang dibayar 357,83 dan 240,20 USDT dari modal 10.000 selama lima tahun, keduanya tetap BELUM LAYAK.
 - Data: Riwayat funding rate BTCUSDT 1 Jan 2020 sampai 30 Apr 2026 (sudah ada) dan candle spot (sudah ada). Premium index belum diunduh.
 - Yang belum ada: Strategi carry belum ditulis, mesin backtest belum mendukung dua kaki, dan premium index belum diunduh.
 - Dokumen: `docs/DATA_FUNDING.md`
@@ -514,8 +514,8 @@ hasil.pbo, hasil.degradation_slope, hasil.n_combinations
 
 Cara baca: 0 sampai 1, makin kecil makin baik; sekitar 0,5 = memilih yang terbaik di data latih tidak lebih
 baik dari menebak. Batasan: arsip per catatan hanya menyimpan kurva modal kombinasi yang terpilih, bukan semua
-kombinasi grid, jadi PBO untuk T000005, T000006, dan T000016 BELUM bisa dihitung. Menyimpan return semua
-kombinasi adalah pekerjaan tersendiri.
+kombinasi grid, jadi PBO untuk T000005, T000006, dan T000016 BELUM bisa dihitung. Sejak T000020 return semua
+kombinasi grid diarsipkan dan PBO dicatat otomatis (lihat `docs/BACKTEST.md`, "Matriks return grid dan PBO").
 
 ### Riwayat funding dan biaya funding di backtest
 
@@ -541,6 +541,61 @@ lain dan sebelum gerak harga; BUKAN perkiraan hasil strategi carry. Tarifnya tur
 mendukung dua kaki (futures dan spot sekaligus), dan premium index belum diunduh. Strategi yang sudah diuji
 (T000005 sampai T000019) BELUM dijalankan ulang dengan `--funding historical`; menjalankannya adalah pengujian
 baru yang menambah hitungan keluarga, jadi menunggu keputusan pemilik.
+
+## Hasil uji 30 Des 2026 malam: funding historis dan meta-labeling titik impas
+
+Dasar: jawaban pemilik 30 Des 2026 pukul 18.09 WITA ("coba rancangan baru", "funding historis", "iya" untuk
+arsip return grid). Pra-registrasi: `research/preregistration/2026-12-30-b.md`, di-commit dan di-push sebelum
+satu pun dijalankan. Tiap perintah dijalankan satu kali, tanpa pengulangan.
+
+Kondisi sama untuk keempatnya: BTCUSDT futures 60 menit, 1 Jan 2020 sampai 30 Apr 2026, walk-forward latih 365
+hari dan uji 90 hari (21 jendela uji, 31 Des 2020 sampai sebelum 5 Mar 2026), fee 0,05% dan slippage 0,02% per
+sisi, funding historis Binance, modal 10.000 USDT, aturan risiko bawaan. Holdout tidak dibuka.
+
+Cara baca: satu baris = satu pengujian. Biaya = fee + slippage + funding dalam USDT. "p terkoreksi" = p dikali
+jumlah pengujian keluarga `setup 1 jam` saat itu (10 sampai 13). PBO = peluang parameter pilihan jendela latih
+jatuh di bawah nilai tengah pada data sesudahnya (0,5 = tidak lebih baik dari menebak). Semua jendela uji
+berdagang (21 dari 21) di keempat pengujian.
+
+| Catatan | Strategi | Trade | Biaya (funding) | Hasil bersih | Drawdown | p | p terkoreksi | DSR | PBO | Tahun positif | Putusan |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T000020 | `tsmom` | 680 | 2.763,53 (357,83) | +17,94% | 17,75% | 0,2112 | 1,0 | 0,25 | 0,63 | 4 dari 6 | BELUM LAYAK |
+| T000021 | `donchian_breakout` | 670 | 2.254,32 (240,20) | −24,80% | 27,70% | 0,9115 | 1,0 | 0,00 | 0,14 | 3 dari 7 | BELUM LAYAK |
+| T000022 | `meta_impas_tsmom` | 531 | 2.119,57 (405,47) | +24,23% | 14,08% | 0,1457 | 1,0 | 0,38 | 0,64 | 2 dari 6 | BELUM LAYAK |
+| T000023 | `meta_impas_donchian` | 631 | 2.647,37 (363,79) | −6,62% | 17,54% | 0,5926 | 1,0 | 0,03 | 0,67 | 2 dari 7 | BELUM LAYAK |
+
+### Funding historis (T000020 dan T000021)
+
+- `tsmom`: +21,78% tanpa funding (T000016, 681 trade) menjadi +17,94% (680 trade). Funding yang dibayar 357,83
+  USDT selama lima tahun, kira-kira 3,6% dari modal awal. Perkiraan "lebih rendah dari T000016" tepat.
+- `donchian_breakout`: −20,97% (T000006, 637 trade) menjadi −24,80% (670 trade); funding 240,20 USDT. Kedua
+  catatan lama dibuat sebelum aturan ukuran order bursa ikut dicatat, dan jumlah trade Donchian berbeda (637
+  dan 670), jadi selisih itu bukan funding saja.
+- Funding tidak mengubah putusan mana pun. Untuk strategi yang posisinya berumur jam sampai beberapa hari,
+  funding lebih kecil dari fee dan slippage (kira-kira 13% dan 11% dari total biaya).
+
+### Meta-labeling rancangan kedua (T000022 dan T000023)
+
+Kegunaan rancangan: rancangan pertama membuang hampir semua sinyal karena ambang 0,5 tidak menimbang besar
+hasil. Rancangan kedua menghitung ambang dari hasil latih: rugi rata-rata dibagi (untung rata-rata + rugi
+rata-rata), dalam satuan R. Model, sepuluh fitur, jadwal latih ulang, dan pemanasan tidak diubah.
+
+- Ambang yang terhitung pada data asli: 0,19 sampai 0,29 untuk `tsmom`, 0,21 sampai 0,34 untuk
+  `donchian_breakout` (bukan 0,5). Model menolak 31% sampai 47% sinyal `tsmom` dan 20% sampai 42% sinyal
+  `donchian_breakout` sesudah pemanasan (hitungan sinyal per kombinasi grid pada seluruh rentang, bukan trade).
+- Perkiraan saya "banyak jendela uji kembali kosong" untuk `meta_impas_donchian` SALAH: semua 21 jendela
+  berdagang.
+- `meta_impas_tsmom` +24,23% dari 531 trade, dibanding `tsmom` +17,94% dari 680 trade pada biaya yang sama.
+  Selisih return harian keduanya tidak beda dari nol (t = 0,26, 1.889 hari; hitungan diagnostik dari arsip,
+  bukan pengujian di tracker). Hanya 2 dari 6 tahun positif (dasarnya 4 dari 6).
+- `meta_impas_donchian` −6,62% dari 631 trade, dibanding `donchian_breakout` −24,80% dari 670 trade. Ruginya
+  lebih kecil, tetapi tetap rugi, dan selisih harian t = 1,53 (belum melewati batas 5%, dan tanpa koreksi).
+- PBO 0,64 dan 0,67: memilih parameter di jendela latih tidak lebih baik dari menebak. PBO 0,14 pada
+  `donchian_breakout` bukan kabar baik: keenam kombinasinya rugi, jadi yang "terbaik" hanya yang ruginya
+  paling kecil.
+- Kesimpulan: rancangan kedua memperbaiki cacat rancangan pertama (strategi tetap berdagang), tetapi tidak ada
+  bukti ia menambah keunggulan. Tidak ada yang lolos checklist. Rancangan ketiga pada data yang sama tidak
+  dijalankan tanpa keputusan pemilik.
 
 ## Menambah metode
 
