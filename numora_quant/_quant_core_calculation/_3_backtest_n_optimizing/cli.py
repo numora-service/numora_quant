@@ -25,7 +25,7 @@ from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
 from .archive import DEFAULT_RUNS_ROOT, ArchiveError, check_against_record, parse_record_time, save_run, validate_id
 from .bars import DAY_MS, DEFAULT_DATA_DIR, BarError, load_bars
 from .engine import BacktestConfig
-from .holdout import HoldoutError, HoldoutPermit
+from .holdout import HoldoutError, HoldoutPermit, format_ms
 from .metrics import summarize
 from .report import format_report
 from .runner import LookaheadError, RunReport, reproduce_record, run_strategy, run_walk_forward
@@ -214,11 +214,22 @@ def _display(path: Path) -> str:
 
 def _archive(report: RunReport, args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """Simpan arsip pengujian yang baru dicatat. Gagal = kode 1; catatannya sudah tertulis dan tetap berlaku."""
-    report_record = report.record
+    record = report.record
     try:
-        path = save_run(args.runs_dir, report_record, report.result.trades, report.result.equity)
-    except ArchiveError as exc:
-        out(f"Arsip GAGAL: {exc}. Catatan {report_record['id']} tetap tersimpan; buat arsipnya dengan --rearchive.")
+        path = save_run(
+            args.runs_dir,
+            record,
+            report.result.trades,
+            report.result.equity,
+            allow_holdout=record.get("touches_holdout") is True and record.get("holdout_permit") is not None,
+            tracker_path=args.tracker,
+        )
+    except (ArchiveError, OSError) as exc:
+        out(
+            f"Arsip GAGAL: {exc}. Catatan {record['id']} SUDAH tersimpan di tracker dan tetap berlaku "
+            f"(jangan jalankan pengujiannya lagi). Ulangi arsipnya dengan: "
+            f"python scripts/run_backtest.py --rearchive {record['id']} (ditambah aturan bursa yang sama)."
+        )
         return 1
     out(f"Arsip: {_display(path)}")
     return 0
@@ -254,15 +265,19 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
     """Buat arsip catatan lama dengan menjalankannya ulang. Reproduksi, BUKAN pengujian baru.
 
     Tidak ada yang ditulis ke tracker. Hasil ulang harus cocok dengan catatan (`check_against_record`, penolakan
-    risk engine, dan untuk walk-forward parameter terpilih serta trade per lipatan); bila tidak, kode 2 dan
-    tidak ada yang disimpan. Catatan yang menyentuh holdout ditolak.
+    risk engine, untuk walk-forward parameter terpilih serta trade per lipatan, dan cakupan data: awal sama,
+    akhir sama dengan `data_end` untuk backtest atau minimal akhir uji lipatan terakhir untuk walk-forward);
+    bila tidak, kode 2 dan tidak ada yang disimpan. Catatan yang menyentuh holdout ditolak.
     """
     record_id = validate_id(args.rearchive)
     given = [name for name in _FROM_RECORD if getattr(args, name) is not None]
-    if given or args.param or args.grid or args.walk_forward or args.open_holdout:
+    switches = (
+        ("--param", args.param), ("--grid", args.grid), ("--walk-forward", args.walk_forward),
+        ("--open-holdout", args.open_holdout), ("--no-archive", args.no_archive),
+    )  # fmt: skip
+    if given or any(on for _, on in switches):
         flags = [f"--{name.replace('_', '-')}" for name in given]
-        flags += [flag for flag, on in (("--param", args.param), ("--grid", args.grid),
-                  ("--walk-forward", args.walk_forward), ("--open-holdout", args.open_holdout)) if on]  # fmt: skip
+        flags += [flag for flag, on in switches if on]
         raise ValueError(f"{', '.join(flags)} tidak dipakai bersama --rearchive; isiannya diambil dari catatan")
     records = {r["id"]: r for r in TestTracker(args.tracker).records()}
     if record_id not in records:
@@ -304,7 +319,18 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
         else parse_record_time(record["data_start"])
     )
     if info["start_ms"] != expected_start:
-        problems.append(f"awal data {info['start_ms']} tidak sama dengan awal catatan {expected_start}")
+        problems.append(
+            f"awal data {format_ms(info['start_ms'])} tidak sama dengan awal catatan {format_ms(expected_start)}"
+        )
+    if record["kind"] == KIND_WALK_FORWARD:
+        needed_end = parse_record_time(record["folds"][-1]["test_end"])
+        if info["end_ms"] < needed_end:
+            problems.append(
+                f"data hanya sampai {format_ms(info['end_ms'])}, kurang dari akhir uji lipatan terakhir "
+                f"{format_ms(needed_end)}"
+            )
+    elif info["end_ms"] != parse_record_time(record["data_end"]):
+        problems.append(f"akhir data {format_ms(info['end_ms'])} tidak sama dengan akhir catatan {record['data_end']}")
     numbers = summarize(result)
     summary = {
         "id": record_id,
@@ -323,7 +349,18 @@ def rearchive(args: argparse.Namespace, out: Callable[[str], None]) -> int:
         for problem in problems:
             out(f"- {problem}")
         return 2
-    path = save_run(args.runs_dir, record, result.trades, result.equity, overwrite=args.overwrite_archive)
+    try:
+        path = save_run(
+            args.runs_dir,
+            record,
+            result.trades,
+            result.equity,
+            overwrite=args.overwrite_archive,
+            tracker_path=args.tracker,
+        )
+    except OSError as exc:
+        out(f"Reproduksi {record_id} cocok, tetapi arsip GAGAL ditulis: {exc}. Tidak ada catatan baru; ulangi nanti.")
+        return 1
     out(
         f"Reproduksi {record_id} cocok dengan catatan ({result.n_trades} trade). "
         "Bukan pengujian baru; tracker tidak ditambah."
@@ -338,8 +375,9 @@ def main(
     out: Callable[[str], None] = print,
     now: datetime | None = None,
 ) -> int:
-    """Kode keluar: 0 selesai (apa pun hasilnya), 1 tercatat tetapi arsip gagal disimpan, 2 masukan salah atau
-    pengujian tidak bisa dijalankan (termasuk reproduksi yang tidak cocok)."""
+    """Kode keluar: 0 selesai (apa pun hasilnya), 1 arsip gagal ditulis (catatan pengujiannya sudah tersimpan;
+    untuk --rearchive: reproduksi cocok tetapi penulisan gagal), 2 masukan salah atau pengujian tidak bisa
+    dijalankan (termasuk reproduksi yang tidak cocok)."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.rearchive is not None:

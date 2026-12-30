@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.archive impor
     ArchiveError,
     RunArchive,
     check_against_record,
+    check_times,
     daily_equity,
     daily_returns,
     equity_points,
@@ -36,6 +38,11 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.archive impor
 )
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.cli import git_state, main
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import TRADE_COLUMNS
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import (
+    PROJECT_HOLDOUT,
+    HoldoutPolicy,
+    format_ms,
+)
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.runner import record_folds
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tracker import TestTracker
 
@@ -101,15 +108,18 @@ def make_old_style(record: dict[str, Any]) -> None:
 # --- bahan sintetis untuk save/load --------------------------------------------------------------------------
 
 
-def synthetic_trades(n: int = 3, *, walk_forward: bool = False) -> pd.DataFrame:
-    """Trade buatan dengan semua kolom mesin; biaya tiap trade = 1 + 0,5 + 0,25 = 1,75."""
+def synthetic_trades(n: int = 3, *, walk_forward: bool = False, start: int = T0) -> pd.DataFrame:
+    """Trade buatan dengan semua kolom mesin; biaya tiap trade = 1 + 0,5 + 0,25 = 1,75.
+
+    Waktu sah untuk catatan 2 hari mulai `start`: sinyal pukul i, masuk i+1, keluar i+2 (jam).
+    """
     rows = []
     for i in range(n):
         row: dict[str, Any] = {name: float(i) for name in TRADE_COLUMNS}
         row.update(
-            signal_time=T0 + i * HOUR,
-            entry_time=T0 + (i + 1) * HOUR,
-            exit_time=T0 + (i + 2) * HOUR,
+            signal_time=start + i * HOUR,
+            entry_time=start + (i + 1) * HOUR,
+            exit_time=start + (i + 2) * HOUR,
             side="LONG" if i % 2 == 0 else "SHORT",
             exit_reason="STOP",
             bound_by="RISK",
@@ -125,9 +135,9 @@ def synthetic_trades(n: int = 3, *, walk_forward: bool = False) -> pd.DataFrame:
     return frame
 
 
-def synthetic_equity() -> pd.DataFrame:
+def synthetic_equity(start: int = T0) -> pd.DataFrame:
     """Kurva per candle 1 jam selama 2 hari: ekuitas 1000 + jam ke-k (k = 0..47), lalu 1100 di candle terakhir."""
-    times = [T0 + k * HOUR + HOUR - 1 for k in range(48)]
+    times = [start + k * HOUR + HOUR - 1 for k in range(48)]
     values = [1000.0 + k for k in range(48)]
     values[-1] = 1100.0
     return pd.DataFrame({"time_ms": times, "equity": values})
@@ -383,7 +393,15 @@ def test_missing_parquet_and_missing_archive(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda m: m.update(schema_version=2), "Versi skema"),
+        (lambda m: m.update(schema_version=1), "Versi skema"),
+        (lambda m: m.update(schema_version=99), "Versi skema"),
+        (lambda m: m.pop("data_end"), "tidak lengkap"),
+        (lambda m: m.update(touches_holdout=None), "touches_holdout harus True atau False"),
+        (lambda m: m.update(touches_holdout="no"), "touches_holdout harus True atau False"),
+        (lambda m: m.update(touches_holdout=0), "touches_holdout harus True atau False"),
+        (lambda m: m.update(data_end="2024-01-02 12:00"), "equity.time_ms di luar rentang"),
+        (lambda m: m.update(data_start="2024-01-01 02:00"), "di luar rentang"),
+        (lambda m: m.update(data_end="2024-01-01 00:00"), "Rentang catatan tidak sah"),
         (lambda m: m.pop("sha256"), "tidak lengkap"),
         (lambda m: m.update(sha256="abc"), "sha256 tidak sah"),
         (lambda m: m.update(id="T000008"), "berisi nomor"),
@@ -426,11 +444,174 @@ def test_wrong_columns_in_parquet_are_refused(tmp_path: Path) -> None:
         load_run(tmp_path, "T000007")
 
 
-def test_holdout_archive_needs_explicit_permission(tmp_path: Path) -> None:
-    save_synthetic(tmp_path, touches_holdout=True)
+H0 = PROJECT_HOLDOUT.start_ms  # awal holdout proyek, diambil dari kode, bukan ditulis ulang
+
+
+def holdout_record(**changes: Any) -> dict[str, Any]:
+    """Catatan evaluasi final (2 hari pertama holdout) yang cocok dengan trade dan kurva bergeser ke `H0`."""
+    fields: dict[str, Any] = {"touches_holdout": True, "data_start": format_ms(H0), "data_end": format_ms(H0 + 2 * DAY)}
+    fields.update(changes)
+    return synthetic_record(**fields)
+
+
+def test_holdout_archive_needs_explicit_permission_to_save_and_load(tmp_path: Path) -> None:
+    trades, equity = synthetic_trades(start=H0), synthetic_equity(start=H0)
+    with pytest.raises(ArchiveError, match="menyentuh holdout"):
+        save_run(tmp_path, holdout_record(), trades, equity)
+    assert list(tmp_path.iterdir()) == []
+    save_run(tmp_path, holdout_record(), trades, equity, allow_holdout=True)
     with pytest.raises(ArchiveError, match="holdout"):
         load_run(tmp_path, "T000007")
     assert load_run(tmp_path, "T000007", allow_holdout=True).meta["touches_holdout"] is True
+
+
+@pytest.mark.parametrize("flag", [None, "false", 0, 1, "True"])
+def test_holdout_flag_must_be_exact_bool_on_save(tmp_path: Path, flag: Any) -> None:
+    with pytest.raises(ArchiveError):
+        save_synthetic(tmp_path, touches_holdout=flag)
+    with pytest.raises(ArchiveError):
+        save_run(tmp_path, synthetic_record(touches_holdout=flag), synthetic_trades(), synthetic_equity(),
+                 allow_holdout=True)  # fmt: skip
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_flag_false_but_contents_in_holdout_is_refused_on_save(tmp_path: Path) -> None:
+    """Catatan salah tanda: rentang dan isi di holdout, tanda False. Ditolak walau allow_holdout."""
+    record = holdout_record(touches_holdout=False)
+    for allow in (False, True):
+        with pytest.raises(ArchiveError, match="menyentuh holdout"):
+            save_run(tmp_path, record, synthetic_trades(start=H0), synthetic_equity(start=H0), allow_holdout=allow)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_record_range_touching_holdout_is_refused_even_if_contents_are_not(tmp_path: Path) -> None:
+    record = synthetic_record(data_start=format_ms(H0 - 2 * DAY), data_end=format_ms(H0 + HOUR))
+    with pytest.raises(ArchiveError, match="menyentuh holdout"):
+        save_run(tmp_path, record, synthetic_trades(start=H0 - 2 * DAY), synthetic_equity(start=H0 - 2 * DAY))
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("exit_time", T0 + 2 * DAY, "trades.exit_time di luar rentang"),  # tepat data_end: tidak termasuk
+        ("entry_time", H0 + HOUR, "trades.entry_time di luar rentang"),
+        ("signal_time", T0 - 1, "trades.signal_time di luar rentang"),
+        ("exit_time", math.nan, "bukan bilangan bulat"),
+        ("entry_time", T0 + 0.5, "bukan bilangan bulat"),
+    ],
+)
+def test_trade_times_outside_record_range_are_refused_on_save(
+    tmp_path: Path, column: str, value: Any, message: str
+) -> None:
+    trades = synthetic_trades()
+    trades[column] = trades[column].astype(float)
+    trades.loc[1, column] = value
+    with pytest.raises(ArchiveError, match=message):
+        save_run(tmp_path, synthetic_record(), trades, synthetic_equity())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_equity_times_outside_record_range_are_refused_on_save(tmp_path: Path) -> None:
+    equity = synthetic_equity()
+    equity.loc[47, "time_ms"] = H0 + 5  # titik terakhir di holdout (dan sesudah data_end)
+    with pytest.raises(ArchiveError, match="equity.time_ms di luar rentang"):
+        save_run(tmp_path, synthetic_record(), synthetic_trades(), equity)
+    assert list(tmp_path.iterdir()) == []
+
+
+def replace_parquet(root: Path, name: str, frame: pd.DataFrame) -> None:
+    """Ganti satu parquet dan perbarui sha256-nya, seolah file ditukar dengan sengaja."""
+    folder = root / "T000007"
+    frame.to_parquet(folder / name, index=False)
+    sha = archive_module._sha256(folder / name)
+    edit_meta(root, lambda m: m["sha256"].update({name: sha}))
+
+
+def test_load_refuses_trade_times_in_holdout_even_with_matching_sha(tmp_path: Path) -> None:
+    save_synthetic(tmp_path)
+    trades = synthetic_trades()
+    trades.loc[2, "exit_time"] = H0 + HOUR
+    replace_parquet(tmp_path, TRADES_FILE, trades)
+    with pytest.raises(ArchiveError, match="trades.exit_time di luar rentang"):
+        load_run(tmp_path, "T000007")
+    with pytest.raises(ArchiveError, match="trades.exit_time di luar rentang"):
+        load_run(tmp_path, "T000007", allow_holdout=True)
+
+
+def test_load_refuses_equity_in_holdout_when_meta_range_was_widened(tmp_path: Path) -> None:
+    """Rentang di meta dilebarkan sampai holdout dan kurva digeser ke sana: tetap ditolak lewat check_range."""
+    save_synthetic(tmp_path)
+    equity = load_run(tmp_path, "T000007").equity
+    equity.loc[len(equity) - 1, "time_ms"] = H0 + DAY
+    replace_parquet(tmp_path, EQUITY_FILE, equity)
+    edit_meta(tmp_path, lambda m: m.update(data_end=format_ms(H0 + 2 * DAY)))
+    with pytest.raises(ArchiveError, match="menyentuh holdout"):
+        load_run(tmp_path, "T000007")
+
+
+def test_check_times_uses_the_given_policy() -> None:
+    """Dengan holdout buatan di Jan 2024, isi sintetis yang biasa ikut ditolak: aturannya memang dari policy."""
+    policy = HoldoutPolicy(T0 + DAY, T0 + 2 * DAY, "uji")
+    daily = daily_equity(synthetic_equity(), initial_equity=1000.0, start_ms=T0)
+    kwargs: dict[str, Any] = {"data_start": "2024-01-01 00:00", "data_end": "2024-01-03 00:00"}
+    check_times(synthetic_trades(), daily, touches_holdout=False, **kwargs)
+    with pytest.raises(ArchiveError, match="menyentuh holdout"):
+        check_times(synthetic_trades(), daily, touches_holdout=False, holdout=policy, **kwargs)
+
+
+# --- folder tujuan yang bukan arsip --------------------------------------------------------------------------
+
+
+def test_target_with_foreign_files_is_never_overwritten(tmp_path: Path) -> None:
+    folder = tmp_path / "T000007"
+    folder.mkdir()
+    (folder / "tracker.jsonl").write_text("penting\n", encoding="utf-8")
+    for overwrite in (False, True):
+        with pytest.raises(ArchiveError, match="bukan bagian arsip"):
+            save_run(tmp_path, synthetic_record(), synthetic_trades(), synthetic_equity(), overwrite=overwrite)
+    assert (folder / "tracker.jsonl").read_text(encoding="utf-8") == "penting\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["T000007"]
+
+
+def test_target_with_subfolder_or_that_is_a_file_is_refused(tmp_path: Path) -> None:
+    save_synthetic(tmp_path)
+    (tmp_path / "T000007" / "lain").mkdir()
+    with pytest.raises(ArchiveError, match="lain"):
+        save_run(tmp_path, synthetic_record(), synthetic_trades(), synthetic_equity(), overwrite=True)
+    (tmp_path / "T000003").write_text("x", encoding="utf-8")
+    with pytest.raises(ArchiveError, match="bukan folder arsip"):
+        save_run(tmp_path, synthetic_record(id="T000003"), synthetic_trades(), synthetic_equity(), overwrite=True)
+    assert (tmp_path / "T000003").read_text(encoding="utf-8") == "x"
+
+
+def test_tracker_inside_target_is_refused(tmp_path: Path) -> None:
+    tracker = tmp_path / "T000007" / "tracker.jsonl"
+    with pytest.raises(ArchiveError, match="tracker"):
+        save_run(tmp_path, synthetic_record(), synthetic_trades(), synthetic_equity(), tracker_path=tracker)
+    assert list(tmp_path.iterdir()) == []
+    save_run(tmp_path, synthetic_record(), synthetic_trades(), synthetic_equity(), tracker_path=tmp_path / "t.jsonl")
+
+
+def test_failed_final_rename_restores_the_old_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    save_synthetic(tmp_path)
+    before = load_run(tmp_path, "T000007")
+    real = os.replace
+
+    def fail_on_staging(src: Any, dst: Any) -> None:
+        if str(src).endswith(".tmp"):
+            raise OSError("rename gagal")
+        real(src, dst)
+
+    monkeypatch.setattr(archive_module.os, "replace", fail_on_staging)
+    trades = synthetic_trades(2)
+    record = synthetic_record(n_trades=2, total_cost=3.5)
+    record["metrics"].update(n_trades=2, total_cost=3.5)
+    with pytest.raises(OSError, match="rename gagal"):
+        save_run(tmp_path, record, trades, synthetic_equity(), overwrite=True)
+    after = load_run(tmp_path, "T000007")
+    assert after.meta == before.meta
+    pd.testing.assert_frame_equal(after.trades, before.trades)
+    assert [p.name for p in tmp_path.iterdir()] == ["T000007"]  # tidak ada sisa .tmp atau .old
 
 
 # --- check_against_record ------------------------------------------------------------------------------------
@@ -465,6 +646,10 @@ def test_check_against_record_accepts_rounding_noise_only() -> None:
         {"strategy": "tsmom"},
         {"kind": "walk_forward"},
         {"touches_holdout": True},
+        {"touches_holdout": None},
+        {"touches_holdout": 0},
+        {"data_start": "2024-01-01 01:00"},
+        {"data_end": "2024-01-04 00:00"},
         {"initial_equity": 999.0},
         {"net_return_pct": math.nan},
         {"final_equity": None},
@@ -638,6 +823,7 @@ def test_rearchive_old_record_without_rules_asks_for_them(store: Path, tmp_path:
         (["--rearchive", "T000001", "--param", "entry_period=5"], "--param"),
         (["--rearchive", "T000001", "--strategy", "tsmom"], "--strategy"),
         (["--rearchive", "T000001", "--fee-pct", "0.1", "--walk-forward"], "--fee-pct, --walk-forward"),
+        (["--rearchive", "T000001", "--no-archive"], "--no-archive"),
     ],
 )
 def test_rearchive_bad_input(store: Path, tmp_path: Path, extra: list[str], message: str) -> None:
@@ -712,3 +898,55 @@ def test_daily_point_never_uses_later_data() -> None:
     second = daily_equity(later, initial_equity=1000.0, start_ms=T0)
     pd.testing.assert_frame_equal(first.iloc[:2], second.iloc[:2])
     assert second["equity"].iloc[2] == 1.0
+
+
+def test_tracker_inside_archive_folder_is_left_alone(store: Path, tmp_path: Path) -> None:
+    """--tracker menunjuk ke dalam folder arsip yang akan dipakai: arsip ditolak, tracker utuh, kode 1."""
+    tracker = tmp_path / "runs" / "T000001" / "tracker.jsonl"
+    lines: list[str] = []
+    argv = ["--data-dir", str(store), "--tracker", str(tracker), "--runs-dir", str(tmp_path / "runs")]
+    argv += ["--strategy", "donchian_breakout", "--tf", "60", "--start", "2024-01-01", "--end", "2024-01-31"]
+    code = main([*argv, "--hypothesis", "h", *RULES], out=lines.append, now=NOW)
+    assert code == 1 and "tracker" in lines[-1]
+    assert [r["id"] for r in TestTracker(tracker).records()] == ["T000001"]
+    assert [p.name for p in (tmp_path / "runs" / "T000001").iterdir()] == ["tracker.jsonl"]
+
+
+def test_disk_error_on_archive_is_reported_with_record_id(
+    store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = pd.DataFrame.to_parquet
+
+    def full_disk(self: pd.DataFrame, path: Any, *args: Any, **kwargs: Any) -> Any:
+        if "/runs/" in str(path):
+            raise OSError(28, "No space left on device")
+        return real(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", full_disk)
+    code, text = cli(store, tmp_path, *RULES)
+    assert code == 1
+    assert "Catatan T000001 SUDAH tersimpan" in text and "--rearchive T000001" in text and "No space" in text
+    assert len(tracker_lines(tmp_path)) == 1 and list_runs(tmp_path / "runs") == []
+    code, text = cli(store, tmp_path, "--rearchive", "T000001", base=False)
+    assert code == 1 and "GAGAL ditulis" in text and "No space" in text
+    assert len(tracker_lines(tmp_path)) == 1 and list_runs(tmp_path / "runs") == []
+
+
+def test_rearchive_backtest_with_shorter_end_fails(store: Path, tmp_path: Path) -> None:
+    code, text = cli(store, tmp_path, *RULES, "--no-archive")
+    assert code == 0, text
+    code, text = cli(
+        store, tmp_path, "--rearchive", "T000001", "--start", "2024-01-01", "--end", "2024-01-20", base=False
+    )
+    assert code == 2 and "akhir data" in text
+    assert list_runs(tmp_path / "runs") == []
+
+
+def test_rearchive_walk_forward_needs_data_up_to_last_test_end(store: Path, tmp_path: Path) -> None:
+    code, text = cli(store, tmp_path, *RULES, *WF, "--no-archive")
+    assert code == 0, text
+    code, text = cli(
+        store, tmp_path, "--rearchive", "T000001", "--start", "2024-01-01", "--end", "2024-01-28", base=False
+    )
+    assert code == 2 and "kurang dari akhir uji lipatan terakhir" in text
+    assert list_runs(tmp_path / "runs") == []

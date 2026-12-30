@@ -34,15 +34,18 @@ import pandas as pd
 
 from .bars import DAY_MS
 from .engine import TRADE_COLUMNS
+from .holdout import PROJECT_HOLDOUT, HoldoutError, HoldoutPolicy, check_range, format_ms
 from .tracker import KIND_BACKTEST, KIND_WALK_FORWARD
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: meta menyimpan data_start/data_end; waktu isi diperiksa terhadap rentang dan holdout
 DEFAULT_RUNS_ROOT = Path(__file__).resolve().parents[3] / "research" / "runs"
 TRADES_FILE = "trades.parquet"
 EQUITY_FILE = "equity.parquet"
 META_FILE = "meta.json"
 EQUITY_COLUMNS = ("time_ms", "equity")
 ARCHIVE_KINDS = (KIND_BACKTEST, KIND_WALK_FORWARD)
+ARCHIVE_FILES = frozenset({TRADES_FILE, EQUITY_FILE, META_FILE})
+TRADE_TIME_COLUMNS = ("signal_time", "entry_time", "exit_time")
 # Catatan tracker menyimpan float JSON penuh (tidak dibulatkan). Toleransi ini hanya menampung selisih
 # pembulatan biner antara ekuitas gabungan walk-forward dan titik terakhir kurvanya (beberapa ulp).
 REL_TOLERANCE = 1e-9
@@ -58,6 +61,8 @@ _META_KEYS = (
     "total_cost",
     "net_return_pct",
     "touches_holdout",
+    "data_start",
+    "data_end",
     "schema_version",
     "sha256",
     "created_at",
@@ -160,16 +165,19 @@ def check_against_record(meta: Mapping[str, Any], record: Mapping[str, Any]) -> 
 
     `n_trades` harus sama persis. Ekuitas akhir, biaya total, dan return bersih boleh berbeda paling banyak
     sebesar toleransi pembulatan (`REL_TOLERANCE`, `ABS_TOLERANCE`), karena catatan menyimpan float penuh.
-    Nomor, strategi, jenis, ekuitas awal, dan tanda holdout juga harus sama.
+    Nomor, strategi, jenis, ekuitas awal, rentang data (bila ada di `meta`), dan tanda holdout juga harus sama;
+    tanda holdout harus bool di kedua sisi (None, teks, atau 0 dianggap tidak cocok).
     """
     problems: list[str] = []
     for name in ("id", "strategy", "kind"):
         if meta.get(name) != record.get(name):
             problems.append(f"{name}: arsip {meta.get(name)!r}, catatan {record.get(name)!r}")
-    if bool(meta.get("touches_holdout")) != bool(record.get("touches_holdout")):
-        problems.append(
-            f"touches_holdout: arsip {meta.get('touches_holdout')!r}, catatan {record.get('touches_holdout')!r}"
-        )
+    flag_meta, flag_record = meta.get("touches_holdout"), record.get("touches_holdout")
+    if not isinstance(flag_meta, bool) or not isinstance(flag_record, bool) or flag_meta is not flag_record:
+        problems.append(f"touches_holdout: arsip {flag_meta!r}, catatan {flag_record!r}")
+    for name in ("data_start", "data_end"):
+        if name in meta and meta.get(name) != record.get(name):
+            problems.append(f"{name}: arsip {meta.get(name)!r}, catatan {record.get(name)!r}")
     n_meta, n_record = meta.get("n_trades"), _metric(record, "n_trades")
     same_count = (
         not isinstance(n_meta, bool)
@@ -202,7 +210,9 @@ def _summarize(record: Mapping[str, Any], trades: pd.DataFrame, daily: pd.DataFr
         "final_equity": final,
         "total_cost": cost,
         "net_return_pct": (final / initial - 1.0) * 100.0,
-        "touches_holdout": bool(record.get("touches_holdout")),
+        "touches_holdout": record.get("touches_holdout"),
+        "data_start": record.get("data_start"),
+        "data_end": record.get("data_end"),
     }
 
 
@@ -217,6 +227,75 @@ def _check_trades(trades: pd.DataFrame, kind: Any) -> None:
         raise ArchiveError(f"Kolom trade hilang: {', '.join(missing)}")
 
 
+def check_times(
+    trades: pd.DataFrame,
+    equity: pd.DataFrame,
+    *,
+    data_start: Any,
+    data_end: Any,
+    touches_holdout: Any,
+    allow_holdout: bool = False,
+    holdout: HoldoutPolicy = PROJECT_HOLDOUT,
+) -> None:
+    """Pastikan semua waktu isi arsip sah; selain itu `ArchiveError`.
+
+    Diperiksa: tanda holdout harus bool persis; semua `time_ms` kurva dan semua kolom waktu trade
+    (`TRADE_TIME_COLUMNS`) berupa bilangan bulat di dalam `[data_start, data_end)` catatan. Bila tanda holdout
+    False, rentang catatan dan rentang isi tidak boleh bersinggungan dengan holdout proyek (diperiksa dengan
+    `check_range`, tanpa izin). Bila True, arsip hanya diterima dengan `allow_holdout`. Ini mencegah hasil
+    holdout masuk ke arsip yang tampak biasa, mis. karena catatannya salah tanda atau isinya tertukar.
+    """
+    if not isinstance(touches_holdout, bool):
+        raise ArchiveError(f"touches_holdout harus True atau False, dapat {touches_holdout!r}")
+    if touches_holdout and not allow_holdout:
+        raise ArchiveError("Arsip ini menyentuh holdout; hanya diterima dengan allow_holdout=True")
+    start_ms, end_ms = parse_record_time(data_start), parse_record_time(data_end)
+    if end_ms <= start_ms:
+        raise ArchiveError(f"Rentang catatan tidak sah: {data_start} sampai {data_end}")
+    columns: list[tuple[str, pd.Series]] = [("equity.time_ms", equity["time_ms"])]
+    columns += [(f"trades.{name}", trades[name]) for name in TRADE_TIME_COLUMNS]
+    lo, hi = start_ms, start_ms
+    for label, values in columns:
+        if values.empty:
+            continue
+        numbers = pd.to_numeric(values, errors="coerce")
+        if numbers.isna().any() or not bool((numbers == numbers.round()).all()):
+            raise ArchiveError(f"{label} berisi waktu kosong atau bukan bilangan bulat milidetik")
+        first, last = int(numbers.min()), int(numbers.max())
+        if first < start_ms or last >= end_ms:
+            raise ArchiveError(
+                f"{label} di luar rentang catatan {data_start} sampai {data_end} UTC "
+                f"(isi: {format_ms(first)} sampai {format_ms(last)})"
+            )
+        lo, hi = min(lo, first), max(hi, last)
+    if not touches_holdout:
+        try:
+            check_range(start_ms, end_ms, holdout, None)
+            check_range(lo, hi + 1, holdout, None)
+        except HoldoutError as exc:
+            raise ArchiveError(f"Arsip bertanda bukan holdout, tetapi waktunya menyentuh holdout. {exc}") from exc
+
+
+def _check_target(target: Path, tracker_path: str | Path | None) -> None:
+    """Tolak folder tujuan yang bukan arsip sah dan tracker yang berada di dalamnya.
+
+    Menimpa memindahkan seluruh isi folder tujuan, jadi folder yang berisi berkas lain (mis. tracker karena
+    `--tracker` menunjuk ke sana) tidak boleh disentuh.
+    """
+    if tracker_path is not None:
+        tracker = Path(tracker_path).resolve()
+        if tracker == target.resolve() or target.resolve() in tracker.parents:
+            raise ArchiveError(f"File tracker {tracker} berada di dalam folder arsip {target}; pilih folder lain")
+    if not target.exists() and not target.is_symlink():
+        return
+    if target.is_symlink() or not target.is_dir():
+        raise ArchiveError(f"{target} ada tetapi bukan folder arsip; tidak disentuh")
+    entries = list(target.iterdir())
+    foreign = sorted(p.name for p in entries if p.name not in ARCHIVE_FILES or not p.is_file() or p.is_symlink())
+    if foreign:
+        raise ArchiveError(f"{target} berisi berkas yang bukan bagian arsip ({', '.join(foreign)}); tidak disentuh")
+
+
 def save_run(
     root: str | Path,
     record: Mapping[str, Any],
@@ -224,6 +303,8 @@ def save_run(
     equity: pd.DataFrame,
     *,
     overwrite: bool = False,
+    allow_holdout: bool = False,
+    tracker_path: str | Path | None = None,
 ) -> Path:
     """Simpan arsip satu catatan dan kembalikan foldernya.
 
@@ -233,10 +314,13 @@ def save_run(
         trades: Daftar trade dari mesin (`BacktestResult.trades`).
         equity: Kurva modal per candle (`BacktestResult.equity`); diringkas menjadi harian di sini.
         overwrite: True = arsip lama dengan nomor yang sama diganti. Bawaan menolak, supaya arsip tidak
-            tertimpa tanpa sengaja.
+            tertimpa tanpa sengaja. Folder yang berisi berkas selain tiga berkas arsip tidak pernah ditimpa.
+        allow_holdout: True = catatan yang menyentuh holdout boleh diarsipkan (evaluasi final).
+        tracker_path: File tracker; ditolak bila berada di dalam folder arsip tujuan.
 
-    Isi arsip dicocokkan dengan catatan dulu; bila tidak cocok, `ArchiveError` dan tidak ada yang ditulis.
-    File ditulis ke folder sementara di `root` lalu di-rename, jadi arsip setengah jadi tidak pernah muncul.
+    Isi arsip dicocokkan dengan catatan dan waktunya diperiksa (`check_times`) dulu; bila tidak sah,
+    `ArchiveError` dan tidak ada yang ditulis. File ditulis ke folder sementara di `root` lalu di-rename, jadi
+    arsip setengah jadi tidak pernah muncul. Bila penggantian gagal di langkah akhir, arsip lama dipulihkan.
     """
     record_id = validate_id(record.get("id"))
     kind = record.get("kind")
@@ -251,6 +335,14 @@ def save_run(
         raise ArchiveError(f"initial_equity di catatan tidak sah: {initial!r}")
     daily = daily_equity(equity, initial_equity=float(initial), start_ms=_start_ms(record))
     trades_out = trades.reset_index(drop=True)
+    check_times(
+        trades_out,
+        daily,
+        data_start=record.get("data_start"),
+        data_end=record.get("data_end"),
+        touches_holdout=record.get("touches_holdout"),
+        allow_holdout=allow_holdout,
+    )
     meta = _summarize(record, trades_out, daily)
     problems = check_against_record(meta, record)
     if problems:
@@ -258,6 +350,7 @@ def save_run(
 
     base = Path(root)
     target = base / record_id
+    _check_target(target, tracker_path)
     if target.exists() and not overwrite:
         raise ArchiveError(f"Arsip {record_id} sudah ada di {target}. Pakai overwrite untuk menggantinya.")
     base.mkdir(parents=True, exist_ok=True)
@@ -274,16 +367,30 @@ def save_run(
             json.dumps(meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
         if target.exists():
-            old = Path(tempfile.mkdtemp(prefix=f".{record_id}.", suffix=".old", dir=base))
-            os.replace(target, old / record_id)
-            os.replace(staging, target)
-            shutil.rmtree(old, ignore_errors=True)
+            _swap(staging, target, base, record_id)
         else:
             os.replace(staging, target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     return target
+
+
+def _swap(staging: Path, target: Path, base: Path, record_id: str) -> None:
+    """Ganti `target` dengan `staging`. Bila langkah kedua gagal, arsip lama dikembalikan ke tempatnya."""
+    old = Path(tempfile.mkdtemp(prefix=f".{record_id}.", suffix=".old", dir=base))
+    try:
+        os.replace(target, old / record_id)
+        try:
+            os.replace(staging, target)
+        except BaseException:
+            os.replace(old / record_id, target)
+            raise
+    except BaseException:
+        if not (old / record_id).exists():
+            shutil.rmtree(old, ignore_errors=True)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def has_run(root: str | Path, record_id: str) -> bool:
@@ -336,8 +443,9 @@ def _read_parquet(path: Path, expected_sha: Any) -> pd.DataFrame:
 def load_run(root: str | Path, record_id: str, *, allow_holdout: bool = False) -> RunArchive:
     """Baca dan periksa satu arsip.
 
-    Diperiksa: bentuk nomor, kelengkapan dan versi skema `meta.json`, sha256 kedua parquet, kolom, dan
-    kecocokan jumlah trade serta titik akhir kurva dengan `meta.json`. Arsip yang menyentuh holdout ditolak
+    Diperiksa: bentuk nomor, kelengkapan dan versi skema `meta.json`, sha256 kedua parquet, kolom, kecocokan
+    jumlah trade serta titik akhir kurva dengan `meta.json`, dan waktu isi terhadap rentang data dan holdout
+    (`check_times`). Arsip yang menyentuh holdout ditolak
     kecuali `allow_holdout`, supaya hasil holdout tidak ikut terbaca tanpa sengaja. Masalah apa pun menjadi
     `ArchiveError` dengan pesan yang menyebut file-nya.
     """
@@ -345,7 +453,7 @@ def load_run(root: str | Path, record_id: str, *, allow_holdout: bool = False) -
     meta = _read_meta(path)
     if meta["id"] != record_id:
         raise ArchiveError(f"{path / META_FILE} berisi nomor {meta['id']!r}, bukan {record_id}")
-    if meta["touches_holdout"] and not allow_holdout:
+    if meta["touches_holdout"] is True and not allow_holdout:
         raise ArchiveError(f"Arsip {record_id} menyentuh holdout; dibaca hanya dengan allow_holdout=True")
     trades = _read_parquet(path / TRADES_FILE, meta["sha256"].get(TRADES_FILE))
     equity = _read_parquet(path / EQUITY_FILE, meta["sha256"].get(EQUITY_FILE))
@@ -359,6 +467,17 @@ def load_run(root: str | Path, record_id: str, *, allow_holdout: bool = False) -
         raise ArchiveError(f"{path}: {len(trades)} trade di parquet, meta.json menyebut {meta['n_trades']}")
     if not _close(float(equity["equity"].iloc[-1]), meta["final_equity"]):
         raise ArchiveError(f"{path}: ekuitas akhir di parquet tidak sama dengan meta.json")
+    try:
+        check_times(
+            trades,
+            equity,
+            data_start=meta["data_start"],
+            data_end=meta["data_end"],
+            touches_holdout=meta["touches_holdout"],
+            allow_holdout=allow_holdout,
+        )
+    except ArchiveError as exc:
+        raise ArchiveError(f"{path}: {exc}") from exc
     return RunArchive(meta=meta, trades=trades, equity=equity, path=path)
 
 
