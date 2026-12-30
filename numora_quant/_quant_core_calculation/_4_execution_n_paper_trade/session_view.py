@@ -1093,7 +1093,13 @@ def exchange_fields(exchange: Any, *, testnet: bool = False, running: bool = Tru
 
     Sesi paper biasa: `testnet` kosong dan bagian tersebut tidak ditampilkan.
     """
-    empty = {"exchange_state": "-", "exchange_position": "-", "exchange_orders": "-", "exchange_slip": "-"}
+    empty = {
+        "exchange_state": "-",
+        "exchange_position": "-",
+        "exchange_orders": "-",
+        "exchange_slip": "-",
+        "exchange_stop": "-",
+    }
     if not isinstance(exchange, dict):
         if not testnet:
             return {"testnet": "", **empty}
@@ -1131,6 +1137,28 @@ def exchange_fields(exchange: Any, *, testnet: bool = False, running: bool = Tru
         f"{count('sent')} dikirim, {count('filled')} terisi, {count('rejected')} ditolak, {count('unknown')} tidak "
         f"diketahui, {count('skipped')} tidak dikirim"
     )
+    guard = exchange.get("stop")
+    placed, fired = count("stops_placed"), count("stops_fired")
+    if isinstance(guard, dict) and guard.get("status") == "NEW":
+        way = "jual" if guard.get("side") == "SELL" else "beli"
+        stop = f"Terpasang: {way} seluruh posisi bila harga menyentuh {_amount(guard.get('trigger'))}"
+        checked = _number(exchange.get("stop_checked_ms"))
+        if exchange.get("stop_check_error"):
+            stop = f"TIDAK PASTI: {stop[0].lower()}{stop[1:]} menurut catatan, tetapi pengecekan terakhir gagal"
+        elif checked is not None:
+            stop += f", dipastikan {wita(checked)}"
+    elif isinstance(guard, dict):
+        stop = f"TIDAK PASTI: order stop berstatus {guard.get('status') or 'tidak diketahui'}; periksa akun testnet"
+    elif "use_stop" not in exchange:
+        stop = "Tidak dipakai: sesi ini dibuat sebelum order stop di bursa ada"
+    elif not exchange.get("use_stop"):
+        stop = "Dimatikan (--no-exchange-stop): posisi testnet tanpa pelindung bila program mati"
+    elif _exact(exchange.get("held")) not in (None, _exact("0")):
+        stop = "TIDAK ADA padahal posisi masih dipegang; periksa akun testnet"
+    else:
+        stop = "Tidak ada posisi, jadi tidak ada order stop"
+    if "use_stop" in exchange and (placed or fired):
+        stop += f". Sesi jalan ini: {placed} dipasang, {fired} terpicu"
     slip, delay = _number(exchange.get("slip_bps_mean")), _number(exchange.get("delay_ms_mean"))
     cost = "-"
     if slip is not None:
@@ -1143,6 +1171,7 @@ def exchange_fields(exchange: Any, *, testnet: bool = False, running: bool = Tru
         "exchange_position": position,
         "exchange_orders": orders,
         "exchange_slip": cost,
+        "exchange_stop": stop,
     }
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 from decimal import Decimal
 
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io.base import DataSourceError
 from numora_quant._quant_core_calculation._1_data_n_research.io.binance_signed import (
     ENV_KEY,
     ENV_SECRET,
@@ -297,7 +299,13 @@ def test_mati_sebelum_order_keluar_terkirim_lalu_resume_menutup_posisi_yatim(tmp
     [
         (["--adopt-position"], "testnet", "--adopt-position"),
         (["--adopt-position"], "paper", "--adopt-position"),
-        (["--reconcile-seconds", "-1"], "testnet", "--reconcile-seconds"),
+        (["--reconcile-seconds", "-1"], "testnet", "--reconcile-seconds harus angka biasa dan tidak boleh negatif"),
+        (["--reconcile-seconds", "nan"], "testnet", "--reconcile-seconds harus angka biasa"),
+        (["--reconcile-seconds", "inf"], "testnet", "--reconcile-seconds harus angka biasa"),
+        (["--reconcile-seconds=-inf"], "testnet", "--reconcile-seconds harus angka biasa"),
+        (["--reconcile-seconds", "0"], "testnet", "--reconcile-seconds 0 tidak bisa dipakai bersama order stop"),
+        (["--no-exchange-stop"], "paper", "--no-exchange-stop hanya untuk --mode testnet"),
+        (["--no-exchange-stop"], "demo", "--no-exchange-stop hanya untuk --mode testnet"),
     ],
 )
 def test_argumen_testnet_yang_salah(tmp_path, extra, mode, needle):
@@ -411,15 +419,48 @@ def test_bursa_menolak_order_sesi_tetap_selesai(tmp_path):
     assert [row["kind"] for row in rows].count("rejected") == 1
 
 
-def test_posisi_masih_terbuka_saat_berhenti_diperingatkan(tmp_path):
+def first_open_end(tmp_path, *extra, ex_factory=MemoryExchange, prefix="tn"):
+    """Jalankan sesi dengan akhir rekaman berbeda sampai ada yang berhenti dengan posisi terbuka."""
     for end in range(140, 300, 5):
-        code, text, folder, ex = run(tmp_path, f"tn{end}", script=range(100, end))
+        ex = ex_factory()
+        code, text, folder, ex = run(tmp_path, f"{prefix}{end}", *extra, ex=ex, script=range(100, end))
         assert code == 0, text
         if ex.position != 0:
-            assert "PERHATIAN: posisi" in text and "TIDAK punya order stop" in text
-            return
+            return text, folder, ex
         assert "PERHATIAN: posisi" not in text
     pytest.fail("tidak ada rentang yang berhenti dengan posisi terbuka")
+
+
+def test_posisi_masih_terbuka_dengan_stop_aktif_diperingatkan_dengan_harga_stop(tmp_path):
+    text, folder, ex = first_open_end(tmp_path)
+    (open_id,) = ex.open_stop_ids("BTCUSDT")
+    trigger = ex.stops[open_id].trigger_price
+    assert "PERHATIAN: posisi" in text
+    assert f"Order stop di {trigger} (aktif pada pengecekan terakhir)" in text
+    assert "take profit dan sinyal keluar strategi TIDAK jalan" in text
+    assert "TIDAK punya order stop" not in text
+
+
+def test_posisi_masih_terbuka_tanpa_stop_bursa_diperingatkan(tmp_path):
+    text, folder, ex = first_open_end(tmp_path, "--no-exchange-stop")
+    assert "PERHATIAN: posisi" in text and "TIDAK punya order stop yang dipastikan aktif di bursa" in text
+    assert "aktif pada pengecekan terakhir" not in text and ex.placed == []
+
+
+def test_posisi_terbuka_dengan_pengecekan_stop_terakhir_gagal_tidak_disebut_aktif(tmp_path, monkeypatch):
+    real = cli.ExchangeMirror.stop_opening
+
+    def deaf(self, reason):
+        # Sesi berhenti: pengecekan terakhir (pencocokan saat berhenti) tidak bisa menanyakan order stop.
+        self.exchange.errors["find_stop"] = DataSourceError("diam")
+        return real(self, reason)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "stop_opening", deaf)
+    text, folder, ex = first_open_end(tmp_path)
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["stop_check_error"]
+    assert "TIDAK punya order stop yang dipastikan aktif di bursa" in text
+    assert "aktif pada pengecekan terakhir" not in text
 
 
 def test_sesi_paper_biasa_tidak_punya_blok_exchange(tmp_path):
@@ -429,3 +470,191 @@ def test_sesi_paper_biasa_tidak_punya_blok_exchange(tmp_path):
     assert "exchange" not in live
     assert not (folder / ORDERS_FILE).exists()
     assert "Order testnet" not in text and "PERHATIAN" not in text
+
+
+# ---------------------------------------------------------------------- order stop di bursa
+def test_bawaan_memasang_order_stop_di_kelipatan_tick_bursa(tmp_path):
+    code, text, folder, ex = run(tmp_path, "tn")
+    assert code == 0, text
+    assert ex.placed
+    for call in ex.placed:
+        price = Decimal(call["trigger_price"])
+        assert price > 0 and price % RULES.tick_size == 0
+        assert call["side"] in ("BUY", "SELL") and call["client_id"].endswith("-s")
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["use_stop"] is True and live["stops_placed"] == len(ex.placed)
+    assert any("order stop terpasang" in line for line in text.splitlines())
+
+
+def test_order_stop_memakai_tick_dari_aturan_bursa(tmp_path):
+    rules = dataclasses.replace(RULES, tick_size=Decimal("0.5"))
+    code, text, _, ex = run(tmp_path, "tn", rules=rules)
+    assert code == 0, text
+    assert ex.placed and all(Decimal(call["trigger_price"]) % Decimal("0.5") == 0 for call in ex.placed)
+
+
+def test_order_stop_di_sisi_berlawanan_dengan_order_masuk(tmp_path):
+    code, text, folder, ex = run(tmp_path, "tn")
+    assert code == 0, text
+    entries = [call for call in ex.sent if call["client_id"].endswith("-e")]
+    assert [call["side"] for call in ex.placed] == ["SELL" if c["side"] == "BUY" else "BUY" for c in entries]
+
+
+def test_no_exchange_stop_tidak_memasang_order_stop(tmp_path):
+    code, text, folder, ex = run(tmp_path, "tn", "--no-exchange-stop")
+    assert code == 0, text
+    assert ex.sent and ex.placed == [] and ex.cancels == []
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["use_stop"] is False and live["stop"] is None
+
+
+def test_no_exchange_stop_boleh_bersama_reconcile_nol(tmp_path):
+    code, text, _, ex = run(tmp_path, "tn", "--no-exchange-stop", "--reconcile-seconds", "0")
+    assert code == 0, text
+    assert ex.placed == []
+
+
+def test_resume_meneruskan_harga_stop_akun_paper_dan_stop_lama_dipakai(tmp_path, monkeypatch):
+    seen = []
+    real = cli.ExchangeMirror.start
+
+    def spy(self, **kwargs):
+        seen.append(kwargs)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "start", spy)
+    text, folder, ex = first_open_end(tmp_path)
+    state = json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]
+    paper = state["broker"]["position"]
+    placed = len(ex.placed)
+    k = (state["last_base_time"] - T0) // MINUTE
+    code, text, _, _ = run(
+        tmp_path, folder.name, "--resume", ex=ex, script=range(k, k + 1), minute=k + 1.5, hypothesis=False
+    )
+    assert code == 0, text
+    assert seen[-1]["paper_stop"] == paper["stop"]
+    assert len(ex.placed) == placed  # stop lama di harga stop akun paper tetap dipakai
+    assert "masih terpasang" in text
+
+
+def test_resume_dengan_stop_lama_di_harga_lain_mengganti_ke_harga_stop_paper(tmp_path):
+    text, folder, ex = first_open_end(tmp_path)
+    (old,) = ex.open_stop_ids("BTCUSDT")
+    shifted = ex.stops[old].trigger_price + Decimal(1) * (1 if ex.stops[old].side == "BUY" else -1)
+    ex.stops[old] = dataclasses.replace(ex.stops[old], trigger_price=shifted)
+    state = json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]
+    k = (state["last_base_time"] - T0) // MINUTE
+    code, text, _, _ = run(
+        tmp_path, folder.name, "--resume", ex=ex, script=range(k, k + 1), minute=k + 1.5, hypothesis=False
+    )
+    assert code == 0, text
+    assert ex.stops[old].status == "CANCELED"
+    (new,) = ex.open_stop_ids("BTCUSDT")
+    assert new != old and ex.stops[new].trigger_price == shifted - Decimal(1) * (
+        1 if ex.stops[new].side == "BUY" else -1
+    )
+    assert "diganti" in text
+
+
+def _checker_calls(monkeypatch):
+    """Hitung panggilan reconcile yang datang dari pencocokan berkala (bukan dari jalur order)."""
+    calls = []
+    real = cli.ExchangeMirror.reconcile
+
+    def spy(self):
+        caller = sys._getframe(1).f_code.co_name
+        if caller not in ("_on_entry", "_on_exit", "_paper_session"):  # jalur order dan pencocokan saat berhenti
+            calls.append(caller)
+        return real(self)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "reconcile", spy)
+    monkeypatch.setattr(cli, "_GUARD_SECONDS", 0.0)  # tanpa jeda sungguhan
+    return calls
+
+
+def test_reconcile_nol_tanpa_stop_yang_dijaga_tidak_mencocokkan_berkala(tmp_path, monkeypatch):
+    calls = _checker_calls(monkeypatch)
+    asked = []
+    real = cli.ExchangeMirror.guarding
+
+    monkeypatch.setattr(cli.ExchangeMirror, "guarding", property(lambda self: asked.append(True) or real.fget(self)))
+    code, text, _, ex = run(tmp_path, "tn", "--no-exchange-stop", "--reconcile-seconds", "0")
+    assert code == 0, text
+    assert asked  # pemeriksa tetap jalan dan menanyakan apakah ada yang harus dijaga
+    assert calls == []
+
+
+def test_reconcile_nol_dengan_stop_warisan_tetap_mencocokkan_berkala(tmp_path, monkeypatch):
+    text, folder, ex = first_open_end(tmp_path)  # sesi pertama: order stop terpasang, posisi terbuka
+    calls = _checker_calls(monkeypatch)
+
+    # Order stop warisan tidak bisa dibatalkan, jadi tetap dipegang (dan harus dijaga) sampai sesi berhenti.
+    def deaf(ex, client_id):
+        raise DataSourceError("diam")
+
+    ex.cancel_reply = deaf
+    state = json.loads((folder / "state.json").read_text(encoding="utf-8"))["engine"]
+    k = (state["last_base_time"] - T0) // MINUTE
+    code, text, _, _ = run(
+        tmp_path,
+        folder.name,
+        "--resume",
+        "--no-exchange-stop",
+        "--reconcile-seconds",
+        "0",
+        ex=ex,
+        script=range(k, k + 40),
+        minute=k + 1.5,
+        hypothesis=False,
+    )
+    assert code == 0, text
+    assert calls  # order stop warisan sesi sebelumnya tetap dijaga walau pencocokan berkala dimatikan
+
+
+def test_tanpa_posisi_tetapi_stop_belum_dipastikan_batal_diperingatkan(tmp_path):
+    ex = MemoryExchange()
+
+    def deaf(ex, client_id):
+        raise DataSourceError("diam")  # pembatalan tidak pernah sampai: order stop tetap terpasang
+
+    ex.cancel_reply = deaf
+    code, text, folder, ex = run(tmp_path, "tn", ex=ex)
+    assert code == 0, text
+    assert ex.position == 0  # order penutup tetap dikirim
+    (left,) = ex.open_stop_ids("BTCUSDT")
+    assert f"PERHATIAN: catatan sesi tidak memegang posisi, tetapi order stop {left} belum dipastikan batal" in text
+    assert "PERHATIAN: posisi" not in text
+
+
+def test_tanpa_posisi_dan_tanpa_stop_tidak_ada_peringatan(tmp_path):
+    for end in range(160, 300, 5):
+        code, text, _, ex = run(tmp_path, f"tn{end}", script=range(100, end))
+        assert code == 0, text
+        if ex.position == 0 and ex.sent:
+            assert ex.open_stop_ids("BTCUSDT") == [] and ex.placed  # stop pernah dipasang lalu dibatalkan
+            assert "PERHATIAN" not in text
+            return
+    pytest.fail("tidak ada rentang yang berhenti tanpa posisi setelah berdagang")
+
+
+@pytest.mark.parametrize("change", ["TRIGGERED", "MISMATCH"])
+def test_posisi_terbuka_dengan_stop_bukan_new_tidak_disebut_aktif(tmp_path, monkeypatch, change):
+    real = cli.ExchangeMirror.stop_opening
+
+    def twist(self, reason):
+        # Sesi berhenti: pengecekan terakhir berhasil, tetapi order stop tidak lagi berstatus NEW yang cocok.
+        if self.stop is not None:
+            client_id = self.stop["client_id"]
+            stop = self.exchange.stops[client_id]
+            if change == "TRIGGERED":
+                self.exchange.stops[client_id] = dataclasses.replace(stop, status="TRIGGERED")
+            else:
+                self.exchange.stops[client_id] = dataclasses.replace(stop, trigger_price=stop.trigger_price + 1)
+        return real(self, reason)
+
+    monkeypatch.setattr(cli.ExchangeMirror, "stop_opening", twist)
+    text, folder, ex = first_open_end(tmp_path)
+    live = json.loads((folder / "live.json").read_text(encoding="utf-8"))["exchange"]
+    assert live["stop"]["status"] == change and not live["stop_check_error"]
+    assert "TIDAK punya order stop yang dipastikan aktif di bursa" in text
+    assert "aktif pada pengecekan terakhir" not in text and "tetap hidup di bursa" not in text

@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 2).
+Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 3: order stop di bursa).
 
 ## Status milestone
 
@@ -14,9 +14,9 @@ Pembaruan terakhir: 30 Des 2026 (sesi M6 bagian 2).
 | M3 | Risk engine dasar | Selesai, sudah di `main` (PR #16, #17). Dipakai backtest sejak M4 dan live engine sejak M6. Aturan bawaan masih asumsi |
 | M4 | Backtest, walk-forward, test tracker | Selesai, sudah di `main` (PR #19). Dua strategi acuan; belum ada strategi yang layak |
 | M5 | ML: pembanding, HAR-X, LightGBM, GMM/HMM, conformal | Selesai, sudah di `main` (PR #20). Modul dan penilaian; tampilan aplikasi belum diubah (M7) |
-| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan |
+| M6 | WebSocket market data dan live engine (replay, paper, testnet) | Bagian 1 (stream data pasar, live engine, replay, paper) sudah di `main` (PR #21, #22). Pemilik menjalankan sesi paper `coba1` ke server Binance asli di mesinnya (laporan pemilik). Bagian 2 (order uang mainan ke Binance Demo Trading, `--mode testnet`) selesai di PR #28, menunggu review pemilik; BELUM pernah dijalankan ke server Binance (sandbox ditolak HTTP 451), hanya diuji dengan bursa tiruan. Bagian 3 (order stop pelindung di bursa lewat Algo Order API) selesai di PR M6 bagian 3 (PR #29), ditumpuk di atas PR #28, menunggu review pemilik; juga hanya diuji dengan bursa tiruan |
 | M7 | Chart live dan halaman UI | Bagian 1 (halaman Execution: chart live sesi paper, status akun dan risiko, mode demo) sudah di `main` (PR #23). Bagian 2 (Volume Profile, TPO, volume delta di chart live) selesai di PR M7 bagian 2, menunggu review pemilik (PR #26); di sandbox hanya diuji dengan sesi demo (candle buatan). Bagian 3 (Footprint di chart live dari stream aggTrade) selesai di PR M7 bagian 3, ditumpuk di atas PR #26, menunggu review pemilik; belum pernah tersambung ke Binance asli. Tampilan ML (M5) dan halaman pilar lain BELUM |
-| M8 | Strategy List, Detail, perbandingan | Belum |
+| M8 | Strategy List, Detail, perbandingan | Selesai di PR #30; dibawa ke `main` lewat PR susulan (lihat catatan merge 30 Des di bagian M8). Halaman penampil: hanya membaca daftar strategi dan test tracker. Dua strategi acuan, keduanya BELUM LAYAK |
 | M9 | Method Library tier 1, lalu tier berikutnya | Belum |
 
 ## Yang sudah ada (jangan ditulis ulang)
@@ -933,6 +933,7 @@ Batasan:
 - BELUM pernah dijalankan ke server Binance. Sandbox ditolak (HTTP 451), jadi semuanya diuji dengan bursa
   tiruan dan sesi HTTP tiruan. Uji pertama ke Demo Trading dilakukan pemilik.
 - Tidak ada order stop di bursa. Bila program mati, posisi testnet terbuka tanpa pelindung sampai `--resume`.
+  (Ditutup di M6 bagian 3, lihat bawah.)
 - Order masuk yang basi (lebih dari dua candle dasar) tidak dikirim, jadi setelah `--resume` akun paper dan akun
   testnet bisa berbeda sampai posisi paper itu ditutup.
 - Komisi dan funding akun testnet tidak dibaca; untung rugi tetap milik akun paper.
@@ -940,6 +941,174 @@ Batasan:
   menyatakan harga dan eksekusi Demo Trading bisa berbeda dari pasar asli.
 - Kunci sesi tidak bisa memeriksa proses mati di Windows (file harus dihapus tangan).
 - Jalur `/market` WebSocket testnet masih belum terverifikasi; candle sesi testnet berasal dari stream itu.
+
+## M6 bagian 3: order stop di bursa (30 Des 2026)
+
+Permintaan pemilik (30 Des, "lanjut order stop dan M8"). Dikerjakan berurutan: order stop dulu, M8 sesudah
+order stop lulus tes. Cabang `feat/m6-exchange-stop`, ditumpuk di atas PR #28 (belum di-merge). Panduan:
+`docs/TESTNET.md` bagian "Order stop di bursa"; fakta Binance dan sumbernya: `docs/BINANCE.md` bagian "Order
+stop lewat Algo Order API". Tidak ada order sungguhan, tidak ada kunci yang diminta atau dipakai di sandbox,
+holdout tidak dibuka, hitungan pengujian di repo tidak bertambah.
+
+Yang selesai:
+
+- `io/binance_signed.py`: `place_stop` (`POST /fapi/v1/algoOrder`, `STOP_MARKET`, `closePosition=true`,
+  `CONTRACT_PRICE`), `find_stop`, `cancel_stop`, `open_stop_ids`, dan `StopResult`. Tetap hanya menuju alamat
+  testnet.
+- `exchange_mirror.py`: setelah order masuk terisi, cermin memasang satu order stop di harga stop akun paper
+  (dibulatkan ke kelipatan harga bursa ke arah yang lebih ketat). Order stop dibatalkan dan dipastikan batal
+  sebelum order keluar dikirim. Tiap pencocokan posisi menanyakan status order stop dan membaca daftar order
+  bersyarat terbuka. Saat `--resume` order stop sesi ditanyakan ke bursa dan diganti bila sisi atau harganya
+  tidak sesuai.
+- `cli.py`: order stop AKTIF sebagai bawaan mode testnet; `--no-exchange-stop` mematikannya.
+  `--reconcile-seconds 0` ditolak selama order stop aktif.
+- Halaman Execution: baris "Stop di bursa" di bagian "Order testnet (uang mainan)". Jumlah kartu tetap 6.
+
+Tes dan gerbang (30 Des 2026):
+
+- Seluruh repo: 2.000 tes lulus, 1 dilewati, di Python 3.14 (cakupan 89,97%) dan di Python 3.12. Sebelum sesi
+  ini 1.724 lulus, jadi bertambah 276 tes. `ruff check`, `ruff format --check`, dan `mypy` (167 file) lulus.
+- Jumlah tes per file sesudah sesi ini: `test_binance_signed.py` 202, `test_exchange_mirror.py` 247,
+  `test_testnet_cli.py` 48, `test_session_view.py` 227. Semuanya memakai bursa tiruan dan sesi HTTP tiruan,
+  tanpa jaringan dan tanpa kunci asli.
+- Uji mutasi tangan: 55 perusakan satu baris pada kode order stop (parameter order, pembulatan harga pemicu,
+  sisi, penutupan saat harga terlewati, verifikasi jawaban, penantian `FINISHED`, konfirmasi pembatalan,
+  penggantian saat `--resume`, penahanan order keluar, order bersyarat asing, pencocokan berkala, pesan
+  peringatan). 55 membuat tes gagal; 2 yang awalnya lolos ditutup dengan tes baru.
+- Uji asap ujung ke ujung lewat CLI dengan bursa tiruan: 3 order stop dipasang lalu dibatalkan sebelum order
+  keluar; posisi SHORT mendapat stop BUY yang dibulatkan ke bawah.
+- Cakupan: `binance_signed.py` 98%, `exchange_mirror.py` 97%, `cli.py` 98%, `session_view.py` 99%. Yang tidak
+  teruji sama dengan M6 bagian 2: `fsync` yang sebenarnya, cabang khusus Windows, jaringan sungguhan, dan
+  perilaku server Binance yang sebenarnya.
+- Tampilan baris "Stop di bursa" di halaman Execution dicek di browser bersama M8 (lihat bagian M8).
+
+Keputusan dan asumsi M6 bagian 3 (pilihan saya, belum dikonfirmasi pemilik):
+
+- Order stop aktif sebagai bawaan. Alasannya: tanpa itu posisi testnet tidak punya pelindung saat program mati.
+- Harga pemicu = harga stop akun paper apa adanya (harga absolut), bukan jarak yang sama dari harga isi
+  testnet. Harga testnet bisa berbeda dari pasar asli, jadi order stop bisa terpicu saat akun paper belum
+  keluar, atau sebaliknya.
+- Take profit tidak dipasang di bursa; tetap dijalankan sebagai order keluar akun paper.
+- Aturan dasar: setelah pemasangan, order stop dipastikan terpasang, atau posisi sudah tertutup, atau cermin
+  berhenti. Semua keraguan (ditolak, nasib tidak diketahui, jawaban bursa berbeda dari yang diminta, tidak bisa
+  dibatalkan atau dicek, terpicu tetapi belum selesai, selesai dengan sisa posisi, hilang, ada order bersyarat
+  lain pada simbol itu) menghentikan cermin.
+- Harga stop yang sudah terlewati saat dipasang (kode -2021 atau -4142): posisi ditutup saat itu juga dengan
+  order `reduceOnly`.
+- Catatan posisi hanya dikosongkan bila bursa menyatakan order stop `FINISHED`. Selama `TRIGGERING` atau
+  `TRIGGERED`, posisi nol belum dianggap bukti, dan order keluar akun paper ditahan sampai order stop berakhir.
+- Jawaban pembatalan tidak dipercaya; order stop baru dianggap tidak ada bila statusnya batal menurut bursa,
+  atau bursa tidak mengenal nomornya dan daftar order bersyarat terbuka tidak memuatnya.
+- Pemasangan stop dan order penutup tidak diblokir file `KILL` karena keduanya mengurangi risiko.
+- Bila cermin sudah berhenti lalu muncul sebab baru, sebab baru itu yang ditampilkan (dengan sebab pertama di
+  belakangnya), supaya operator tidak membaca sebab lama.
+
+Temuan tinjauan yang diperbaiki sebelum PR (empat putaran tinjauan sebaya atas diff, ditambah temuan penulis
+tes): buku dikosongkan saat order stop baru `TRIGGERING`; posisi nol dianggap bukti stop terisi; pembatalan
+dianggap berhasil tanpa konfirmasi; hasil pemasangan diabaikan; gagal mengecek order stop tidak terlihat di
+layar; galat pembulatan float menggeser harga pemicu satu kelipatan; order stop salah sisi atau salah harga
+dipertahankan saat `--resume`; isian order lama dihitung dua kali saat catatan dibangun ulang; order keluar
+dibuang saat order stop sedang dijalankan bursa (kini ditahan lalu dikirim untuk sisa posisi); order stop yang
+pemasangannya belum pasti tidak dicek lagi; nomor order stop yang baru batal dianggap order asing karena daftar
+bursa terlambat; jawaban `NEW` dengan sisi atau harga berbeda diterima; order stop terpicu lalu ditolak tidak
+dikenali; `--reconcile-seconds 0` mematikan satu-satunya jalan mengenali stop terpicu; order penutup dikirim
+untuk posisi yang sudah nol; pemasangan dihitung dua kali; sebab berhenti yang lebih genting tertimpa sebab
+lama; harga stop NaN membuat penulisan catatan gagal; order stop yang belum pasti batal tidak diperingatkan
+saat sesi berakhir tanpa posisi.
+
+Batasan:
+
+- BELUM pernah dijalankan ke server Binance. Belum bisa dipastikan apakah Algo Order API berlaku di Demo
+  Trading (`demo-fapi.binance.com`); bila ditolak, cermin berhenti dengan pesan "order stop ditolak bursa" dan
+  sesi baru dijalankan dengan `--no-exchange-stop`.
+- Order stop dipicu harga TESTNET, sedangkan akun paper memakai candle pasar asli. Hasil trade di testnet tidak
+  sebanding dengan akun paper.
+- Order stop terpicu baru dikenali saat pencocokan berikutnya (bawaan 60 detik) atau saat order keluar akun
+  paper; belum ada user data stream.
+- Order stop yang macet di `TRIGGERING` membuat order keluar akun paper ditahan terus; posisi bergantung pada
+  bursa dan cermin berhenti sampai manusia memeriksa.
+- Bila posisi bursa berlawanan arah atau lebih besar dari catatan setelah order stop berakhir, cermin tidak
+  mengirim order apa pun dan menunggu manusia.
+- Batas 200 order bersyarat per akun (dokumentasi Binance) tidak diperiksa; sesi memegang paling banyak satu.
+
+## M8: halaman Strategy (30 Des 2026)
+
+Permintaan pemilik (30 Des, "lanjut order stop dan M8"). Dikerjakan setelah order stop (M6 bagian 3) lulus tes
+dan PR #29 dibuka. Cabang `feat/m8-strategy-pages`, ditumpuk di atas PR #29. Panduan: `docs/STRATEGY_UI.md`.
+Tidak ada pengujian strategi yang dijalankan, holdout tidak dibuka, hitungan pengujian tidak bertambah.
+
+Yang selesai:
+
+- `_3_backtest_n_optimizing/strategy_view.py` (logika murni): membaca `STRATEGY_REGISTRY` dan
+  `research/test_tracker.jsonl`, lalu menyusun teks siap tampil untuk tiga layar: `list_rows`, `detail`,
+  `compare`. Angka gaya Indonesia, waktu WITA, kosong ditulis "-".
+- `_quant_core_visual/_2_strategy/`: halaman `/terminal/strategy_n_risk` tab Strategy, satu kartu dengan tiga
+  sub-tab (Daftar, Detail, Bandingkan) dan tombol Muat ulang. Tiap tabel punya panduan baca di atasnya.
+  Persentase hasil bersih satu warna; kecerahan mengikuti besar angka. Tab Risk tetap tulisan lama ditambah
+  keterangan "belum dikerjakan".
+- `pyproject.toml`: pengecualian lint dan format lama untuk `_2_strategy/index.py` dihapus (file ditulis ulang
+  dan kini lulus lint penuh). Tidak ada pengecualian baru.
+
+Isi halaman dengan tracker sekarang (15 catatan, 2.636 pengujian):
+
+| Strategi | Bukti | Trade | Biaya (USDT) | Hasil bersih | Drawdown | p terkoreksi | Putusan |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `donchian_breakout` | T000006, walk-forward 21 lipatan | 637 | 1.974,18 | -20,97% | 24,06% | 1,0000 | BELUM LAYAK |
+| `random_entry` | T000005, backtest | 72 | 325,21 | -5,77% | 10,42% | 0,8745 | BELUM LAYAK |
+
+Kedua baris ini angka lama dari M4, bukan pengujian baru. Tidak ada strategi yang layak.
+
+Keputusan dan asumsi (semua bisa diubah pemilik):
+
+- Hasil satu strategi = catatan TERAKHIR berjenis backtest, walk-forward, atau replay. Tidak ada pemilihan
+  hasil terbaik; catatan terakhir yang tidak lengkap ditampilkan dengan "-".
+- Catatan yang menyentuh holdout tidak ditampilkan: bertanda `touches_holdout = true`, tanpa tanda, atau
+  bertanda `false` tetapi rentang data atau rentang lipatannya jelas bersinggungan dengan holdout proyek.
+  Hitungannya tetap dijumlahkan.
+- Sesi paper, cek paritas, riset lama, dan penilaian model hanya dihitung dan muncul di Riwayat.
+- Bandingkan tidak memuat selisih, peringkat, atau pemenang. Peringatan muncul untuk tiap kondisi uji yang
+  berbeda atau tidak diketahui (metode, rentang data, simbol, timeframe, modal, aturan risiko, tarif biaya).
+- Putusan, checklist, dan p terkoreksi diambil dari catatan; tidak dihitung ulang dengan jumlah pengujian
+  sekarang.
+- File tracker rusak atau hitungan tidak sah: halaman kosong dengan pesan, bukan jumlah parsial.
+- Catatan `replay` digabung dengan backtest dan diberi label.
+
+Pemeriksaan:
+
+- Tes baru: `tests/test_strategy_view.py`, 188 tes. Cakupan `strategy_view.py` 100% (365 dari 365 baris).
+- Uji mutasi di salinan repo: 69 perubahan sengaja pada kode (tanda holdout, batas tanggal, pemilihan catatan
+  terakhir, zona waktu, batas hitungan, peringatan perbandingan). 67 tertangkap tes. 2 lolos dan dinilai
+  setara: keduanya pengaman ganda pada pemeriksaan aturan risiko kosong, jadi hasil tampilan tidak berubah.
+- Gerbang penuh: 2.188 tes lulus, 1 dilewati (Python 3.14, cakupan total 90,29%; Python 3.12 juga 2.188 lulus).
+  `ruff check`, `ruff format --check`, dan `mypy` (169 berkas) bersih.
+- Dua putaran tinjauan sebaya menemukan sembilan celah, semuanya ditutup sebelum commit: catatan bertanda
+  `false` dengan tanggal di dalam holdout tetap tampil; lipatan walk-forward di dalam holdout tetap tampil;
+  jenis catatan yang bukan teks disalin ke layar; batas leverage per simbol kosong ditulis "tidak dibatasi"
+  (padahal mengikuti batas total); tahun 9999 dan angka sangat besar membuat halaman gagal; file bukan UTF-8
+  tidak dibungkus; kondisi uji yang kosong dianggap sama; aturan risiko yang tidak terbaca dianggap sama;
+  parameter bersarang sangat dalam membuat halaman gagal. Putaran ketiga: tidak ada temuan.
+- Uji browser di sandbox (data tracker asli): alamat polos, `?tab=strategy`, `?tab=risk`, tiga sub-tab, klik
+  nama di Daftar membuka Detail, memilih dua strategi yang sama memberi pesan "Pilih dua strategi yang
+  berbeda", Muat ulang, dan tracker yang sengaja dirusak (pesan muncul, semua angka kosong, pulih setelah file
+  dikembalikan). Lebar ponsel 390 piksel: isi terbaca dan tabel bisa digulir, tetapi menu samping memakan
+  sebagian besar lebar (perilaku template lama, tidak diubah).
+- Baris "Stop di bursa" di halaman Execution (M6 bagian 3) ikut dicek di browser dengan sesi buatan `tnx`:
+  tampil "Terpasang: beli seluruh posisi bila harga menyentuh 30621,6, dipastikan ...; Sesi jalan ini: 3
+  dipasang, 0 terpicu". Folder sesi buatan itu dihapus sesudahnya.
+
+Batasan:
+
+- Hanya dua strategi acuan, keduanya BELUM LAYAK. Halaman ini belum punya bahan untuk perbandingan yang
+  setara: dua catatan yang ada berbeda metode dan rentang data, jadi peringatan selalu muncul.
+- Tidak ada kurva modal atau daftar trade: arsip `--out` tidak disimpan per nomor catatan.
+- State halaman tidak punya tes otomatis (repo belum punya tes untuk lapisan visual); diuji lewat browser.
+- Tab Risk masih kosong. Monte Carlo belum ada.
+
+Catatan merge (30 Des 2026): PR #28 masuk `main`. PR #29 dan PR #30 di-merge pemilik saat base-nya masih
+cabang induk tumpukan (`feat/m6-testnet-orders` dan `feat/m6-exchange-stop`), jadi isinya belum sampai `main`.
+Tidak ada kode yang hilang: cabang `feat/m6-exchange-stop` memuat order stop dan M8. PR susulan
+`chore/land-stop-m8-on-main` membawa keduanya ke `main` tanpa perubahan kode. Pelajaran untuk PR bertumpuk:
+setelah PR bawah di-merge, pastikan base PR berikutnya sudah `main` sebelum menekan merge.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -1007,6 +1176,12 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M6 bagian 2 (30 Des 2026): tidak ada pengujian strategi dan tidak ada sesi testnet yang dijalankan;
   hitungan di repo tetap 2.635. Holdout tidak dibuka. Sesi testnet baru di mesin pemilik akan menambah 1
   pengujian jenis `paper` per sesi.
+- M6 bagian 3 (30 Des 2026): tidak ada pengujian strategi dan tidak ada sesi testnet yang dijalankan. Holdout
+  tidak dibuka. Koreksi angka: `research/test_tracker.jsonl` di repo kini berisi 15 catatan dengan jumlah
+  hitungan 2.636 (2.635 ditambah 1 sesi paper pemilik, T000015, yang masuk lewat PR #25); angka 2.635 di
+  catatan sebelumnya ditulis sebelum catatan itu masuk.
+- M8 (30 Des 2026): tidak ada pengujian strategi; halaman Strategy hanya membaca tracker. Hitungan tetap
+  2.636 (15 catatan). Holdout tidak dibuka; catatan yang menyentuh holdout tidak ditampilkan halaman.
 
 ## Keputusan
 
@@ -1071,6 +1246,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - 30 Des 2026 (M6 bagian 2): lihat "Keputusan dan asumsi M6 bagian 2". Ringkasnya: order testnet adalah
   cermin akun paper, client bertanda tangan hanya bisa menuju alamat testnet, order tidak pernah dikirim ulang
   bila nasibnya tidak diketahui, semua keraguan menghentikan cermin.
+- 30 Des 2026 (M6 bagian 3): lihat "Keputusan dan asumsi M6 bagian 3". Ringkasnya: order stop di bursa aktif
+  sebagai bawaan mode testnet, memakai harga stop akun paper, take profit tidak dipasang di bursa, dan semua
+  keraguan tentang order stop menghentikan cermin.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -1115,9 +1293,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M7: belum ada indikator garis (EMA, Donchian, VWAP, dan sejenisnya) dan belum ada delta kumulatif di chart
   live. Aggression hanya di tab Research. Footprint chart live (bagian 3) hanya terisi selama sesi hidup;
   `flow.jsonl` tidak dirotasi dan ukurannya di pasar asli belum diukur.
-- M6 bagian 2: belum ada order stop di bursa (Algo Order API) dan belum ada user data stream; order dikirim
-  sekitar satu candle dasar setelah sinyal. `orders.jsonl` tidak dirotasi. Belum pernah diuji ke server
-  Binance.
+- M6 bagian 2 dan 3: belum ada user data stream; order dikirim sekitar satu candle dasar setelah sinyal dan
+  order stop terpicu baru dikenali saat pencocokan berikutnya. Take profit tidak dipasang di bursa.
+  `orders.jsonl` tidak dirotasi. Belum pernah diuji ke server Binance, termasuk Algo Order API di Demo Trading.
 
 ## Langkah berikutnya
 
@@ -1196,3 +1374,17 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    (p) penutupan otomatis posisi yang tidak dipegang akun paper saat `--resume` boleh atau harus minta
    konfirmasi; (q) langkah berikut untuk jalur order: stop di bursa lewat Algo Order API, order saat sinyal
    (tanpa jeda satu candle), dan user data stream, atau pindah ke M8.
+15. M6 bagian 3 (30 Des 2026): pemilik review dan merge PR #28 dulu, lalu PR order stop (PR #29). Uji pertama
+   ke server Binance memakai perintah butir 14 apa adanya (order stop aktif sebagai bawaan). Laporkan apakah
+   baris "[testnet] order stop terpasang di bursa" muncul setelah order masuk terisi. Bila yang muncul "order
+   stop ditolak bursa (kode ...)", catat kodenya, hapus file `KILL` sesi itu, dan jalankan sesi baru dengan
+   `--no-exchange-stop`. Pertanyaan: (r) order stop aktif sebagai bawaan sudah sesuai atau tidak; (s) harga
+   pemicu memakai harga stop akun paper apa adanya, atau jarak yang sama dari harga isi testnet; (t) take
+   profit perlu dipasang di bursa juga atau tidak.
+16. M8 (30 Des 2026): pemilik review dan merge berurutan PR #28, PR #29, lalu PR M8 (PR #30). Di mesin
+   sendiri: `reflex run`, buka `/terminal/strategy_n_risk`, coba tiga sub-tab dan tombol Muat ulang.
+   Pertanyaan: (u) catatan `replay` digabung dengan backtest (berlabel) sudah sesuai atau mau dipisah; (v)
+   perlu tidak menjalankan `random_entry` dengan walk-forward dan rentang yang sama dengan `donchian_breakout`
+   supaya ada perbandingan yang setara (menambah hitungan pengujian); (w) arsip trade dan kurva modal mau
+   disimpan per nomor catatan atau tidak, supaya Detail bisa menampilkan chart; (x) berikutnya M9 (Method
+   Library), tab Risk dan Monte Carlo, atau sisa M7 (tampilan ML).

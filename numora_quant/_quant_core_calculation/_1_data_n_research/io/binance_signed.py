@@ -20,7 +20,8 @@ Fakta dari dokumentasi resmi (dicek 30 Des 2026, lihat `docs/BINANCE.md`):
 - HTTP 503 "Service Unavailable." dan kode -1008: pasti gagal, boleh dicoba lagi.
 - Semua jawaban lain yang tidak pasti untuk order (HTTP 5xx atau 408 apa pun, termasuk halaman gateway yang
   bukan JSON) diperlakukan sebagai TIDAK DIKETAHUI, bukan sebagai gagal.
-- Order bersyarat (STOP_MARKET dan sejenisnya) sudah pindah ke Algo Order API; client ini tidak membuatnya.
+- Order bersyarat (STOP_MARKET dan sejenisnya) sudah pindah ke Algo Order API (`/fapi/v1/algoOrder`). Client
+  ini hanya membuat satu jenis: `STOP_MARKET` dengan `closePosition=true` sebagai stop pelindung.
 
 Permintaan baca (GET) dicoba ulang saat ada gangguan jaringan. Permintaan order (POST) TIDAK dicoba ulang
 kecuali bursa menyatakan pasti gagal.
@@ -128,6 +129,37 @@ class OrderResult:
     time_ms: int | None = None
 
 
+# Status order bersyarat (`algoStatus`) menurut dokumentasi Algo Order.
+STOP_WAITING = frozenset({"NEW"})  # terpasang, belum terpicu
+STOP_FIRED = frozenset({"TRIGGERING", "TRIGGERED", "FINISHED"})  # sudah terpicu (sedang atau selesai dijalankan)
+STOP_GONE = frozenset({"CANCELED", "EXPIRED", "REJECTED"})  # tidak lagi melindungi posisi
+
+
+@dataclass(frozen=True)
+class StopResult:
+    """Keadaan satu order stop bersyarat (Algo Order `STOP_MARKET`) menurut bursa.
+
+    Attributes:
+        client_id: Nomor buatan klien (`clientAlgoId`).
+        algo_id: Nomor buatan bursa (`algoId`).
+        status: NEW, TRIGGERING, TRIGGERED, FINISHED, CANCELED, EXPIRED, atau REJECTED.
+        trigger_price: Harga pemicu yang dicatat bursa.
+        actual_order_id: Nomor order MARKET hasil pemicuan; kosong bila belum terpicu.
+        actual_price: Harga rata-rata isi order hasil pemicuan; 0 bila belum ada.
+        time_ms: Waktu pembaruan terakhir menurut bursa.
+        side: BUY atau SELL menurut bursa; kosong bila jawaban tidak memuatnya.
+    """
+
+    client_id: str
+    algo_id: int | None
+    status: str
+    trigger_price: Decimal
+    actual_order_id: str = ""
+    actual_price: float = 0.0
+    time_ms: int | None = None
+    side: str = ""
+
+
 def load_credentials(env: Mapping[str, str] | None = None) -> Credentials:
     """Baca kunci testnet dari environment variable.
 
@@ -177,6 +209,26 @@ def _order_result(data: Any) -> OrderResult:
         executed_qty=_decimal(data.get("executedQty", "0"), "executedQty"),
         avg_price=float(_decimal(price, "avgPrice")) if price not in (None, "") else 0.0,
         time_ms=int(stamp) if isinstance(stamp, int) and not isinstance(stamp, bool) else None,
+    )
+
+
+def _stop_result(data: Any) -> StopResult:
+    if not isinstance(data, dict) or "clientAlgoId" not in data or "algoStatus" not in data:
+        raise DataSourceError("Jawaban order stop Binance tidak berbentuk seperti yang didokumentasikan")
+    algo_id = data.get("algoId")
+    price = data.get("actualPrice")
+    trigger = data.get("triggerPrice")
+    stamp = data.get("updateTime")
+    actual = data.get("actualOrderId")
+    return StopResult(
+        client_id=str(data["clientAlgoId"]),
+        algo_id=int(algo_id) if isinstance(algo_id, int) and not isinstance(algo_id, bool) else None,
+        status=str(data["algoStatus"]),
+        trigger_price=_decimal(trigger, "triggerPrice") if trigger not in (None, "") else Decimal(0),
+        actual_order_id="" if actual in (None, "") else str(actual),
+        actual_price=float(_decimal(price, "actualPrice")) if price not in (None, "") else 0.0,
+        time_ms=int(stamp) if isinstance(stamp, int) and not isinstance(stamp, bool) else None,
+        side=str(data.get("side") or ""),
     )
 
 
@@ -411,12 +463,21 @@ class SignedClient:
         return total
 
     def open_order_count(self, symbol: str) -> int:
-        """Jumlah order terbuka untuk satu simbol: order biasa ditambah order bersyarat (Algo Order)."""
+        """Jumlah order BIASA yang terbuka untuk satu simbol (`GET /fapi/v1/openOrders`).
+
+        Order bersyarat (stop) dihitung terpisah lewat `open_stop_ids`.
+        """
         plain = self._call("GET", "/fapi/v1/openOrders", {"symbol": symbol})
-        algo = self._call("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
-        if not isinstance(plain, list) or not isinstance(algo, list):
+        if not isinstance(plain, list):
             raise DataSourceError("Jawaban order terbuka Binance bukan daftar")
-        return len(plain) + len(algo)
+        return len(plain)
+
+    def open_stop_ids(self, symbol: str) -> list[str]:
+        """Nomor klien semua order bersyarat yang terbuka untuk satu simbol (`GET /fapi/v1/openAlgoOrders`)."""
+        algo = self._call("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+        if not isinstance(algo, list):
+            raise DataSourceError("Jawaban order bersyarat terbuka Binance bukan daftar")
+        return [str(row.get("clientAlgoId", "")) if isinstance(row, dict) else "" for row in algo]
 
     def available_balance(self, asset: str = "USDT") -> Decimal | None:
         """Saldo yang bisa dipakai untuk satu aset (`GET /fapi/v3/balance`). None bila aset tidak ada."""
@@ -437,6 +498,20 @@ class SignedClient:
                 return None
             raise
         return _order_result(data)
+
+    def find_stop(self, *, client_id: str) -> StopResult | None:
+        """Cari order stop lewat nomor buatan klien (`GET /fapi/v1/algoOrder`). None bila bursa tidak mengenalnya.
+
+        Endpoint ini tidak memakai parameter `symbol`. Dokumentasi tidak menyebut kode error untuk nomor yang
+        tidak dikenal; kode umum "order tidak ada" (-2013) dianggap tidak dikenal, kode lain diteruskan.
+        """
+        try:
+            data = self._call("GET", "/fapi/v1/algoOrder", {"clientAlgoId": client_id})
+        except BinanceRequestError as exc:
+            if exc.code == _CODE_NO_ORDER:
+                return None
+            raise
+        return _stop_result(data)
 
     # ------------------------------------------------------------------ order
     def market_order(self, *, symbol: str, side: str, quantity: str, reduce_only: bool, client_id: str) -> OrderResult:
@@ -460,6 +535,44 @@ class SignedClient:
             params["reduceOnly"] = "true"
         return _order_result(self._call("POST", "/fapi/v1/order", params, order=True))
 
+    def place_stop(self, *, symbol: str, side: str, trigger_price: str, client_id: str) -> StopResult:
+        """Pasang satu order stop pelindung (`POST /fapi/v1/algoOrder`, `STOP_MARKET`, `closePosition=true`).
+
+        Bila terpicu, order ini menutup SELURUH posisi simbol itu (SELL menutup LONG, BUY menutup SHORT) dan tidak
+        bisa membuka posisi. Harga pemicu dibandingkan dengan harga kontrak terakhir (`CONTRACT_PRICE`), sama
+        dengan harga candle yang dipakai akun paper.
+
+        Raises:
+            OrderRejected: Bursa menyatakan order tidak dipasang (mis. -2021: harga pemicu sudah terlewati).
+            OrderUnknown: Tidak diketahui apakah order terpasang. JANGAN kirim ulang; pakai `find_stop`.
+            DataSourceError: Jawaban bursa tidak bisa dibaca. Perlakukan sama dengan `OrderUnknown`.
+        """
+        if side not in ("BUY", "SELL"):
+            raise ValueError("side harus BUY atau SELL")
+        params: dict[str, Any] = {
+            "algoType": "CONDITIONAL",
+            "symbol": symbol,
+            "side": side,
+            "type": "STOP_MARKET",
+            "triggerPrice": trigger_price,
+            "closePosition": "true",
+            "workingType": "CONTRACT_PRICE",
+            "clientAlgoId": client_id,
+        }
+        return _stop_result(self._call("POST", "/fapi/v1/algoOrder", params, order=True))
+
+    def cancel_stop(self, *, client_id: str) -> None:
+        """Batalkan satu order stop (`DELETE /fapi/v1/algoOrder`).
+
+        Raises:
+            OrderRejected: Bursa menyatakan pembatalan tidak dijalankan (mis. order sudah terpicu atau sudah batal).
+            OrderUnknown: Tidak diketahui apakah pembatalan dijalankan. Periksa lewat `find_stop`.
+        """
+        data = self._call("DELETE", "/fapi/v1/algoOrder", {"clientAlgoId": client_id}, order=True)
+        code = data.get("code") if isinstance(data, dict) else None
+        if str(code) != "200":
+            raise OrderUnknown("Jawaban pembatalan order stop Binance tidak berbentuk seperti yang didokumentasikan")
+
 
 __all__ = [
     "ENV_KEY",
@@ -472,7 +585,11 @@ __all__ = [
     "OrderRejected",
     "OrderResult",
     "OrderUnknown",
+    "STOP_FIRED",
+    "STOP_GONE",
+    "STOP_WAITING",
     "SignedClient",
+    "StopResult",
     "load_credentials",
     "sign",
 ]

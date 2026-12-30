@@ -1,4 +1,4 @@
-# Sesi testnet: order uang mainan ke Binance Demo Trading (M6 bagian 2)
+# Sesi testnet: order uang mainan ke Binance Demo Trading (M6 bagian 2 dan 3)
 
 Kode: `_1_data_n_research/io/binance_signed.py` (client bertanda tangan) dan
 `_4_execution_n_paper_trade/exchange_mirror.py` (cermin order). Perintah: `scripts/run_live.py --mode testnet`.
@@ -17,7 +17,8 @@ Kegunaannya: menguji pipa order dari ujung ke ujung sebelum ada kode order sungg
 - kunci terbaca dari environment variable dan tanda tangan diterima bursa,
 - order sampai, terisi, dan hasilnya terbaca,
 - posisi di bursa sama dengan catatan sesi, dan sesi berhenti dengan jelas bila tidak sama,
-- sesi bisa dimatikan lalu dilanjutkan tanpa order ganda.
+- sesi bisa dimatikan lalu dilanjutkan tanpa order ganda,
+- order stop pelindung terpasang di bursa, dibatalkan saat keluar, dan dikenali saat terpicu (M6 bagian 3).
 
 Yang TIDAK diuji: untung rugi strategi dan kualitas eksekusi. Harga, buku order, dan eksekusi di Demo Trading
 bisa berbeda dari pasar asli (pernyataan Binance sendiri, lihat `docs/BINANCE.md`).
@@ -42,7 +43,8 @@ bisa berbeda dari pasar asli (pernyataan Binance sendiri, lihat `docs/BINANCE.md
    tidak dijalankan (HTTP 503 "Service Unavailable.", atau kode -1008).
 6. Order yang setelah ditunggu belum berstatus akhir (mis. baru terisi sebagian): bagian yang terisi masuk
    catatan, cermin berhenti, dan order itu ditanyakan lagi saat sesi dilanjutkan.
-7. Satu sesi hanya boleh dipegang satu proses. File `orders.lock` (berisi nomor proses) dibuat saat mulai dan
+7. Order stop di bursa (bawaan aktif, lihat bagian "Order stop di bursa").
+8. Satu sesi hanya boleh dipegang satu proses. File `orders.lock` (berisi nomor proses) dibuat saat mulai dan
    dihapus saat berhenti; proses kedua pada sesi yang sama ditolak supaya tidak ada order ganda.
 
 ## Persiapan (sekali saja, di mesin sendiri)
@@ -94,23 +96,76 @@ Urutan pemeriksaan saat mulai: kunci ada, aturan ukuran order bursa, folder sesi
 testnet siap (mode satu arah, bersih), baru catatan tracker ditulis. Kegagalan sebelum itu tidak menghabiskan
 hitungan pengujian.
 
+## Order stop di bursa
+
+Kegunaan: menjaga posisi testnet saat program mati, koneksi putus, atau komputer tidur. Tanpa ini, stop hanya
+dijalankan akun paper, jadi hanya jalan selama program hidup.
+
+Cara kerja:
+
+1. Setelah order masuk terisi, cermin memasang SATU order `STOP_MARKET` dengan `closePosition=true` lewat Algo
+   Order API (`POST /fapi/v1/algoOrder`). Order ini hidup di bursa dan, bila terpicu, menutup seluruh posisi
+   simbol itu. Ia tidak bisa membuka posisi.
+2. Harga pemicu = harga stop akun paper, dibulatkan ke kelipatan harga bursa ke arah yang lebih ketat (LONG ke
+   atas, SHORT ke bawah). Pemicu dibandingkan dengan harga kontrak terakhir (`CONTRACT_PRICE`).
+3. Niat pemasangan ditulis ke `orders.jsonl` sebelum dikirim, sama seperti order biasa. Nomor buatan klien:
+   `nq-<sid>-<waktu kejadian>-s`.
+4. Saat akun paper keluar: order stop dibatalkan dulu, pembatalannya dipastikan dengan menanyakan status ke
+   bursa, baru order penutup `reduceOnly` dikirim.
+5. Bila order stop ternyata sudah terpicu dan SELESAI (status `FINISHED`) dengan posisi nol: catatan posisi
+   dikosongkan, baris `stop_filled` ditulis (nomor dan harga isi order hasil pemicuan), dan order keluar akun
+   paper untuk posisi itu tidak dikirim. Selama order stop masih dijalankan bursa (`TRIGGERING`, `TRIGGERED`),
+   catatan tidak diubah, cermin berhenti, dan order keluar akun paper ditahan; pengecekan berikutnya
+   menuntaskannya. Bila order stop selesai tetapi masih ada sisa posisi, sisa itu masuk catatan, cermin
+   berhenti, dan order keluar yang ditahan dikirim untuk sisa tersebut.
+6. Bila harga stop sudah terlewati saat mau dipasang (bursa menolak dengan kode -2021 atau -4142): posisi
+   langsung ditutup dengan order MARKET `reduceOnly`.
+7. Tiap pencocokan posisi (`--reconcile-seconds`) juga menanyakan status order stop dan membaca daftar order
+   bersyarat terbuka. Stop yang terpicu dikenali di sini; stop yang hilang atau batal padahal posisi masih
+   dipegang, dan order bersyarat lain pada simbol itu, menghentikan cermin. Bila bursa tidak bisa ditanya,
+   layar menulis bahwa order stop TIDAK PASTI, bukan "terpasang".
+8. Saat `--resume`: order stop sesi itu ditanyakan ke bursa; sisi dan harga pemicunya diambil dari jawaban
+   bursa, bukan dari catatan. Terpicu selama program mati = catatan dikosongkan. Posisi searah tanpa stop,
+   atau stop yang sisi atau harganya tidak sesuai, dibatalkan lalu dipasang ulang di harga stop akun paper.
+   Order bersyarat lain pada simbol itu (bukan milik sesi) membuat sesi ditolak.
+9. Jawaban pembatalan tidak dipercaya begitu saja. Order stop baru dianggap tidak ada bila bursa menyatakan
+   statusnya batal, kedaluwarsa, atau ditolak, atau bila bursa tidak mengenal nomornya DAN daftar order
+   bersyarat terbuka tidak memuatnya.
+
+Aturan dasarnya: setelah pemasangan, salah satu harus benar: order stop dipastikan terpasang, posisi sudah
+tertutup, atau cermin berhenti. Posisi tanpa stop tidak pernah dibiarkan diam-diam.
+
+Cermin BERHENTI (file `KILL`) bila: order stop ditolak karena sebab lain, nasib pemasangannya tidak diketahui,
+jawaban bursa berbeda dari yang diminta (nomor, sisi, atau harga pemicu), order stop tidak bisa dibatalkan atau
+dicek, order stop terpicu tetapi belum selesai, atau selesai dengan sisa posisi. Pemasangan
+stop dan order penutup tidak pernah dicegah oleh `KILL` karena keduanya mengurangi risiko.
+
+`--reconcile-seconds 0` (pencocokan berkala mati) ditolak selama order stop aktif, karena order stop yang
+terpicu hanya dikenali lewat pencocokan itu. Bila sesi dilanjutkan dengan `--no-exchange-stop` dan masih ada
+order stop warisan, pencocokan tetap jalan tiap 60 detik sampai order stop itu berakhir.
+
+Mematikan: tambahkan `--no-exchange-stop`. Pakai ini bila Demo Trading ternyata menolak Algo Order (belum
+terverifikasi, lihat batasan); cermin kembali berperilaku seperti M6 bagian 2.
+
 ## Cara membaca keluaran
 
 Di terminal, baris berawalan `[testnet]`:
 
 ```text
-[testnet] akun siap: posisi 0.000, order terbuka 0, saldo bebas 5000 USDT.
+[testnet] akun siap: posisi 0.000, order terbuka 0, order stop terbuka 0, saldo bebas 5000 USDT.
 [testnet] entry BUY 0.109: FILLED, terisi 0.109 di 87012.40 (selisih dari acuan paper +1.3 bps)
+[testnet] order stop terpasang di bursa: SELL seluruh posisi bila harga menyentuh 86110.5.
 [testnet] exit SELL 0.109: FILLED, terisi 0.109 di 86950.10 (selisih dari acuan paper +0.8 bps)
 ```
 
 - Selisih (bps) = beda harga isi testnet dari harga acuan akun paper; positif = lebih buruk bagi kita. Angka
   ini memuat pergerakan harga selama jeda kirim (lihat batasan), jadi bukan ukuran kualitas eksekusi.
 - Saat berhenti, ringkasan mencetak jumlah order (dikirim, terisi, ditolak, tidak diketahui, tidak dikirim),
-  posisi menurut catatan dan menurut bursa, dan peringatan bila posisi masih terbuka di akun testnet.
+  posisi menurut catatan dan menurut bursa, jumlah order stop (dipasang, terpicu) dan keadaannya sekarang, dan
+  peringatan bila posisi masih terbuka di akun testnet (dengan atau tanpa order stop yang aktif).
 
 Di halaman Execution, kartu "Akun & posisi" mendapat bagian "Order testnet (uang mainan)": keadaan cermin,
-posisi catatan vs akun testnet, jumlah order, dan rata-rata selisih harga. Lencana di atas chart berubah
+posisi catatan vs akun testnet, jumlah order, order stop di bursa, dan rata-rata selisih harga. Lencana di atas chart berubah
 menjadi "Testnet: order uang mainan ke Binance Demo Trading".
 
 ## File `orders.jsonl`
@@ -119,18 +174,29 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 
 | `kind` | Arti |
 |---|---|
-| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<e atau x>` |
+| `session` | Nomor acak sesi (`sid`), dipakai di nomor order buatan klien: `nq-<sid>-<waktu kejadian>-<huruf>` (`e` masuk, `x` keluar, `o` posisi yatim, `c` tutup karena stop terlewati, `s` order stop) |
 | `start` | Keadaan akun saat mulai atau lanjut: catatan, posisi bursa, order terbuka, saldo bebas |
 | `intent` | Niat order, ditulis sebelum dikirim: sisi, qty, `reduce_only`, harga acuan paper |
-| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, atau `orphan` (penutupan posisi yang tidak dipegang akun paper saat sesi dilanjutkan) |
+| `result` | Hasil dari bursa: status, `final` (status akhir atau belum), qty terisi, harga rata-rata, `slip_bps`, `delay_ms`, catatan posisi sesudahnya. `event` bernilai `entry`, `exit`, `orphan` (penutupan posisi yang tidak dipegang akun paper saat sesi dilanjutkan), atau `stop_close` (penutupan karena harga stop sudah terlewati) |
 | `rejected` | Bursa menyatakan order tidak dijalankan (kode error Binance ikut dicatat) |
 | `unknown` | Nasib order tidak diketahui dan bursa tidak menemukannya saat ditanya |
-| `resolved` | Niat dari sesi sebelumnya yang tidak ditemukan di bursa saat ditanyakan lagi |
+| `resolved` | Niat dari sesi sebelumnya yang tidak ditemukan di bursa saat ditanyakan lagi; atau (`superseded: true`) yang isiannya sudah tercakup catatan posisi yang dicek ke bursa sesudahnya, jadi tidak ditambahkan lagi |
 | `skipped` | Kejadian yang tidak dikirim (basi, cermin berhenti, catatan kosong, sudah pernah dikirim) |
 | `reconcile` | Hasil pencocokan posisi yang berubah atau tidak cocok |
 | `adopt` | Catatan disamakan dengan bursa lewat `--adopt-position` |
 | `size_note` | Saat lanjut: posisi testnet searah dengan akun paper tetapi ukurannya berbeda (dibiarkan, hanya dicatat) |
 | `halt` | Cermin berhenti, beserta alasannya |
+| `stop_intent` | Niat memasang order stop, ditulis sebelum dikirim: sisi, harga pemicu, harga stop akun paper |
+| `stop` | Order stop dipastikan terpasang (status NEW), beserta nomor dari bursa (`algo_id`) |
+| `stop_cancel` | Order stop sudah tidak aktif: dibatalkan sebelum order keluar, berakhir tanpa menutup posisi, atau tidak dikenal bursa dan tidak ada di daftar terbuka (`found: false`) |
+| `stop_triggered` | Order stop terpicu tetapi belum selesai (cermin berhenti sampai tuntas) |
+| `stop_filled` | Order stop terpicu dan selesai: nomor order hasil pemicuan, harga isi, selisih dari harga pemicu (`slip_bps`, positif = lebih buruk), posisi bursa dan catatan posisi sesudahnya (bukan nol = ada sisa) |
+| `stop_crossed` | Bursa menolak pemasangan karena harga stop sudah terlewati (kode -2021 atau -4142); posisi ditutup sekarang |
+| `stop_rejected` | Bursa menolak pemasangan karena sebab lain; posisi tanpa stop, cermin berhenti |
+| `stop_unknown` | Nasib pemasangan tidak diketahui dan bursa tidak menemukannya saat ditanya; cermin berhenti |
+| `stop_lost` | Saat pencocokan: order stop tidak lagi aktif padahal posisi masih dipegang; cermin berhenti |
+| `stop_foreign` | Saat pencocokan: ada order bersyarat pada simbol itu yang bukan milik sesi; cermin berhenti |
+| `stop_skipped` | Order stop tidak dipasang (harga stop akun paper tidak sah, atau sudah pernah dikirim) |
 
 ## Bila cermin berhenti
 
@@ -147,9 +213,20 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
 - Order terlambat sekitar satu candle dasar. Engine baru melihat candle setelah candle itu tutup, jadi order
   masuk dikirim kira-kira 60 detik setelah harga acuan paper, dan order keluar karena stop bisa terlambat
   sampai 60 detik dari saat stop tersentuh.
-- Tidak ada order stop di bursa. Bila program mati atau koneksi putus, posisi di akun testnet tetap terbuka
-  tanpa pelindung sampai sesi dilanjutkan. Order bersyarat Binance sudah pindah ke Algo Order API dan belum
-  dipakai di sini.
+- Order stop di bursa belum terverifikasi di Demo Trading. Dokumentasi Binance tidak menyebut apakah Algo
+  Order API tersedia di alamat testnet. Bila bursa menolaknya, cermin berhenti dengan alasan "order stop
+  ditolak bursa"; jalankan sesi baru dengan `--no-exchange-stop`.
+- Order stop terpicu oleh harga TESTNET saat itu juga, sedangkan akun paper menilai stop dari candle pasar
+  asli setelah candle tutup. Harga Demo Trading bisa berbeda dari pasar asli, jadi order stop bisa terpicu
+  padahal akun paper belum keluar (atau sebaliknya), dan bisa langsung terlewati saat dipasang. Dalam keadaan
+  itu akun testnet sudah kosong sedangkan akun paper masih memegang posisi sampai ia keluar sendiri.
+- Take profit tidak dipasang di bursa. Ia dijalankan akun paper, jadi hanya jalan selama program hidup.
+- Yang tidak dijelaskan dokumentasi dan karena itu tidak diandalkan: apakah order stop `closePosition` batal
+  sendiri saat posisi ditutup dengan cara lain, kode error saat membatalkan atau menanyakan order stop yang
+  sudah batal atau terpicu, dan nomor order hasil pemicuan. Kode ini selalu membatalkan sendiri dan selalu
+  memastikan lewat pertanyaan status.
+- Dengan `--no-exchange-stop`: bila program mati atau koneksi putus, posisi di akun testnet tetap terbuka
+  tanpa pelindung sampai sesi dilanjutkan.
 - Isi sebagian: order masuk yang berstatus akhir tetapi hanya terisi sebagian diterima apa adanya (order keluar
   menutup jumlah yang terisi). Order keluar yang terisi sebagian, dan order apa pun yang belum berstatus akhir
   setelah ditunggu, menghentikan cermin; sisanya diurus pemilik.
@@ -174,6 +251,7 @@ Semuanya tanpa jaringan dan tanpa kunci asli:
   ulang saat nasibnya tidak diketahui.
 - `_4_execution_n_paper_trade/tests/test_exchange_mirror.py`: masuk, keluar, ditolak, tidak diketahui, isi
   sebagian, order belum berstatus akhir, kejadian basi, kejadian ganda, berhenti dan file `KILL`, lanjut sesi,
-  catatan terpotong, posisi yang tidak dipegang akun paper, `--adopt-position`, kunci sesi, pencocokan posisi.
+  catatan terpotong, posisi yang tidak dipegang akun paper, `--adopt-position`, kunci sesi, pencocokan posisi,
+  dan order stop (pasang, batal, terpicu, terlewati, ditolak, tidak diketahui, hilang, lanjut sesi).
 - `_4_execution_n_paper_trade/tests/test_testnet_cli.py`: perintah `--mode testnet` dari ujung ke ujung dengan
   bursa tiruan.

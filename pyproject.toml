@@ -129,7 +129,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 "numora_quant/_quant_core_visual/_1_data_n_research/figures/session_shapes.py" = ["B023", "B905", "E501", "E731", "E741"]
 "numora_quant/_quant_core_visual/_1_data_n_research/figures/tpo_figures.py" = ["B007", "B023", "B905", "E501", "E701", "E731", "F401", "F841", "I001", "W291", "W293"]
 "numora_quant/_quant_core_visual/_1_data_n_research/index.py" = ["E501", "F401", "I001", "W291", "W292", "W293"]
-"numora_quant/_quant_core_visual/_2_strategy/index.py" = ["I001", "W291", "W292"]
 "numora_quant/_quant_core_visual/_3_backtest_n_optimizing/index.py" = ["I001", "W292", "W293"]
 "numora_quant/_quant_core_visual/_5_evaluation/index.py" = ["I001", "W292", "W293"]
 "numora_quant/_quant_core_visual/__init__.py" = ["F403"]
@@ -243,7 +242,6 @@ exclude = [
   "numora_quant/_quant_core_visual/_1_data_n_research/figures/session_shapes.py",
   "numora_quant/_quant_core_visual/_1_data_n_research/figures/tpo_figures.py",
   "numora_quant/_quant_core_visual/_1_data_n_research/index.py",
-  "numora_quant/_quant_core_visual/_2_strategy/index.py",
   "numora_quant/_quant_core_visual/_3_backtest_n_optimizing/index.py",
   "numora_quant/_quant_core_visual/_5_evaluation/index.py",
   "numora_quant/index.py",

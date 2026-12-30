@@ -29,6 +29,7 @@ from numora_quant._quant_core_calculation._1_data_n_research.io.binance_signed i
     OrderResult,
     OrderUnknown,
     SignedClient,
+    StopResult,
     load_credentials,
     sign,
 )
@@ -108,6 +109,32 @@ def order(client, reduce_only=False, side="BUY"):
 
 
 POST = ("POST", "/fapi/v1/order")
+ALGO_POST = ("POST", "/fapi/v1/algoOrder")
+ALGO_GET = ("GET", "/fapi/v1/algoOrder")
+ALGO_DELETE = ("DELETE", "/fapi/v1/algoOrder")
+OPEN_ALGO = ("GET", "/fapi/v1/openAlgoOrders")
+STOP_OK = {
+    "algoId": 5001,
+    "clientAlgoId": "nq-abc-1-s",
+    "algoType": "CONDITIONAL",
+    "orderType": "STOP_MARKET",
+    "symbol": "BTCUSDT",
+    "side": "SELL",
+    "triggerPrice": "94.9",
+    "algoStatus": "NEW",
+    "actualOrderId": "",
+    "actualPrice": "0.00000",
+    "updateTime": 1_798_243_200_400,
+}
+CANCEL_OK = {"algoId": 5001, "clientAlgoId": "nq-abc-1-s", "code": "200", "msg": "success"}
+
+
+def stop(client, side="SELL", trigger="94.9"):
+    return client.place_stop(symbol="BTCUSDT", side=side, trigger_price=trigger, client_id="nq-abc-1-s")
+
+
+def query_of(session, index=-1):
+    return dict(parse_qsl(urlsplit(session.calls[index][1]).query))
 
 
 # ---------------------------------------------------------------------- tanda tangan dan pagar pasar
@@ -146,17 +173,24 @@ def test_hanya_futures_testnet_dan_semua_alamat_ke_demo_fapi():
         ("GET", "/fapi/v3/balance"): [FakeResponse(200, [])],
         ("GET", "/fapi/v1/order"): [FakeResponse(200, ORDER_OK)],
         POST: [FakeResponse(200, ORDER_OK)],
+        ALGO_POST: [FakeResponse(200, STOP_OK)],
+        ALGO_GET: [FakeResponse(200, STOP_OK)],
+        ALGO_DELETE: [FakeResponse(200, CANCEL_OK)],
     }
     client, session = make(routes)
     assert client.market.key == "futures_testnet"
     client.hedge_mode()
     client.position_amount("BTCUSDT")
     client.open_order_count("BTCUSDT")
+    client.open_stop_ids("BTCUSDT")
     client.available_balance()
     client.find_order(symbol="BTCUSDT", client_id="nq-abc-1-e")
     order(client)
+    stop(client)
+    client.find_stop(client_id="nq-abc-1-s")
+    client.cancel_stop(client_id="nq-abc-1-s")
     client.sync_time()
-    assert len(session.calls) == 9
+    assert len(session.calls) == 12  # termasuk satu /fapi/v1/time di awal dan sync_time di akhir
     assert all(url.startswith(BASE + "/") for _, url, _ in session.calls)
     assert SignedClient(CREDS, get_market("futures_testnet"), session=session).market.key == "futures_testnet"
 
@@ -685,24 +719,20 @@ def test_mode_hedge_tanpa_kolom_adalah_error():
         client.hedge_mode()
 
 
-def test_jumlah_order_terbuka_menjumlah_order_biasa_dan_algo():
+def test_jumlah_order_terbuka_hanya_order_biasa():
     routes = {
         ("GET", "/fapi/v1/openOrders"): [FakeResponse(200, [{"orderId": 1}, {"orderId": 2}])],
-        ("GET", "/fapi/v1/openAlgoOrders"): [FakeResponse(200, [{"algoId": 9}])],
+        OPEN_ALGO: [FakeResponse(200, [{"algoId": 9}])],
     }
     client, session = make(routes)
-    assert client.open_order_count("BTCUSDT") == 3
-    assert session.paths() == ["/fapi/v1/time", "/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"]
-    for _, url, _ in session.calls[1:]:
-        assert dict(parse_qsl(urlsplit(url).query))["symbol"] == "BTCUSDT"
+    assert client.open_order_count("BTCUSDT") == 2
+    assert session.paths() == ["/fapi/v1/time", "/fapi/v1/openOrders"]  # openAlgoOrders tidak lagi ditanya
+    assert query_of(session)["symbol"] == "BTCUSDT"
 
 
-def test_jumlah_order_terbuka_bukan_daftar_adalah_error():
-    routes = {
-        ("GET", "/fapi/v1/openOrders"): [FakeResponse(200, [])],
-        ("GET", "/fapi/v1/openAlgoOrders"): [FakeResponse(200, {"total": 0})],
-    }
-    client, _ = make(routes)
+@pytest.mark.parametrize("payload", [{"total": 0}, None, "x"])
+def test_jumlah_order_terbuka_bukan_daftar_adalah_error(payload):
+    client, _ = make({("GET", "/fapi/v1/openOrders"): [FakeResponse(200, payload, text="x")]})
     with pytest.raises(DataSourceError):
         client.open_order_count("BTCUSDT")
 
@@ -759,3 +789,271 @@ def test_order_dengan_status_2xx_lain_bernasib_tidak_jelas(status):
     with pytest.raises(OrderUnknown):
         order(client)
     assert session.count(*POST) == 1
+
+
+# ---------------------------------------------------------------------- order stop bersyarat (Algo Order)
+def test_daftar_stop_terbuka_memakai_open_algo_orders():
+    rows = [{"clientAlgoId": "nq-abc-1-s", "algoId": 1}, {"clientAlgoId": "punya-orang", "algoId": 2}, 5, {}]
+    client, session = make({OPEN_ALGO: [FakeResponse(200, rows)]})
+    assert client.open_stop_ids("BTCUSDT") == ["nq-abc-1-s", "punya-orang", "", ""]
+    assert session.paths() == ["/fapi/v1/time", "/fapi/v1/openAlgoOrders"]
+    query = query_of(session)
+    assert query["symbol"] == "BTCUSDT" and "signature" in query
+    assert session.calls[-1][2] == {"X-MBX-APIKEY": KEY}
+
+
+@pytest.mark.parametrize("payload", [{"total": 0}, None])
+def test_daftar_stop_terbuka_bukan_daftar_adalah_error(payload):
+    client, _ = make({OPEN_ALGO: [FakeResponse(200, payload, text="x")]})
+    with pytest.raises(DataSourceError):
+        client.open_stop_ids("BTCUSDT")
+
+
+def test_daftar_stop_terbuka_dibaca_ulang_saat_gangguan():
+    sleeps: list[float] = []
+    client, session = make({OPEN_ALGO: [error(503, text="sibuk"), FakeResponse(200, [])]}, sleeps=sleeps)
+    assert client.open_stop_ids("BTCUSDT") == []
+    assert session.count(*OPEN_ALGO) == 2 and sleeps == [0.5]
+
+
+@pytest.mark.parametrize(("side", "trigger"), [("SELL", "94.9"), ("BUY", "105.1")])
+def test_pasang_stop_parameter_persis_dan_bertanda_tangan(side, trigger):
+    client, session = make({ALGO_POST: [FakeResponse(200, {**STOP_OK, "side": side, "triggerPrice": trigger})]})
+    result = stop(client, side=side, trigger=trigger)
+    method, url, headers = session.calls[-1]
+    assert method == "POST" and urlsplit(url).path == "/fapi/v1/algoOrder"
+    assert headers == {"X-MBX-APIKEY": KEY}
+    pairs = parse_qsl(urlsplit(url).query)
+    assert [name for name, _ in pairs] == [
+        "algoType",
+        "symbol",
+        "side",
+        "type",
+        "triggerPrice",
+        "closePosition",
+        "workingType",
+        "clientAlgoId",
+        "recvWindow",
+        "timestamp",
+        "signature",
+    ]
+    values = dict(pairs)
+    assert values == {
+        "algoType": "CONDITIONAL",
+        "symbol": "BTCUSDT",
+        "side": side,
+        "type": "STOP_MARKET",
+        "triggerPrice": trigger,
+        "closePosition": "true",
+        "workingType": "CONTRACT_PRICE",
+        "clientAlgoId": "nq-abc-1-s",
+        "recvWindow": "5000",
+        "timestamp": values["timestamp"],
+        "signature": values["signature"],
+    }
+    for absent in ("quantity", "reduceOnly", "positionSide", "price", "priceProtect"):
+        assert absent not in values
+    unsigned, _, signature = urlsplit(url).query.rpartition("&signature=")
+    assert signature == sign(unsigned, SECRET)
+    assert session.redirects[-1] is False
+    assert result == StopResult("nq-abc-1-s", 5001, "NEW", Decimal(trigger), "", 0.0, 1_798_243_200_400, side)
+
+
+@pytest.mark.parametrize("side", ["LONG", "sell", "", "SHORT"])
+def test_pasang_stop_dengan_sisi_tidak_dikenal_ditolak_sebelum_dikirim(side):
+    client, session = make({ALGO_POST: [FakeResponse(200, STOP_OK)]})
+    with pytest.raises(ValueError):
+        stop(client, side=side)
+    assert session.calls == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        ConnectionError("putus"),
+        TimeoutError("lama"),
+        error(502, text="Bad Gateway"),
+        error(504, text="<html>Gateway Timeout</html>"),
+        error(503, -1001, "Internal error; unable to process your request. Please try again."),
+        error(500, text="<html>500</html>"),
+        error(400, -1007, "Timeout waiting for response from backend server."),
+        error(408, text="Request Timeout"),
+        FakeResponse(200, None, text="<html>rusak</html>"),
+        FakeResponse(201, STOP_OK),
+    ],
+    ids=["jaringan", "timeout", "502", "504", "503_internal", "500", "1007", "408", "200_rusak", "201"],
+)
+def test_pasang_stop_bernasib_tidak_jelas_tidak_dikirim_ulang(response):
+    sleeps: list[float] = []
+    client, session = make({ALGO_POST: [response, FakeResponse(200, STOP_OK)]}, sleeps=sleeps)
+    with pytest.raises(OrderUnknown):
+        stop(client)
+    assert session.count(*ALGO_POST) == 1 and sleeps == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [error(503, msg="Service Unavailable."), error(400, -1008, "Server is currently overloaded")],
+    ids=["503_service_unavailable", "1008"],
+)
+def test_pasang_stop_yang_pasti_gagal_dicoba_lagi(failure):
+    sleeps: list[float] = []
+    client, session = make({ALGO_POST: [failure, FakeResponse(200, STOP_OK)]}, sleeps=sleeps)
+    assert stop(client).status == "NEW"
+    assert session.count(*ALGO_POST) == 2 and sleeps == [0.5]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(400, -2021), (400, -4142), (400, -4045), (400, -1111), (429, -1015)],
+)
+def test_pasang_stop_ditolak_membawa_kode_dan_status(status, code):
+    client, session = make({ALGO_POST: [error(status, code, "ditolak"), FakeResponse(200, STOP_OK)]})
+    with pytest.raises(OrderRejected) as info:
+        stop(client)
+    assert info.value.code == code and info.value.status == status
+    assert session.count(*ALGO_POST) == 1
+
+
+def test_pasang_stop_1021_menyamakan_jam_lalu_mengulang_sekali():
+    client, session = make({ALGO_POST: [error(400, -1021, "Timestamp outside recvWindow"), FakeResponse(200, STOP_OK)]})
+    assert stop(client).status == "NEW"
+    assert session.count(*ALGO_POST) == 2 and session.count("GET", "/fapi/v1/time") == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {k: v for k, v in STOP_OK.items() if k != "clientAlgoId"},
+        {k: v for k, v in STOP_OK.items() if k != "algoStatus"},
+        [STOP_OK],
+        {**STOP_OK, "triggerPrice": "abc"},
+        {**STOP_OK, "triggerPrice": "NaN"},
+        {**STOP_OK, "actualPrice": "x"},
+        {**STOP_OK, "actualPrice": "Infinity"},
+    ],
+    ids=["tanpa_client_id", "tanpa_status", "daftar", "pemicu_bukan_angka", "pemicu_nan", "harga_isi_rusak", "inf"],
+)
+def test_jawaban_stop_cacat_adalah_error_data(payload):
+    client, _ = make({ALGO_GET: [FakeResponse(200, payload)]})
+    with pytest.raises(DataSourceError):
+        client.find_stop(client_id="nq-abc-1-s")
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"algoId": "5001"}, {"algo_id": None}),
+        ({"algoId": True}, {"algo_id": None}),
+        ({"updateTime": "1"}, {"time_ms": None}),
+        ({"updateTime": False}, {"time_ms": None}),
+        ({"side": None}, {"side": ""}),
+        ({"side": "BUY"}, {"side": "BUY"}),
+        ({"triggerPrice": None}, {"trigger_price": Decimal(0)}),
+        ({"triggerPrice": ""}, {"trigger_price": Decimal(0)}),
+        ({"actualPrice": None, "actualOrderId": None}, {"actual_price": 0.0, "actual_order_id": ""}),
+        ({"actualPrice": "", "actualOrderId": 778899}, {"actual_price": 0.0, "actual_order_id": "778899"}),
+        (
+            {"algoStatus": "FINISHED", "actualPrice": "94.85", "actualOrderId": "123"},
+            {"status": "FINISHED", "actual_price": 94.85, "actual_order_id": "123"},
+        ),
+    ],
+)
+def test_jawaban_stop_dengan_kolom_kosong_atau_aneh(changes, expected):
+    client, _ = make({ALGO_GET: [FakeResponse(200, {**STOP_OK, **changes})]})
+    found = client.find_stop(client_id="nq-abc-1-s")
+    for name, value in expected.items():
+        assert getattr(found, name) == value
+
+
+def test_cari_stop_parameter_tanpa_symbol():
+    client, session = make({ALGO_GET: [FakeResponse(200, STOP_OK)]})
+    found = client.find_stop(client_id="nq-abc-1-s")
+    assert found.client_id == "nq-abc-1-s" and found.status == "NEW" and found.trigger_price == Decimal("94.9")
+    query = query_of(session)
+    assert query["clientAlgoId"] == "nq-abc-1-s" and "symbol" not in query and "signature" in query
+
+
+def test_cari_stop_tidak_dikenal_menjadi_none():
+    client, _ = make({ALGO_GET: [error(400, -2013, "Order does not exist.")]})
+    assert client.find_stop(client_id="nq-abc-1-s") is None
+
+
+@pytest.mark.parametrize("response", [error(400, -1102, "Mandatory parameter"), error(400, -2011, "Unknown")])
+def test_cari_stop_error_lain_tetap_dilempar(response):
+    client, _ = make({ALGO_GET: [response]})
+    with pytest.raises(BinanceRequestError) as info:
+        client.find_stop(client_id="nq-abc-1-s")
+    assert not isinstance(info.value, OrderRejected)
+
+
+def test_cari_stop_dicoba_ulang_saat_gangguan_jaringan():
+    sleeps: list[float] = []
+    client, session = make({ALGO_GET: [ConnectionError("putus"), FakeResponse(200, STOP_OK)]}, sleeps=sleeps)
+    assert client.find_stop(client_id="nq-abc-1-s").status == "NEW"
+    assert session.count(*ALGO_GET) == 2 and sleeps == [0.5]
+
+
+def test_cari_stop_yang_selalu_gagal_menjadi_error_data_bukan_none():
+    client, _ = make({ALGO_GET: [ConnectionError("putus")]}, max_retries=1)
+    with pytest.raises(DataSourceError):
+        client.find_stop(client_id="nq-abc-1-s")
+
+
+@pytest.mark.parametrize("code", ["200", 200])
+def test_batal_stop_parameter_dan_jawaban_sah(code):
+    client, session = make({ALGO_DELETE: [FakeResponse(200, {**CANCEL_OK, "code": code})]})
+    assert client.cancel_stop(client_id="nq-abc-1-s") is None
+    method, url, headers = session.calls[-1]
+    assert method == "DELETE" and urlsplit(url).path == "/fapi/v1/algoOrder"
+    assert headers == {"X-MBX-APIKEY": KEY}
+    query = query_of(session)
+    assert query["clientAlgoId"] == "nq-abc-1-s" and "symbol" not in query
+    unsigned, _, signature = urlsplit(url).query.rpartition("&signature=")
+    assert signature == sign(unsigned, SECRET)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {**CANCEL_OK, "code": "400"},
+        {**CANCEL_OK, "code": 0},
+        {k: v for k, v in CANCEL_OK.items() if k != "code"},
+        [CANCEL_OK],
+        {},
+    ],
+    ids=["400", "nol", "tanpa_kode", "daftar", "kosong"],
+)
+def test_batal_stop_dengan_kode_bukan_200_tidak_jelas(payload):
+    client, session = make({ALGO_DELETE: [FakeResponse(200, payload)]})
+    with pytest.raises(OrderUnknown):
+        client.cancel_stop(client_id="nq-abc-1-s")
+    assert session.count(*ALGO_DELETE) == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [ConnectionError("putus"), error(502, text="Bad Gateway"), FakeResponse(200, None, text="rusak")],
+    ids=["jaringan", "502", "200_rusak"],
+)
+def test_batal_stop_bernasib_tidak_jelas_tidak_dikirim_ulang(response):
+    sleeps: list[float] = []
+    client, session = make({ALGO_DELETE: [response, FakeResponse(200, CANCEL_OK)]}, sleeps=sleeps)
+    with pytest.raises(OrderUnknown):
+        client.cancel_stop(client_id="nq-abc-1-s")
+    assert session.count(*ALGO_DELETE) == 1 and sleeps == []
+
+
+def test_batal_stop_ditolak_membawa_kode():
+    client, session = make({ALGO_DELETE: [error(400, -2011, "Unknown order sent.")]})
+    with pytest.raises(OrderRejected) as info:
+        client.cancel_stop(client_id="nq-abc-1-s")
+    assert info.value.code == -2011 and session.count(*ALGO_DELETE) == 1
+
+
+def test_permintaan_stop_tidak_membocorkan_kunci_di_pesan_error():
+    client, session = make({ALGO_POST: [error(400, -2021, f"Order would immediately trigger {KEY}")]})
+    with pytest.raises(OrderRejected) as info:
+        stop(client)
+    for part in _secret_parts(session):
+        assert part not in str(info.value)

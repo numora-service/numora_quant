@@ -205,6 +205,10 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
 - Pekerjaan lama dari tombol (mis. unduhan) ditulis sebagai `@rx.event(background=True)` dan state hanya
   diubah di dalam `async with self`, supaya tampilan tidak terkunci.
 - LightGBM dipakai dengan `n_jobs=1`; tanpa LightGBM, kode jatuh ke scikit-learn.
+- Halaman Strategy (M8) hanya PEMBACA: semua teksnya dari `_3_backtest_n_optimizing/strategy_view.py`, yang
+  membaca `STRATEGY_REGISTRY` dan test tracker. Tidak ada rumus di state, tidak ada pengujian yang dijalankan
+  dari halaman, tidak ada peringkat atau pemilihan hasil terbaik, dan catatan yang menyentuh holdout tidak
+  pernah ditampilkan. Panduan: `docs/STRATEGY_UI.md`.
 - Chart live (halaman Execution) memakai TradingView Lightweight Charts lewat `assets/numora_live_chart.js`,
   bukan Plotly. Chart riset tetap Plotly. Panduan: `docs/LIVE_UI.md`. Atribusi TradingView (logo di chart dan
   tautan di kartu penjelasan) wajib tetap ada.
