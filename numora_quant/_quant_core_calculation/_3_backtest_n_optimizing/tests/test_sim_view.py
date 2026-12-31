@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import metrics_store as ms
 from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
 from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
@@ -1067,3 +1068,47 @@ def test_spans_draw_only_the_picked_blocks_and_one_profile_per_run_of_blocks(run
         view(runs, store, active=active, timeframe=1, spans=[])
     with pytest.raises(sv.SimError, match="di luar data catatan"):
         view(runs, store, active=active, timeframe=1, spans=sv.block_spans(T0 - 30 * DAY, 60))
+
+
+# ---------------------------------------------------------------------- open interest (arsip metrics futures)
+def test_open_interest_comes_from_the_archive_and_breaks_at_holes(runs, store, minute_bars, tmp_path_factory):
+    root = tmp_path_factory.mktemp("oi_store")
+    write_klines(root, rows_to_frame(raw_klines(minute_bars)), "BTCUSDT", "1m")
+    stamps = np.arange(T0, T0 + DAYS * DAY, ms.STEP_MS)
+    amounts = 1000.0 + np.arange(len(stamps), dtype=float)
+    table = pd.DataFrame({ms.TIME: stamps, ms.OPEN_INTEREST: amounts, ms.OPEN_INTEREST_VALUE: amounts * 2.0})
+    for name in ms.RATIOS:
+        table[name] = 1.0
+    hole = (table[ms.TIME] >= T0 + 101 * HOUR) & (table[ms.TIME] < T0 + 102 * HOUR)  # satu jam tanpa potret
+    table = table[~hole]
+    folder = ms.metrics_folder(root, "BTCUSDT")
+    folder.mkdir(parents=True)
+    for day, part in table.groupby(table[ms.TIME] // DAY):
+        part.to_parquet(folder / f"{pd.Timestamp(int(day) * DAY, unit='ms'):%Y-%m-%d}.parquet", index=False)
+
+    active = [sv.new_item("open_interest", [])]
+    active.append(sv.new_item("oi_change", active))
+    out = view(runs, root, trade_no=2, active=active)  # 60 candle 60 menit di sekitar jam ke-100
+    level, change = ([row for row in out["payload"]["overlays"] if row["group"] == item["id"]] for item in active)
+    assert level[0]["name"] == "OI (koin)" and level[0]["pane"] != change[0]["pane"] and change[0]["pane"] >= 1
+    assert change[0]["levels"] == [{"price": 0.0, "title": "0"}]
+    by_time = {point["time"] * 1000: point.get("value") for point in level[0]["data"]}
+    assert len(by_time) == 60 and (T0 + 101 * HOUR) in by_time
+    for open_ms, value in by_time.items():
+        if open_ms == T0 + 101 * HOUR:
+            assert value is None  # lubang arsip: garis terputus, tidak ditambal
+        else:  # potret terakhir sebelum candle tutup = potret 55 menit sesudah candle buka
+            assert value == 1000.0 + (open_ms + 55 * MINUTE - T0) // ms.STEP_MS
+    changes = {point["time"] * 1000: point.get("value") for point in change[0]["data"]}
+    assert changes[T0 + 100 * HOUR] == pytest.approx(12 / by_time[T0 + 99 * HOUR] * 100, abs=1e-5)
+    assert changes[T0 + 101 * HOUR] is None and changes[T0 + 102 * HOUR] is None
+
+    money = sv.with_params(active, active[0]["id"], {"usdt": True})
+    out = view(runs, root, trade_no=2, active=money)
+    (line,) = [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
+    assert line["name"] == "OI (USDT)" and line["data"][0]["value"] == 2 * by_time[line["data"][0]["time"] * 1000]
+
+    # Store tanpa arsip: chart tetap terbuka dan legenda mengatakan apa yang harus diunduh.
+    out = view(runs, store, trade_no=2, active=active)
+    assert not [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
+    assert all("sync_open_interest.py" in row["detail"] for row in out["legend"])

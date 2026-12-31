@@ -27,6 +27,9 @@ def bars(n: int = 400, seed: int = 5) -> pd.DataFrame:
             "close": close,
             "volume": volume,
             "taker_buy_base": volume * rng.uniform(0.2, 0.8, n),
+            # Kolom arsip open interest, seperti yang ditempel `sim_view` ke candle.
+            ci.OI_COLUMN: 50_000.0 + np.cumsum(rng.normal(0, 100, n)),
+            ci.OI_VALUE_COLUMN: 1.5e9 + np.cumsum(rng.normal(0, 1e6, n)),
         }
     )
 
@@ -280,3 +283,30 @@ def test_session_profile_has_its_own_tpo_tick_and_profile_keys_name_every_profil
     assert "tpo_ticks" not in ci.get("range").defaults()  # profil rentang tetap satu tick
     assert ci.PROFILE_KEYS == ("vp", "tpo", "range", "session")
     assert all(ci.get(key).kind != ci.KIND_LINES for key in ci.PROFILE_KEYS)
+
+
+def test_open_interest_reads_the_attached_archive_columns_and_says_what_to_download():
+    frame = pd.DataFrame(
+        {
+            "open_time": [0, 1, 2, 3],
+            ci.OI_COLUMN: [100.0, 110.0, float("nan"), 121.0],
+            ci.OI_VALUE_COLUMN: [1.0, 2.0, float("nan"), 4.0],
+        }
+    )
+    assert ci.METRICS_KEYS == {"open_interest", "oi_change"}
+    level = ci.compute("open_interest", frame, ci.get("open_interest").defaults())["OI (koin)"]
+    assert level.iloc[:2].tolist() == [100.0, 110.0] and level.isna().tolist() == [False, False, True, False]
+    assert ci.compute("open_interest", frame, {"usdt": True})["OI (USDT)"].iloc[3] == 4.0
+    change = ci.compute("oi_change", frame, ci.get("oi_change").defaults())["Perubahan OI (%)"]
+    assert change.iloc[1] == pytest.approx(10.0) and change.isna().tolist() == [True, False, True, True]
+    assert ci.get("oi_change").warmup({"period": 3}) == 3
+    assert ci.get("open_interest").label({"usdt": False}) == "Open interest (futures) koin"
+    for key in ci.METRICS_KEYS:
+        with pytest.raises(ci.IndicatorError, match="sync_open_interest.py"):
+            ci.compute(key, frame.drop(columns=[ci.OI_COLUMN, ci.OI_VALUE_COLUMN]), ci.get(key).defaults())
+        with pytest.raises(ci.IndicatorError, match="sync_open_interest.py"):
+            ci.compute(
+                key,
+                frame.assign(**{ci.OI_COLUMN: float("nan"), ci.OI_VALUE_COLUMN: float("nan")}),
+                {**ci.get(key).defaults()},
+            )

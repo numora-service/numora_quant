@@ -50,6 +50,13 @@ SCRIPT_GROUP = "Skrip"
 INT, FLOAT, BOOL = "int", "float", "bool"
 _DAY_MS = 86_400_000  # satu session: 00.00 UTC sampai 00.00 UTC (08.00 WITA)
 MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
+OI_COLUMN = "sum_open_interest"  # kolom arsip metrics (`io/metrics_store.py`) yang ditempel `sim_view` ke candle
+OI_VALUE_COLUMN = "sum_open_interest_value"
+METRICS_KEYS = frozenset({"open_interest", "oi_change"})  # indikator yang butuh kolom arsip metrics di `bars`
+OI_MISSING = (
+    "arsip open interest belum ada untuk tanggal ini; unduh dengan `python scripts/sync_open_interest.py` "
+    "(hanya futures)"
+)
 
 Params = Mapping[str, Any]
 LineFunction = Callable[[pd.DataFrame, Params], Mapping[str, pd.Series]]
@@ -361,6 +368,32 @@ def _cvd(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"CVD": delta.cumsum()}
 
 
+def _oi_series(bars: pd.DataFrame, column: str) -> pd.Series:
+    """Kolom open interest yang ditempel `sim_view`; galat yang bisa dibaca bila arsipnya belum diunduh."""
+    if column not in bars.columns:
+        raise IndicatorError(OI_MISSING)
+    series = pd.to_numeric(bars[column], errors="coerce")
+    if not series.notna().any():
+        raise IndicatorError(OI_MISSING)
+    return series
+
+
+def _open_interest(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Open interest saat candle tutup: potret 5 menit terakhir sebelum candle itu tutup."""
+    if params["usdt"]:
+        return {"OI (USDT)": _oi_series(bars, OI_VALUE_COLUMN)}
+    return {"OI (koin)": _oi_series(bars, OI_COLUMN)}
+
+
+def _oi_change(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Perubahan open interest (dalam koin) dibanding N candle sebelumnya, dalam persen.
+
+    Kosong bila salah satu dari dua potret itu tidak ada di arsip; lubang tidak ditambal.
+    """
+    series = _oi_series(bars, OI_COLUMN)
+    return {"Perubahan OI (%)": (series / series.shift(int(params["period"])) - 1.0) * 100.0}
+
+
 def _session_levels(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     out = batch.session_stats(bars)
     lines = {
@@ -630,6 +663,55 @@ register(
         function=_cvd,
         single=True,
         short=lambda p: "per session" if p["reset"] else "tanpa reset",
+    )
+)
+register(
+    ChartIndicator(
+        key="open_interest",
+        name="Open interest (futures)",
+        group="Order flow",
+        use="Jumlah kontrak futures yang masih terbuka, sebagai garis di panel sendiri. Dipakai untuk mempelajari "
+        "apakah sebuah gerak harga disertai posisi baru (OI naik) atau penutupan posisi (OI turun).",
+        read="OI naik: ada posisi baru yang dibuka. OI turun: posisi ditutup atau dilikuidasi. Harga bergerak "
+        "sambil OI naik = gerak itu ditopang posisi baru; harga bergerak sambil OI turun = gerak itu berasal dari "
+        "posisi yang keluar. Bandingkan bentuk garis dengan candle di atasnya.",
+        limits="Dari arsip publik Binance, satu potret tiap 5 menit: chart di bawah 5 menit mengulang angka yang "
+        "sama, dan potret yang hilang di arsip membuat garis terputus (tidak ditambal). Tiap kontrak punya satu "
+        "long dan satu short, jadi OI tidak mengatakan sisi mana yang masuk. Hanya ada untuk futures, mulai 1 Sep "
+        "2020, dan harus diunduh dulu. Belum pernah diuji sebagai sinyal; hanya untuk dilihat.",
+        pane=PANE_OWN,
+        params=(
+            ParamSpec(
+                "usdt",
+                "Tampilkan dalam USDT",
+                False,
+                BOOL,
+                hint="Mati: jumlah koin (tidak ikut naik turun karena harga). Nyala: nilai dalam USDT.",
+            ),
+        ),
+        function=_open_interest,
+        single=True,
+        short=lambda p: "USDT" if p["usdt"] else "koin",
+    )
+)
+register(
+    ChartIndicator(
+        key="oi_change",
+        name="Perubahan open interest",
+        group="Order flow",
+        use="Perubahan open interest futures dibanding N candle sebelumnya, dalam persen. Memudahkan melihat "
+        "candle mana yang disertai lonjakan posisi baru atau penutupan posisi besar.",
+        read="Di atas 0: posisi terbuka bertambah dalam N candle terakhir. Di bawah 0: berkurang. Turun tajam "
+        "saat harga bergerak cepat sering berarti likuidasi atau stop yang kena.",
+        limits="Dihitung dari jumlah koin, bukan USDT, supaya perubahan harga tidak ikut terhitung. Kosong bila "
+        "salah satu dari dua potret pembandingnya hilang di arsip. Di chart di bawah 5 menit sebagian besar "
+        "candle bernilai 0 karena potret hanya ada tiap 5 menit. Belum pernah diuji sebagai sinyal.",
+        pane=PANE_OWN,
+        params=(_period("Pembanding (candle)", 1, "Dibanding berapa candle sebelumnya. Bawaan 1."),),
+        function=_oi_change,
+        warmup=lambda p: int(p["period"]),
+        levels=(Level(0.0, "0"),),
+        single=True,
     )
 )
 register(

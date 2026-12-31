@@ -251,7 +251,12 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   langsung dari `sim_view.py` atau kode UI. Ringkasan per (menit, harga, sisi) disimpan di folder tetangga
   `aggtrades_1m/` dan hanya dipakai bila cap sumbernya (versi, ukuran, waktu ubah berkas mentah) cocok; jangan
   menaruh berkas lain di folder `aggtrades/` (folder itu di-glob `*.parquet` oleh kode lain), dan naikkan
-  `SUMMARY_VERSION` bila isi ringkasan berubah. Zona imbalance dihitung `features/footprint.imbalance_zones`
+  `SUMMARY_VERSION` bila isi ringkasan berubah. Open interest futures hanya dibaca lewat
+  `io/metrics_store.read_metrics` (folder `futures/metrics/`, satu parquet per hari UTC; rentang yang menyentuh
+  holdout ditolak) dan dipasangkan ke candle lewat `metrics_store.align` (potret terakhir SEBELUM candle tutup,
+  lubang tidak ditambal); indikator yang butuh kolom itu didaftarkan di `chart_indicators.METRICS_KEYS`. Empat
+  kolom rasio di arsip itu belum punya kamus resmi: jangan digambar atau dipakai sebelum pemilik setuju. Zona
+  imbalance dihitung `features/footprint.imbalance_zones`
   (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
   `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan
   menulis rumus kedua. Timeframe chart Simulasi bebas dalam menit

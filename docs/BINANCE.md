@@ -339,3 +339,15 @@ Profile membacanya tanpa perubahan.
   [ZIP April 2026](https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2026-04.zip)
   dapat diakses. CSV berisi `calc_time`, `funding_interval_hours`, `last_funding_rate`, tanpa harga mark.
   Pengunduh memeriksa SHA-256 terhadap berkas pendamping `.CHECKSUM`. Lihat [panduan funding](DATA_FUNDING.md).
+
+## Open interest futures USD-M (diperiksa 31 Desember 2026)
+
+- [Open Interest Statistics](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data):
+  `GET /futures/data/openInterestHist` publik, tetapi dokumentasi menyebut hanya data satu bulan terakhir yang
+  tersedia. Tidak dipakai untuk riwayat.
+- [Arsip resmi harian "metrics"](https://data.binance.vision/?prefix=data/futures/um/daily/metrics/BTCUSDT/):
+  satu ZIP per hari UTC sejak 2020-09-01, potret tiap 5 menit, dengan berkas pendamping `.CHECKSUM` (SHA-256).
+  Kolom CSV: `create_time, symbol, sum_open_interest, sum_open_interest_value,
+  count_toptrader_long_short_ratio, sum_toptrader_long_short_ratio, count_long_short_ratio,
+  sum_taker_long_short_vol_ratio`. Tidak ada kamus kolom resmi untuk arsip ini. Dapat diakses dari sandbox.
+  Lihat [panduan open interest](DATA_OPEN_INTEREST.md).

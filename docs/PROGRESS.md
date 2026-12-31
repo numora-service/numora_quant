@@ -2453,6 +2453,54 @@ tanggal kaca, setting digabung ke panel Setting yang ada (tetap enam kartu).
 - Kecepatan dengan data transaksi belum diukur untuk panel (di sandbox hanya dua hari aggTrades).
 - Bukan pengujian; hitungan tetap 2.646.
 
+## Arsip open interest futures dan indikator OI (31 Des 2026 malam)
+
+Permintaan pemilik: "buatkan arsip oi juga untuk dipelajari". Ditumpuk di atas PR #55.
+
+### Yang selesai
+
+- `io/metrics_store.py` (baru): unduh arsip publik Binance Vision `futures/um/daily/metrics` (satu ZIP per hari
+  UTC, potret tiap 5 menit, sejak 2020-09-01), cocokkan SHA-256 dengan `.CHECKSUM`, simpan satu parquet per hari
+  di `_offline_data/<SIMBOL>/futures/metrics/`. `read_metrics` membaca rentang, `align` memasangkan potret ke
+  candle (potret terakhir sebelum candle tutup; lubang tidak ditambal), `metrics_summary` meringkas isi.
+- `scripts/sync_open_interest.py` (baru): pola `sync_funding.py`. Bawaan 1 Sep 2020 sampai 30 Apr 2026, melewati
+  hari yang sudah ada, `--refresh` mengunduh ulang, menolak rentang holdout kecuali pembukaan tercatat.
+- Dua indikator baru di chart Simulasi (kelompok Order flow, panel sendiri, `use/read/limits` terisi):
+  "Open interest (futures)" (koin atau USDT) dan "Perubahan open interest" (persen dibanding N candle). Ikut
+  tergambar di panel per jam dan per menit. `sim_view.build` menempelkan kolom arsip ke candle hanya bila salah
+  satu indikator itu terpasang, dan hanya di rentang candle yang sudah lolos pemeriksaan holdout.
+- Dokumen: `docs/DATA_OPEN_INTEREST.md` (baru), `docs/SIMULATION_CHART.md`, `docs/BINANCE.md`, `AGENTS.md`.
+
+### Hasil unduhan nyata dari sandbox (deskripsi data, bukan hasil strategi)
+
+2.068 hari, 594.931 potret dari 595.584 yang seharusnya (653 hilang), 356 potret tanpa angka OI, 95 hari dengan OI
+kurang dari 288 potret, tidak ada hari tanpa berkas. Unduhan pertama GAGAL di 22 Mei 2021 karena arsip menulis OI
+nol saat gangguan bursa; pengurai diubah supaya nol disimpan kosong, lalu unduhan diulang sampai selesai. Empat
+potret sesudah gangguan itu (05.15 sampai 05.30 UTC) berisi angka pemulihan yang jelas terlalu kecil dan DIBIARKAN
+apa adanya (dicatat di dokumen).
+
+### Tes
+
+Enam tes penyimpan (ZIP buatan, sesi tiruan, tanpa jaringan): urut dan buang ganda, nol menjadi kosong, satu
+berkas per hari, lewati yang ada, 404 dicatat, checksum salah tidak menulis apa pun, holdout ditolak sebelum I/O,
+`align` tanpa look-ahead, bawaan skrip berhenti sebelum holdout. Satu tes katalog indikator, satu tes layar
+Simulasi (nilai garis = potret arsip, lubang = garis putus, store tanpa arsip = pesan unduh). Tes look-ahead
+katalog yang lama kini ikut mencakup dua indikator OI. Dicek di browser pada catatan T000023.
+
+### Asumsi (belum dikonfirmasi pemilik)
+
+- Arti empat kolom rasio hanya disimpulkan dari nama kolom; disimpan tetapi belum digambar.
+- `create_time` dianggap waktu potret sudah diketahui (jeda terbit tidak didokumentasikan Binance). Cukup untuk
+  dilihat; harus diukur dulu sebelum OI menjadi sinyal strategi.
+- OI nol atau negatif di arsip = tidak tercatat, disimpan kosong.
+
+### Batasan
+
+- Hanya futures USD-M. Data hanya untuk dilihat: belum ada fitur OI di M2, belum ada strategi, belum ada pengujian.
+  Hitungan pengujian tetap 2.646. Holdout tidak dibuka; arsip yang diunduh berakhir 30 Apr 2026.
+- Data sesudah holdout (26 Des 2026 ke atas) bisa diunduh dengan `--start 2026-12-26`, tetapi chart Simulasi hanya
+  menggambar rentang catatan pengujian.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2920,7 +2968,12 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    Pertanyaan ke pemilik soal OI: (a) mau unduhan OI futures dari arsip (sejak Sep 2020) beserta indikator OI di
    panel sendiri; (b) untuk gamma exposure, mau pengumpul potret opsi yang dijalankan di Mac (Binance `eapi`,
    maju saja), atau sumber lain. Jangan menulis kode OI sebelum dijawab.
-39. Panel per jam dan per menit (31 Des 2026 malam): pemilik me-merge PR #53, #54, lalu PR panel ini, dan mencoba
+39. Panel per jam dan per menit (31 Des 2026 malam): pemilik me-merge PR #53, #54, lalu PR #55, dan mencoba
    kartu "Per jam dan per menit" di Simulasi. Pertanyaan: (a) cukup satu setting untuk tiga chart, atau mau setting
    terpisah per panel; (b) perlu klik candle di panel per jam untuk memilih blok. Berikutnya di sesi yang sama:
    arsip OI futures, lalu riwayat gamma exposure.
+40. Arsip open interest (31 Des 2026 malam): pemilik me-merge PR #53, #54, #55, lalu PR arsip OI, menarik `main`,
+   menjalankan `python scripts/sync_open_interest.py` sekali (sekitar 2.068 hari, 47 MB), lalu memasang
+   "Open interest (futures)" dari tombol Indikator di Simulasi. Pertanyaan: (a) apakah empat kolom rasio long/short
+   mau digambar juga (artinya belum punya kamus resmi); (b) apakah empat potret pemulihan 22 Mei 2021 mau
+   dikosongkan. Berikutnya di sesi yang sama: riwayat gamma exposure dari arsip opsi.
