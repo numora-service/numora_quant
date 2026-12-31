@@ -1,4 +1,4 @@
-"""Riwayat gamma exposure dari arsip opsi dengan ZIP buatan, tanpa akses jaringan. Bukan uji strategi."""
+"""Riwayat gamma exposure dari arsip opsi (ZIP buatan) dan potret REST tiruan, tanpa jaringan. Bukan uji strategi."""
 
 from __future__ import annotations
 
@@ -11,13 +11,15 @@ import pytest
 
 from numora_quant._quant_core_calculation._1_data_n_research.io import metrics_store as ms
 from numora_quant._quant_core_calculation._1_data_n_research.io import option_store as ops
-from numora_quant._quant_core_calculation._1_data_n_research.io.base import DataSourceError
+from numora_quant._quant_core_calculation._1_data_n_research.io.base import DataSourceError, RateLimitError
+from numora_quant._quant_core_calculation._1_data_n_research.io.binance_client import RegionBlockedError
 from numora_quant._quant_core_calculation._1_data_n_research.io.binance_vision import ChecksumError
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import (
     PROJECT_HOLDOUT,
     HoldoutError,
     utc_ms,
 )
+from scripts.collect_option_gex import main as collect_main
 from scripts.sync_option_gex import main
 
 from ._binance_fakes import FakeResponse, FakeSession, checksum_text
@@ -132,6 +134,11 @@ def test_gex_table_matches_the_formula_by_hand():
         T,
     )
     assert ops.gex_table(both)[ops.CALL_WALL].iloc[0] == 21000.0
+    # Wall mengikuti open interest, bukan GEX: strike 20000 punya GEX terbesar tetapi open interest terkecil.
+    near = ops.parse_eoh(
+        csv([line(T, 0, "230630", 20000, "C", 0.0009, 10), line(T, 0, "230630", 24000, "C", 0.00001, 500)]), SYMBOL, T
+    )
+    assert ops.gex_table(near)[ops.CALL_WALL].iloc[0] == 24000.0
 
 
 def test_contracts_that_already_expired_at_the_snapshot_are_left_out():
@@ -157,7 +164,8 @@ def test_sync_writes_contracts_and_hourly_gex_and_the_last_hour_is_read_with_the
     report = ops.sync_gex(
         tmp_path, SYMBOL, T, T + 3 * DAY, session=session, sleep=lambda _: None, progress=lambda a, b: seen.append(a)
     )
-    assert report == {"written": 2, "skipped": 0, "hours": 27, "missing": ["2023-06-02"]} and seen == [1, 2, 3]
+    assert report == {"written": 2, "rebuilt": 0, "skipped": 0, "hours": 27, "missing": ["2023-06-02"]}
+    assert seen == [1, 2, 3]
     assert any(
         url.endswith("/option/daily/EOHSummary/BTCUSDT/BTCUSDT-EOHSummary-2023-06-01.zip") for url, _ in session.calls
     )
@@ -245,3 +253,181 @@ def test_script_defaults_cover_the_whole_archive(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["--start", "2023-06-02", "--end", "2023-06-01"])
     assert len(calls) == 2
+
+
+def test_gex_files_from_the_older_version_are_rebuilt_from_the_contract_table_without_downloading(tmp_path):
+    files = {T: day_zip(T, chain(T))}
+    ops.sync_gex(tmp_path, SYMBOL, T, T + DAY, session=server(files), sleep=lambda _: None)
+    path = ops.option_folder(tmp_path, SYMBOL, "gex_1h") / "2023-06-01.parquet"
+    fresh = pd.read_parquet(path)
+    old = fresh.rename(columns={ops.CALL_WALL: "call_wall", ops.PUT_WALL: "put_wall"})
+    old[["call_wall", "put_wall"]] = 1.0  # isi versi lama (wall menurut GEX) tidak boleh terbaca
+    old.to_parquet(path)
+
+    read = ops.read_gex(tmp_path, SYMBOL, T, T + DAY)  # membaca saja sudah benar, berkas belum disentuh
+    assert set(read[ops.CALL_WALL]) == {22000.0} and "call_wall" in pd.read_parquet(path).columns
+    silent = FakeSession()
+    report = ops.sync_gex(tmp_path, SYMBOL, T, T + DAY, session=silent, sleep=lambda _: None)
+    assert report == {"written": 0, "rebuilt": 1, "skipped": 0, "hours": 24, "missing": []} and silent.calls == []
+    pd.testing.assert_frame_equal(pd.read_parquet(path), fresh)
+    path.unlink()  # berkas GEX hilang: sama, dihitung ulang tanpa unduh
+    assert ops.sync_gex(tmp_path, SYMBOL, T, T + DAY, session=silent)["rebuilt"] == 1 and silent.calls == []
+    assert ops.sync_gex(tmp_path, SYMBOL, T, T + DAY, session=silent)["skipped"] == 1
+
+
+NOW = utc_ms(2026, 12, 30) + 16 * HOUR + 30 * 60_000  # 30 Des 2026 16.30 UTC, sesudah holdout
+INDEX = 50_150.0
+# Bentuk baris disalin dari jawaban asli Binance 30 Des 2026 (angka sebagai teks, `bidIV` bisa "-1.0").
+MARKS = [
+    {"symbol": "BTC-270101-51250-P", "markPrice": "1205.332", "bidIV": "0.40390491", "askIV": "0.57961464"}
+    | {"markIV": "0.546", "delta": "-0.81713233", "theta": "-208.41239272", "gamma": "0.00025014"},
+    {"symbol": "BTC-270101-48000-C", "markPrice": "2183.251", "bidIV": "-1.0", "markIV": "0.603"}
+    | {"delta": "0.95659477", "gamma": "0.00008556"},
+    {"symbol": "BTC-270326-60000-C", "markPrice": "900.1", "markIV": "0.5", "delta": "0.2", "gamma": "0.00002"},
+    {"symbol": "BTC-270326-45000-P", "markPrice": "800.5", "markIV": "0.55", "delta": "-0.2", "gamma": "0.00003"},
+    {"symbol": "BTC-270326-70000-C", "markPrice": "100.0", "markIV": "0.6", "delta": "0.05", "gamma": "0.00001"},
+    {"symbol": "ETH-270101-3000-C", "markPrice": "50.0", "markIV": "0.7", "delta": "0.5", "gamma": "0.001"},
+]
+HELD = {
+    "BTC-270101-51250-P": 43.06,
+    "BTC-270101-48000-C": 45.03,
+    "BTC-270326-60000-C": 300.0,
+    "BTC-270326-45000-P": 250.0,
+}
+
+
+def rest(stamp=NOW, unit=1, status=200, held=HELD, marks=MARKS):
+    """REST opsi tiruan: `exchangeInfo`, `mark`, dan `openInterest` per tanggal kedaluwarsa."""
+
+    def handler(url, params):
+        if status != 200:
+            return FakeResponse(status=status)
+        if url.endswith("/eapi/v1/exchangeInfo"):
+            listed = [
+                {"symbol": row["symbol"], "underlying": row["symbol"][:3] + "USDT", "unit": unit, "side": "CALL"}
+                for row in marks
+            ]
+            return FakeResponse(payload={"optionSymbols": listed, "rateLimits": []})
+        if url.endswith("/eapi/v1/mark"):
+            return FakeResponse(payload=marks)
+        assert "/eapi/v1/openInterest?underlyingAsset=BTC&expiration=" in url
+        expiry = url.rsplit("=", 1)[-1]
+        rows = [
+            {"symbol": name, "sumOpenInterest": f"{size}", "sumOpenInterestUsd": f"{size * INDEX}"}
+            | {"timestamp": str(stamp)}
+            for name, size in held.items()
+            if name.split("-")[1] == expiry
+        ]
+        return FakeResponse(payload=rows)
+
+    return FakeSession(handler=handler)
+
+
+def test_snapshot_from_rest_has_the_archive_columns_and_one_time_stamp():
+    session = rest()
+    frame = ops.fetch_snapshot(SYMBOL, session)
+    assert list(frame.columns) == list(ops.CONTRACT_COLUMNS) and set(frame[ms.TIME]) == {NOW}
+    assert frame["contract"].tolist() == sorted(row["symbol"] for row in MARKS if row["symbol"].startswith("BTC"))
+    put = frame.set_index("contract").loc["BTC-270101-51250-P"]
+    assert (put["expiry"], put["side"], put["strike"]) == ("270101", "P", 51250.0)
+    assert (put["gamma"], put["delta"], put["mark_iv"], put["mark_price"]) == (0.00025014, -0.81713233, 0.546, 1205.332)
+    assert put["open_interest"] == 43.06 and put["open_interest_usdt"] == pytest.approx(43.06 * INDEX)
+    assert np.isnan(frame.set_index("contract").loc["BTC-270326-70000-C", "open_interest"])  # tanpa OI tetap dicatat
+    urls = [url for url, _ in session.calls]
+    assert urls[:2] == [ops.OPTION_REST + "/eapi/v1/exchangeInfo", ops.OPTION_REST + "/eapi/v1/mark"]
+    assert [url.rsplit("=", 1)[-1] for url in urls[2:]] == ["270101", "270326"]  # satu panggilan per kedaluwarsa
+
+    (row,) = ops.gex_table(frame).to_dict("records")
+    unit = INDEX**2 * 0.01
+    call = (0.00008556 * 45.03 + 0.00002 * 300.0) * unit
+    put_gex = (0.00025014 * 43.06 + 0.00003 * 250.0) * unit
+    assert row["spot"] == pytest.approx(INDEX) and row["contracts"] == 4.0
+    assert row[ops.NET] == pytest.approx(call - put_gex) and row[ops.TOTAL] == pytest.approx(call + put_gex)
+    assert (row[ops.CALL_WALL], row[ops.PUT_WALL]) == (60000.0, 45000.0)
+
+
+@pytest.mark.parametrize(
+    ("session", "error", "text"),
+    [
+        (rest(status=451), RegionBlockedError, "451"),
+        (rest(status=429), RateLimitError, "429"),
+        (rest(status=500), DataSourceError, "HTTP 500"),
+        (rest(unit=10), DataSourceError, "Satuan kontrak"),
+        (rest(marks=[MARKS[-1]]), DataSourceError, "tidak mencatat kontrak"),
+        (rest(held={}), DataSourceError, "tidak lengkap"),
+        (rest(marks=[{"symbol": "BTC-270101-51250-P", "markPrice": "1"}]), DataSourceError, "Bentuk jawaban"),
+        (FakeSession(handler=lambda url, params: FakeResponse(payload=None)), DataSourceError, "bukan JSON"),
+    ],
+)
+def test_snapshot_refuses_blocked_limited_or_changed_answers(session, error, text, tmp_path):
+    with pytest.raises(error, match=text):
+        ops.collect_snapshot(tmp_path, SYMBOL, session=session)
+    assert not list(tmp_path.rglob("*.parquet"))
+    with pytest.raises(ValueError, match="tidak sah"):
+        ops.fetch_snapshot("BTC/../x", FakeSession())
+
+
+def test_snapshots_are_appended_to_the_day_file_and_show_up_in_read_gex(tmp_path):
+    day = NOW // DAY * DAY
+    first = ops.collect_snapshot(tmp_path, SYMBOL, session=rest())
+    assert first[ms.TIME].tolist() == [NOW] and first["contracts"].tolist() == [4.0]
+    later = NOW + 5 * 60_000
+    more = dict(HELD) | {"BTC-270326-70000-C": 900.0}
+    second = ops.collect_snapshot(tmp_path, SYMBOL, session=rest(stamp=later, held=more))
+    assert second[ms.TIME].tolist() == [later] and second[ops.CALL_WALL].tolist() == [70000.0]
+    again = ops.collect_snapshot(tmp_path, SYMBOL, session=rest(stamp=later, held=more))  # cap waktu sama: diganti
+    pd.testing.assert_frame_equal(again, second)
+
+    gex = ops.read_gex(tmp_path, SYMBOL, day, day + DAY)
+    assert gex[ms.TIME].tolist() == [NOW, later] and gex[ops.CALL_WALL].tolist() == [60000.0, 70000.0]
+    assert len(ops.read_contracts(tmp_path, SYMBOL, day, day + DAY)) == 2 * 5
+    names = [path.name for path in ops.option_folder(tmp_path, SYMBOL, "eoh").iterdir()]
+    assert names == ["2026-12-30.parquet"]
+    summary = ops.gex_summary(gex)  # dua potret dalam satu jam = satu jam terisi, bukan lubang negatif
+    assert summary["potret"] == 2 and summary["jam_tanpa_potret_di_tengah"] == 0
+
+    # Potret bercap tepat 00.00 UTC masuk berkas hari sebelumnya, seperti arsip, dan terbaca dari hari berikutnya.
+    midnight = ops.collect_snapshot(tmp_path, SYMBOL, session=rest(stamp=day + DAY))
+    assert midnight[ms.TIME].tolist() == [day + DAY] and len(list(tmp_path.rglob("eoh/*.parquet"))) == 1
+    assert ops.read_gex(tmp_path, SYMBOL, day + DAY, day + 2 * DAY)[ms.TIME].tolist() == [day + DAY]
+    # Candle 1 jam 16.00 tutup 17.00 memakai potret 16.35; candle 15.00 (tutup 16.00) tidak memakai apa pun.
+    matched = ms.align(gex, [day + 15 * HOUR, day + 16 * HOUR], HOUR, columns=(ops.CALL_WALL,), spacing_ms=HOUR)
+    assert np.isnan(matched[ops.CALL_WALL].iloc[0]) and matched[ops.CALL_WALL].iloc[1] == 70000.0
+
+
+def test_a_snapshot_inside_the_holdout_or_with_mixed_stamps_is_not_written(tmp_path):
+    inside = PROJECT_HOLDOUT.start_ms + 3 * DAY + HOUR
+    with pytest.raises(HoldoutError):
+        ops.collect_snapshot(tmp_path, SYMBOL, session=rest(stamp=inside))
+    frame = ops.fetch_snapshot(SYMBOL, rest())
+    mixed = frame.copy()
+    mixed.loc[0, ms.TIME] = NOW + 1
+    for bad in (mixed, frame.iloc[0:0]):
+        with pytest.raises(ValueError, match="satu cap waktu"):
+            ops.append_snapshot(tmp_path, SYMBOL, bad)
+    assert not list(tmp_path.rglob("*.parquet"))
+
+
+def test_collector_script_prints_one_line_per_snapshot_and_stops_on_a_blocked_network(monkeypatch, tmp_path, capsys):
+    frame = ops.gex_table(ops.fetch_snapshot(SYMBOL, rest()))
+    answers = [frame, DataSourceError("HTTP 500"), frame.iloc[0:0], KeyboardInterrupt()]
+    waits = []
+
+    def fake_collect(folder, symbol):
+        item = answers.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    monkeypatch.setattr("scripts.collect_option_gex.collect_snapshot", fake_collect)
+    monkeypatch.setattr("scripts.collect_option_gex.time.sleep", waits.append)
+    assert collect_main(["--data-dir", str(tmp_path)]) == 0 and waits == []  # bawaan: satu potret lalu selesai
+    out = capsys.readouterr().out
+    assert "2026-12-31 00.30 WITA | 4 kontrak" in out and "call wall 60,000 | put wall 45,000" in out
+    assert collect_main(["--data-dir", str(tmp_path), "--every", "60"]) == 0  # gagal sekali, lanjut, lalu Ctrl+C
+    captured = capsys.readouterr()
+    assert waits == [3600.0, 3600.0] and "dilewati: HTTP 500" in captured.err and "GEX tidak dihitung" in captured.out
+    answers.append(RegionBlockedError("HTTP 451"))
+    assert collect_main(["--every", "5"]) == 1 and "jaringan yang diizinkan" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        collect_main(["--every", "1"])

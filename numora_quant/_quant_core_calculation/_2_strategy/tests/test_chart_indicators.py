@@ -32,8 +32,11 @@ def bars(n: int = 400, seed: int = 5) -> pd.DataFrame:
             ci.OI_VALUE_COLUMN: 1.5e9 + np.cumsum(rng.normal(0, 1e6, n)),
             ci.GEX_NET: np.cumsum(rng.normal(0, 1e5, n)),
             ci.GEX_TOTAL: 5e6 + np.abs(np.cumsum(rng.normal(0, 1e5, n))),
-            ci.GEX_CALL_WALL: 110.0,
-            ci.GEX_PUT_WALL: 90.0,
+            ci.GEX_CALL_WALL: 31_000.0,
+            ci.GEX_PUT_WALL: 29_000.0,
+            ci.RATIO_TOP_ACCOUNTS: 1.0 + rng.uniform(-0.3, 0.3, n),
+            ci.RATIO_TOP_POSITIONS: 1.0 + rng.uniform(-0.3, 0.3, n),
+            ci.RATIO_ALL_ACCOUNTS: 1.0 + rng.uniform(-0.3, 0.3, n),
         }
     )
 
@@ -311,14 +314,24 @@ def test_gamma_exposure_reads_the_attached_archive_columns_and_says_what_to_down
     assert [(level.value, level.title) for level in spec.levels] == [(0.0, "0")]
     assert spec.label({"total": False}).endswith("net") and spec.label({"total": True}).endswith("net dan total")
     walls = ci.compute("gex_walls", frame, ci.get("gex_walls").defaults())
+    assert np.isnan(walls["Call wall"].iloc[2])  # harga 12, wall 31.000: jauh di luar 25%, tidak digambar
+    near = frame.assign(close=[28_000.0, 28_000.0, 28_000.0])
+    walls = ci.compute("gex_walls", near, ci.get("gex_walls").defaults())
     assert walls["Call wall"].iloc[2] == 31_000.0 and walls["Put wall"].iloc[0] == 26_000.0
+    tight = ci.compute("gex_walls", near, {"max_distance": 5.0})  # 31.000 berjarak 10,7% dari 28.000
+    assert np.isnan(tight["Call wall"].iloc[2]) and tight["Put wall"].iloc[2] == 27_000.0
+    assert ci.get("gex_walls").label({"max_distance": 25.0}).endswith("maks 25%")
     assert ci.get("gex_walls").pane == ci.PANE_PRICE and ci.get("gex_walls").dashed == ("Put wall",)
+    # Wall = open interest terbesar; kolom wall menurut GEX dari versi lama tidak dibaca.
+    assert (ci.GEX_CALL_WALL, ci.GEX_PUT_WALL) == ("call_oi_wall", "put_oi_wall")
+    assert "open interest" in ci.get("gex_walls").use and "53,8%" in ci.get("gex_walls").limits
     for key in ci.GEX_KEYS:
         text = ci.get(key).limits
         assert "18 Mei sampai 23 Okt 2023" in text and "Belum pernah diuji sebagai sinyal" in text
+        assert "kamu kumpulkan sendiri" in text and "2023" not in ci.get(key).name
         with pytest.raises(ci.IndicatorError, match="sync_option_gex.py"):
             ci.compute(key, frame.drop(columns=list(names)), ci.get(key).defaults())
-        with pytest.raises(ci.IndicatorError, match="18 Mei sampai 23 Okt 2023"):
+        with pytest.raises(ci.IndicatorError, match="collect_option_gex.py"):
             ci.compute(key, frame.assign(**dict.fromkeys(names, float("nan"))), ci.get(key).defaults())
 
 
@@ -330,7 +343,7 @@ def test_open_interest_reads_the_attached_archive_columns_and_says_what_to_downl
             ci.OI_VALUE_COLUMN: [1.0, 2.0, float("nan"), 4.0],
         }
     )
-    assert ci.METRICS_KEYS == {"open_interest", "oi_change"}
+    assert ci.METRICS_KEYS == {"open_interest", "oi_change", "long_short_ratio"}
     level = ci.compute("open_interest", frame, ci.get("open_interest").defaults())["OI (koin)"]
     assert level.iloc[:2].tolist() == [100.0, 110.0] and level.isna().tolist() == [False, False, True, False]
     assert ci.compute("open_interest", frame, {"usdt": True})["OI (USDT)"].iloc[3] == 4.0
@@ -338,7 +351,7 @@ def test_open_interest_reads_the_attached_archive_columns_and_says_what_to_downl
     assert change.iloc[1] == pytest.approx(10.0) and change.isna().tolist() == [True, False, True, True]
     assert ci.get("oi_change").warmup({"period": 3}) == 3
     assert ci.get("open_interest").label({"usdt": False}) == "Open interest (futures) koin"
-    for key in ci.METRICS_KEYS:
+    for key in ("open_interest", "oi_change"):
         with pytest.raises(ci.IndicatorError, match="sync_open_interest.py"):
             ci.compute(key, frame.drop(columns=[ci.OI_COLUMN, ci.OI_VALUE_COLUMN]), ci.get(key).defaults())
         with pytest.raises(ci.IndicatorError, match="sync_open_interest.py"):
@@ -347,3 +360,47 @@ def test_open_interest_reads_the_attached_archive_columns_and_says_what_to_downl
                 frame.assign(**{ci.OI_COLUMN: float("nan"), ci.OI_VALUE_COLUMN: float("nan")}),
                 {**ci.get(key).defaults()},
             )
+
+
+def test_long_short_ratio_draws_only_the_switched_on_lines_and_keeps_archive_holes():
+    frame = pd.DataFrame(
+        {
+            "open_time": [0, 1, 2],
+            ci.RATIO_TOP_ACCOUNTS: [1.5, float("nan"), 0.8],
+            ci.RATIO_TOP_POSITIONS: [1.1, float("nan"), 0.9],
+            ci.RATIO_ALL_ACCOUNTS: [2.0, 2.1, 0.7],
+        }
+    )
+    spec = ci.get("long_short_ratio")
+    lines = ci.compute("long_short_ratio", frame, spec.defaults())
+    assert list(lines) == ["Trader besar, akun", "Trader besar, posisi", "Semua akun"]
+    assert lines["Trader besar, akun"].iloc[[0, 2]].tolist() == [1.5, 0.8] and lines["Semua akun"].iloc[1] == 2.1
+    assert np.isnan(lines["Trader besar, posisi"].iloc[1])  # potret kosong di arsip tidak ditambal
+    one = ci.compute("long_short_ratio", frame, spec.clean({"top_accounts": False, "all_accounts": False}))
+    assert list(one) == ["Trader besar, posisi"]
+    assert (
+        spec.pane == ci.PANE_OWN
+        and spec.single
+        and [(level.value, level.title) for level in spec.levels] == [(1.0, "1")]
+    )
+    assert "20% akun" in spec.read and "bukan long dibanding short seluruh pasar" in spec.limits
+    assert "Belum pernah diuji sebagai sinyal" in spec.limits
+    with pytest.raises(ci.IndicatorError, match="satu garis"):
+        ci.compute("long_short_ratio", frame, dict.fromkeys(("top_accounts", "top_positions", "all_accounts"), False))
+    with pytest.raises(ci.IndicatorError, match="sync_open_interest.py"):
+        ci.compute("long_short_ratio", frame[["open_time"]], spec.defaults())
+
+
+def test_taker_ratio_is_aggressive_buy_over_aggressive_sell_from_the_candle_itself():
+    frame = pd.DataFrame({"volume": [10.0, 10.0, 4.0, 5.0], "taker_buy_base": [6.0, 2.0, 4.0, float("nan")]})
+    spec = ci.get("taker_ratio")
+    ratio = ci.compute("taker_ratio", frame, spec.defaults())["Beli/jual taker"]
+    assert ratio.iloc[:2].tolist() == [pytest.approx(1.5), pytest.approx(0.25)]
+    assert np.isnan(ratio.iloc[2]) and np.isnan(ratio.iloc[3])  # tanpa jual agresif, atau tanpa data: kosong
+    two = ci.compute("taker_ratio", frame, {"period": 2})["Beli/jual taker"]
+    assert np.isnan(two.iloc[0]) and two.iloc[1] == pytest.approx(8 / 12) and two.iloc[2] == pytest.approx(6 / 8)
+    assert spec.pane == ci.PANE_OWN and spec.warmup({"period": 5}) == 5 and "taker_ratio" not in ci.METRICS_KEYS
+    assert [(level.value, level.title) for level in spec.levels] == [(1.0, "1")]
+    assert "Belum pernah diuji sebagai sinyal" in spec.limits
+    with pytest.raises(ci.IndicatorError, match="taker buy"):
+        ci.compute("taker_ratio", frame[["volume"]], spec.defaults())

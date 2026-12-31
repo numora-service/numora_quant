@@ -36,14 +36,39 @@ pengunduh bersamaan.
 | `time` | Waktu potret, ms UTC (dari `create_time`). Satu potret tiap 5 menit, 288 per hari bila lengkap. |
 | `sum_open_interest` | OI dalam koin (BTC). |
 | `sum_open_interest_value` | OI dalam USDT. |
-| `count_toptrader_long_short_ratio` | ASUMSI: rasio long/short akun trader besar. |
-| `sum_toptrader_long_short_ratio` | ASUMSI: rasio long/short posisi trader besar. |
-| `count_long_short_ratio` | ASUMSI: rasio long/short semua akun. |
-| `sum_taker_long_short_vol_ratio` | ASUMSI: rasio volume taker beli terhadap jual. |
+| `count_toptrader_long_short_ratio` | Rasio long/short trader besar menurut jumlah AKUN. |
+| `sum_toptrader_long_short_ratio` | Rasio long/short trader besar menurut besar POSISI. |
+| `count_long_short_ratio` | Rasio long/short semua akun (jumlah akun long dibagi akun short). |
+| `sum_taker_long_short_vol_ratio` | Volume beli taker dibagi volume jual taker pada 5 menit yang BERAKHIR di cap waktu itu. |
 
-Nama kolom dipertahankan seperti di arsip. Binance tidak menerbitkan kamus kolom untuk arsip ini; arti empat kolom
-rasio hanya disimpulkan dari namanya dan dari endpoint REST yang serupa, jadi keempatnya disimpan tetapi BELUM
-digambar. Tanyakan dulu sebelum memakainya.
+Nama kolom dipertahankan seperti di arsip. Binance tidak menerbitkan kamus kolom untuk arsip ini, jadi arti empat
+kolom rasio dicocokkan sendiri pada 31 Des 2026 dengan REST publik `/futures/data/*` untuk 30 Des 2026 06.00 sampai
+06.55 UTC (12 potret, dari jaringan pemilik):
+
+| Kolom arsip | Endpoint REST yang cocok | Selisih terbesar |
+| --- | --- | --- |
+| `count_toptrader_long_short_ratio` | `topLongShortAccountRatio` | 0,0003, cap waktu sama |
+| `sum_toptrader_long_short_ratio` | `topLongShortPositionRatio` | 0 (persis), cap waktu sama |
+| `count_long_short_ratio` | `globalLongShortAccountRatio` | 0,0005, cap waktu sama |
+| `sum_taker_long_short_vol_ratio` | `buySellRatio` dari `takerlongshortRatio` | 0,0007, sesudah digeser satu potret |
+
+Menurut [dokumentasi REST futures](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),
+"trader besar" = 20% pengguna dengan saldo margin tertinggi. Rasio taker bergeser satu potret karena REST memberi
+cap waktu AWAL jendela 5 menit, sedangkan arsip memberi cap waktu AKHIR jendela. REST hanya menyimpan 30 hari
+terakhir, jadi pencocokan hanya bisa dilakukan untuk tanggal baru.
+
+Di chart (Strategy > Simulasi > Indikator > Order flow):
+
+- **Rasio long/short (futures).** Tiga garis di panel sendiri dengan garis 1: trader besar menurut akun, trader
+  besar menurut posisi, semua akun. Tiap garis punya saklar. Di atas 1 = lebih banyak long.
+- **Rasio taker beli/jual.** TIDAK dibaca dari arsip: dihitung dari kolom taker buy candle, supaya benar untuk
+  timeframe berapa pun (kolom arsip hanya berlaku untuk jendela 5 menit). Untuk candle 5 menit keduanya cocok:
+  15 Agu 2023 selisih median 0,0000 dan terbesar 0,08; 10 Mar 2025 selisih median 0,0005 dan terbesar 0,03
+  (288 potret per hari).
+
+Cara baca yang benar: rasio ini BUKAN long dibanding short seluruh pasar. Tiap kontrak selalu punya satu long dan
+satu short, jadi jumlah posisi long dan short di pasar selalu sama. Rasio hanya mengatakan sisi mana yang dipegang
+lebih banyak akun, atau oleh trader besar. Tidak ada yang pernah diuji sebagai sinyal.
 
 ## Yang ditemukan di berkas asli
 

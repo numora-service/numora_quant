@@ -4,7 +4,7 @@ Gamma exposure (GEX) menaksir seberapa besar pelaku lindung nilai opsi harus mem
 bergerak 1%. Data ini untuk DIPELAJARI di chart. Belum ada strategi yang memakainya, belum ada pengujian, dan ini
 bukan klaim bahwa GEX bisa dipakai mencari untung. Metode `gamma_exposure` di Method Library tetap BLOCKED.
 
-## Unduh
+## Unduh arsip 2023
 
 ```bash
 python scripts/sync_option_gex.py
@@ -16,6 +16,42 @@ Perintah pertama mengunduh seluruh arsip yang ada: 18 Mei sampai 23 Oktober 2023
 3 menit. Hari yang sudah ada dilewati. `--refresh` mengunduh dan menghitung ulang. Sumbernya arsip resmi
 [Binance Vision, folder EOHSummary](https://data.binance.vision/?prefix=data/option/daily/EOHSummary/BTCUSDT/):
 satu ZIP per hari UTC, tiap ZIP dicocokkan dengan berkas `.CHECKSUM` (SHA-256) sebelum dibaca.
+
+Berkas GEX yang dibuat versi lama (wall menurut GEX) dihitung ulang otomatis dari tabel kontrak yang sudah ada,
+tanpa mengunduh lagi: jalankan perintah pertama sekali lagi dan laporannya menulis `rebuilt`.
+
+## Kumpulkan potret baru (riwayat maju)
+
+Binance tidak menerbitkan riwayat opsi sesudah 23 Okt 2023, jadi riwayat baru hanya bisa dikumpulkan sendiri, satu
+potret tiap kali skrip ini dijalankan. Tanpa API key.
+
+```bash
+python scripts/collect_option_gex.py
+python scripts/collect_option_gex.py --every 60
+```
+
+Perintah pertama mengambil satu potret keadaan saat ini lalu selesai. Perintah kedua mengambil satu potret tiap
+60 menit sampai dihentikan dengan Ctrl+C (paling pendek 5 menit, karena Binance memperbarui open interest opsi
+tiap 5 menit). Tiap potret mencetak satu baris: waktu WITA, jumlah kontrak, net GEX, total GEX, call wall, put wall.
+Potret masuk ke dua folder yang sama dengan arsip 2023 dan langsung terbaca indikator di chart.
+
+Yang perlu diketahui:
+
+- Mac harus menyala dan terhubung internet. Jam yang terlewat tetap kosong; tidak ada cara mengisinya belakangan.
+- Skrip memakai REST publik `https://eapi.binance.com`: `exchangeInfo` (daftar kontrak), `mark` (harga mark dan
+  greeks), `openInterest` (satu panggilan per tanggal kedaluwarsa). Satu potret memakai bobot 6 dari batas 400 per
+  menit. Bentuk jawabannya diperiksa 31 Des 2026 terhadap
+  [dokumentasi](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/rest-api/market-data)
+  dan terhadap jawaban asli dari jaringan pemilik.
+- Cap waktu potret = cap waktu open interest (dibulatkan Binance ke 5 menit). Harga mark dan greeks adalah nilai saat
+  permintaan dikirim, jadi bisa sampai 5 menit lebih baru dari open interest.
+- Dari sandbox pengembangan REST ini ditolak (HTTP 451), jadi skrip hanya diuji dengan jawaban tiruan yang bentuknya
+  disalin dari jawaban asli. Belum pernah dijalankan sungguhan: jalankan sekali di Mac dan lihat barisnya.
+- Bila jaringan ditolak Binance, skrip berhenti dengan pesan. Galat lain pada mode `--every` dicetak, potret itu
+  dilewati, dan skrip mencoba lagi pada giliran berikutnya.
+- Jangan menjalankan dua pengumpul bersamaan.
+- Di chart, satu potret hanya dipakai candle yang tutup paling lama 1 jam sesudahnya (atau satu candle untuk
+  timeframe di atas 1 jam). Potret yang diambil sesekali tampak sebagai titik atau potongan pendek, bukan garis.
 
 Dua folder ditulis, satu parquet per hari UTC:
 
@@ -29,11 +65,12 @@ menyentuhnya.
 
 ## Batasan yang harus diketahui dulu
 
-1. **Hanya sekitar 5 bulan.** Binance hanya menerbitkan 147 berkas: 18 Mei sampai 23 Okt 2023. Tidak ada berkas
-   untuk 8 sampai 18 Sep dan 25 Sep 2023 (12 hari). Sesudah 23 Okt 2023 arsip berhenti.
+1. **Arsip hanya sekitar 5 bulan.** Binance hanya menerbitkan 147 berkas: 18 Mei sampai 23 Okt 2023. Tidak ada
+   berkas untuk 8 sampai 18 Sep dan 25 Sep 2023 (12 hari). Sesudah 23 Okt 2023 arsip berhenti.
 2. **Tidak ada riwayat sesudah itu.** REST opsi Binance (`eapi`) hanya memberi keadaan saat ini
    ([dokumentasi](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/rest-api/market-data)).
-   Riwayat baru hanya bisa dikumpulkan maju, dari potret yang diambil sendiri mulai sekarang. Itu belum dibuat.
+   Riwayat baru hanya bisa dikumpulkan maju dengan `scripts/collect_option_gex.py` (bagian di atas). Antara
+   24 Okt 2023 dan potret pertama yang kamu ambil tidak ada data dan tidak akan pernah ada.
 3. **Binance kecil di pasar opsi BTC.** Per 30 sampai 31 Des 2026 Binance memegang sekitar 6% open interest opsi BTC
    di bursa kripto, Deribit sekitar 71 sampai 74%
    ([Basis](https://www.basischarts.com/options/bitcoin-options-open-interest),
@@ -57,8 +94,8 @@ Satuan: USDT yang harus diperdagangkan pelaku lindung nilai bila harga bergerak 
 
 - `call_gex` = jumlah GEX semua call, `put_gex` = jumlah GEX semua put (keduanya positif).
 - `net_gex` = `call_gex` dikurangi `put_gex`. `total_gex` = `call_gex` ditambah `put_gex`.
-- `call_wall` = strike dengan jumlah GEX call terbesar (semua kedaluwarsa dijumlah per strike). `put_wall` sama
-  untuk put.
+- `call_oi_wall` = strike dengan jumlah open interest call terbesar (semua kedaluwarsa yang masih hidup dijumlah
+  per strike). `put_oi_wall` sama untuk put. Lihat "Kenapa wall menurut open interest" di bawah.
 - `spot` = harga acuan yang dipakai Binance pada potret itu, dibaca dari `openinterest_usdt / openinterest_contracts`
   (median antar kontrak).
 
@@ -86,12 +123,14 @@ sama mengulang potret itu. Jam tanpa potret membuat garis terputus, tidak ditamb
 
 Strategy > Simulasi > tombol Indikator > kelompok Order flow:
 
-- **Gamma exposure (opsi Binance, 2023).** Panel sendiri. Garis tebal = net GEX, garis putus-putus = total GEX,
+- **Gamma exposure (opsi Binance).** Panel sendiri. Garis tebal = net GEX, garis putus-putus = total GEX,
   keduanya dalam juta USDT per gerak 1%, dengan garis 0. Saklar "Tampilkan total GEX".
-- **Gamma walls (opsi Binance, 2023).** Dua garis di atas candle: call wall (garis penuh) dan put wall (putus-putus).
+- **Option walls (OI terbesar, opsi Binance).** Dua garis di atas candle: call wall (garis penuh) dan put wall
+  (putus-putus). Isian "Jarak terjauh dari harga (%)", bawaan 25: wall yang lebih jauh dari itu tidak digambar
+  supaya skala harga tidak melebar sampai candle sulit dibaca. Isi 100 untuk menggambar semuanya.
 
-Pilih tanggal di antara 18 Mei dan 23 Okt 2023 lewat "Lompat ke tanggal". Di luar rentang itu legenda menulis bahwa
-arsip tidak ada dan chart tetap terbuka.
+Pilih tanggal di antara 18 Mei dan 23 Okt 2023 lewat "Lompat ke tanggal", atau tanggal yang potretnya sudah kamu
+kumpulkan. Di luar itu legenda menulis bahwa data opsi tidak ada dan chart tetap terbuka.
 
 Cara baca menurut teorinya (belum diuji di sini): net GEX positif berarti lindung nilai dealer melawan arah gerak
 (jual saat naik, beli saat turun) sehingga gerak cenderung teredam; net negatif berarti lindung nilai searah gerak
@@ -124,18 +163,35 @@ Yang perlu diketahui saat membaca chart:
 - **Kontrak yang sudah berakhir masih tercatat.** Di 21 potret arsip masih mencatat 42 baris kontrak pada atau
   sesudah jam kedaluwarsanya dengan gamma sangat besar. Sebelum dibuang, baris itu membuat total GEX sampai
   120 juta USDT dan net GEX sampai -77 juta. Hitungan sekarang membuangnya.
-- **Dua wall sering di strike yang sama.** Pada 53,8% potret, call wall dan put wall jatuh di strike yang sama,
-  yaitu strike terdekat dengan harga pada kedaluwarsa terdekat (gamma call dan put di strike yang sama memang
-  sama). Jarak median wall ke harga hanya 1,35% (call) dan 1,2% (put). Call wall di atas harga pada 74,5% potret,
-  put wall di bawah harga pada 62,9%. Jadi wall di sini lebih sering mengikuti harga daripada menjadi batas yang
-  jauh. Wall menurut open interest terbesar akan lebih jauh dan lebih jarang pindah (jarak median 10% untuk call,
-  4,6% untuk put), tetapi itu ukuran lain dan belum dipasang.
+
+## Kenapa wall menurut open interest
+
+Dua definisi diukur pada 3.489 potret arsip 2023. Ini ukuran bentuk data, bukan uji sinyal: tidak ada yang diuji
+terhadap gerak harga.
+
+| Ukuran | Wall menurut GEX terbesar (dibuang) | Wall menurut open interest terbesar (dipakai) |
+| --- | --- | --- |
+| Call wall dan put wall di strike yang sama | 53,8% potret | 15,9% potret |
+| Call wall pada atau di atas harga | 74,5% | 86,1% |
+| Put wall pada atau di bawah harga | 62,9% | 77,1% |
+| Jarak median ke harga (call, put) | 1,35%, 1,20% | 10,06%, 4,64% |
+| Wall berpindah dibanding potret sebelumnya (call, put) | 5,9%, 6,8% | 0,9%, 3,0% |
+
+Wall menurut GEX hampir selalu jatuh di strike terdekat dengan harga pada kedaluwarsa terdekat, karena gamma
+terbesar memang di sana; garisnya mengikuti harga dan pada separuh potret dua wall berimpit. Membatasi ke kontrak
+yang sisa umurnya lebih dari 24 atau 72 jam tidak memperbaikinya (berimpit 59,0% dan 56,8%). Wall menurut open
+interest lebih jarang pindah dan lebih sering berada di sisi yang diharapkan, jadi itulah yang dipasang.
+
+Batasannya: wall menurut open interest bisa jauh dari harga (put wall berjarak lebih dari 20% pada 14% potret,
+terjauh 55%), dan open interest tidak mengatakan siapa yang membeli dan siapa yang menjual. Apakah harga bereaksi
+di wall belum pernah diuji.
 
 ## Kode
 
-- `io/option_store.py`: `sync_gex` (unduh), `parse_eoh` (baca CSV), `gex_table` (rumus), `read_gex` dan
-  `read_contracts` (baca), `gex_summary` (ringkasan).
-- `scripts/sync_option_gex.py`: perintah unduh.
+- `io/option_store.py`: `sync_gex` (unduh arsip), `parse_eoh` (baca CSV), `gex_table` (rumus), `read_gex` dan
+  `read_contracts` (baca), `gex_summary` (ringkasan), `fetch_snapshot`, `append_snapshot`, `collect_snapshot`
+  (potret maju).
+- `scripts/sync_option_gex.py`: perintah unduh arsip. `scripts/collect_option_gex.py`: pengumpul potret maju.
 - `chart_indicators.py`: indikator `gex` dan `gex_walls`. `sim_view.build` menempelkan kolom GEX ke candle hanya
   bila salah satu indikator itu terpasang.
 - Tes: `_1_data_n_research/tests/test_option_store.py`, `_2_strategy/tests/test_chart_indicators.py`,

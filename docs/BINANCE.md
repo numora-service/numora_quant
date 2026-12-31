@@ -351,6 +351,26 @@ Profile membacanya tanpa perubahan.
   count_toptrader_long_short_ratio, sum_toptrader_long_short_ratio, count_long_short_ratio,
   sum_taker_long_short_vol_ratio`. Tidak ada kamus kolom resmi untuk arsip ini. Dapat diakses dari sandbox.
   Lihat [panduan open interest](DATA_OPEN_INTEREST.md).
+- Arti empat kolom rasio dicocokkan 31 Des 2026 dengan REST publik (jaringan pemilik, tanpa API key, hanya 30 hari
+  terakhir tersedia): `GET /futures/data/topLongShortAccountRatio`, `/futures/data/topLongShortPositionRatio`,
+  `/futures/data/globalLongShortAccountRatio`, `/futures/data/takerlongshortRatio` dengan `period=5m`. REST memberi
+  cap waktu awal jendela untuk rasio taker; arsip memberi cap waktu akhir jendela.
+
+## REST opsi untuk potret maju (diperiksa 31 Desember 2026)
+
+Publik, tanpa API key, basis `https://eapi.binance.com`
+([dokumentasi](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/rest-api/market-data)).
+Dari sandbox ditolak HTTP 451; bentuk jawaban diperiksa dari jaringan pemilik.
+
+- `GET /eapi/v1/exchangeInfo` (bobot 1): `optionSymbols[]` dengan `symbol` (`BTC-270101-51250-P`), `underlying`
+  (`BTCUSDT`), `side` (`CALL`/`PUT`), `strikePrice`, `unit` (1 untuk BTC), `expiryDate` (ms, tepat 08.00 UTC).
+  `rateLimits` melaporkan `REQUEST_WEIGHT` 400 per menit; halaman dokumentasi menulis 2400. Yang dipakai kode: 400.
+- `GET /eapi/v1/mark` (bobot 5): semua kontrak semua underlying; `markPrice`, `markIV`, `delta`, `gamma`, `vega`,
+  `theta`, `bidIV`, `askIV` sebagai teks (`bidIV` bisa `"-1.0"`). Tanpa cap waktu.
+- `GET /eapi/v1/openInterest?underlyingAsset=BTC&expiration=YYMMDD` (bobot 0): `symbol`, `sumOpenInterest`,
+  `sumOpenInterestUsd`, `timestamp` (teks, kelipatan 5 menit, sama untuk semua kontrak). Wajib satu tanggal
+  kedaluwarsa per panggilan. `sumOpenInterestUsd / sumOpenInterest` = harga indeks.
+- Tidak ada endpoint riwayat. Dipakai hanya oleh `io/option_store.fetch_snapshot`.
 
 ## Arsip opsi untuk gamma exposure (diperiksa 31 Desember 2026)
 
