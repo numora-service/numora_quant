@@ -2,7 +2,8 @@
 
 Tata letaknya meniru TradingView: tombol "Indikator" membuka daftar; indikator terpasang muncul di kiri atas chart
 dengan ikon mata (sembunyikan), gerigi (setting), dan silang (hapus); setting tampil sebagai panel mengambang di atas
-chart. Chart digambar `assets/numora_live_chart.js` (pustaka yang sama dengan halaman Execution).
+chart. Chart digambar `assets/numora_live_chart.js` (pustaka yang sama dengan halaman Execution). Tombol "Setting"
+membuka dock kaca enam kartu (`_sim_settings.py`) yang tata letaknya menyalin panel setting chart tab Research.
 
 Sub-tab ini penampil: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
 """
@@ -15,6 +16,7 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State
 
 from ._parts import BORDER, _card, _note, _row, _section, _table
+from ._sim_settings import settings_bar, settings_dock
 from ._sim_states import CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
 
 S = Sim_State
@@ -138,6 +140,7 @@ def _controls() -> rx.Component:
                 title="Volume Profile dan TPO untuk rentang yang kamu seret sendiri di chart",
                 on_click=S.toggle_range,
             ),
+            settings_bar(),
             rx.flex(
                 _icon_button("zoom-in", "Perbesar", rx.call_script(call.format("zoom", ", 0.7"))),
                 _icon_button("zoom-out", "Perkecil", rx.call_script(call.format("zoom", ", 1.4"))),
@@ -520,6 +523,13 @@ def _usage_card() -> rx.Component:
             "dasar kotaknya untuk memindahkan."
         ),
         _note(
+            "Tombol Setting membuka panel enam kartu seperti di tab Research: Footprint, TPO, Volume Profile, Volume "
+            "Delta (semuanya untuk profil tiap session di layar), CVD, dan Umum. Saklar berlaku seketika; angka "
+            "berlaku saat kotaknya ditinggalkan. Setting profil disimpan di browser lewat tombol Simpan di kartu "
+            "Umum. Indikator lain (EMA, RSI, CVD, skrip) bisa disimpan dengan nama di kartu Umum, lalu dimuat lagi "
+            "dengan mengeklik namanya."
+        ),
+        _note(
             "Pindah tanggal: klik tab tanggal di tepi bawah layar. Pilih tahun dan bulan di kiri, lalu klik tanggal "
             "di kanan atau candle di chart bulanan. Chart membuka session tanggal itu (08.00 sampai 08.00 WITA); "
             "beberapa tanggal yang dicentang dibuka sebagai satu rentang dari yang pertama sampai yang terakhir. "
@@ -552,6 +562,7 @@ def sim_tab() -> rx.Component:
         ),
         _usage_card(),
         _picker(),
+        settings_dock(),
         # Navigator tanggal kaca milik Research (tahun, bulan, chart bulanan, tanggal). Chartnya Plotly; chart
         # Simulasi tetap lightweight. Memilih tanggal membuka chart Simulasi di tanggal itu.
         date_navigator(on_pick=S.open_days),

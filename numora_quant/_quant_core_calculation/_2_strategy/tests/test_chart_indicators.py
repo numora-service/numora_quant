@@ -42,7 +42,8 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
     assert {"vp", "tpo", "range", "session", "delta", "volume", "aggression", "strategy"} <= set(ci.CATALOG)
     session, dragged = ci.get("session"), ci.get("range")
     assert session.kind == ci.KIND_SESSION and session.single and session.group == "Profil"
-    assert session.defaults() == dragged.defaults()  # angka yang sama dengan profil rentang
+    # angka yang sama dengan profil rentang, ditambah tick TPO sendiri (bawaannya = tick Volume Profile)
+    assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"]}
     assert "08.00 WITA" in session.use and "arah candle 1 menit" in session.limits
     assert session.label(session.defaults()) == "Profil session (tata letak Research) 200 tick · VA 70%"
 
@@ -240,3 +241,35 @@ def test_kit_scripts_join_the_catalog_under_their_own_group():
         SCRIPTS.clear()
         SCRIPTS.update(before)
         ci.CATALOG.pop("skrip_rsi", None)
+
+
+def test_cvd_adds_the_taker_delta_and_restarts_each_session_when_asked():
+    frame = bars(72)
+    delta = 2.0 * frame["taker_buy_base"] - frame["volume"]  # beli agresif - jual agresif
+    whole = ci.compute("cvd", frame, {"reset": False})["CVD"]
+    np.testing.assert_allclose(whole.to_numpy(), delta.cumsum().to_numpy())
+    daily = ci.compute("cvd", frame, ci.get("cvd").defaults())["CVD"]  # bawaan: mulai nol tiap session
+    assert daily.iloc[0] == pytest.approx(delta.iloc[0]) and daily.iloc[24] == pytest.approx(delta.iloc[24])
+    assert daily.iloc[47] == pytest.approx(delta.iloc[24:48].sum())
+    assert len(daily) == len(frame) and not daily.isna().any()
+
+    holes = frame.copy()
+    holes.loc[5, "taker_buy_base"] = np.nan  # candle tanpa angka taker tidak menggeser garis
+    patched = ci.compute("cvd", holes, {"reset": False})["CVD"]
+    assert patched.iloc[5] == pytest.approx(patched.iloc[4])
+
+    indicator = ci.get("cvd")
+    assert indicator.single and indicator.group == "Order flow" and indicator.defaults() == {"reset": True}
+    with pytest.raises(ci.IndicatorError, match="taker buy"):
+        ci.compute("cvd", frame.drop(columns=["taker_buy_base"]), indicator.defaults())
+
+
+def test_session_profile_has_its_own_tpo_tick_and_profile_keys_name_every_profile():
+    session = ci.get("session")
+    assert session.clean({"tpo_ticks": "50"})["tpo_ticks"] == 50
+    assert session.clean(None)["tpo_ticks"] == session.clean(None)["ticks_per_row"]
+    with pytest.raises(ci.IndicatorError, match="antara"):
+        session.clean({"tpo_ticks": 0})
+    assert "tpo_ticks" not in ci.get("range").defaults()  # profil rentang tetap satu tick
+    assert ci.PROFILE_KEYS == ("vp", "tpo", "range", "session")
+    assert all(ci.get(key).kind != ci.KIND_LINES for key in ci.PROFILE_KEYS)

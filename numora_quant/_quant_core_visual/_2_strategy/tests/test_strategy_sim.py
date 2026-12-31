@@ -11,6 +11,7 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import archive
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_presets as presets
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests._helpers import (
@@ -46,12 +47,13 @@ def disk(tmp_path_factory):
 
 
 @pytest.fixture
-def state(disk, monkeypatch):
+def state(disk, monkeypatch, tmp_path):
     store, runs, records = disk
     sim.clear_cache()
     monkeypatch.setattr(stv, "read_records", lambda: list(records))
     monkeypatch.setattr(archive, "DEFAULT_RUNS_ROOT", runs)
     monkeypatch.setattr(sim, "DEFAULT_DATA_DIR", store)
+    monkeypatch.setattr(presets, "DEFAULT_PATH", tmp_path / "settings" / "sim_indicator_sets.json")
     obj = Sim_State(_reflex_internal_init=True)
     obj._bars = 60
     obj.Bars_Text = "60"
@@ -396,8 +398,168 @@ def test_tab_builds_with_at_most_six_cards_and_the_hidden_range_button():
         "Zoom roda mouse",
         "Kegunaan, cara baca, batasan",
         "Trade di layar",
+        "numora-sim-settings-dock",
+        "Setting",
     ):
         assert needle in text, needle
     for title in ("Chart simulasi", "Trade terpilih dan layar"):
         assert title in text, title
     assert sim.NO_FOOTPRINT[:30] in text
+
+
+def session(state):
+    return next(item for item in state._active if item["key"] == "session")
+
+
+def test_settings_dock_switches_and_numbers_change_the_session_profile(state):
+    state.open()
+    assert not state.Dock_Open and state.Badges == ["VP", "Delta"] and state.Profile["tpo_ticks"] == "200"
+    state.edit(state._active[0]["id"])  # panel mengambang terbuka
+    state.toggle_dock()
+    assert state.Dock_Open and state.Edit_Id == ""  # dock dan panel mengambang tidak bertumpuk
+    assert state.Profile["vp"] == "1" and state.Profile["tpo"] == "0" and state.Profile["ticks_per_row"] == "200"
+
+    assert state.set_profile_switch("tpo", True) is not None
+    assert session(state)["params"]["tpo"] is True and state.Profile["tpo"] == "1" and "TPO" in state.Badges
+    assert state.set_profile_number("tpo_ticks", "50") is not None
+    assert session(state)["params"]["tpo_ticks"] == 50 and state.Profile["tpo_ticks"] == "50"
+    assert state.set_profile_number("tpo_ticks", "50") is None  # tidak berubah: chart tidak disusun ulang
+
+    rev = state.Profile_Rev
+    assert state.set_profile_number("ticks_per_row", "0") is None
+    assert "antara" in state.Profile_Error and state.Profile_Rev == rev + 1  # kotak isian kembali ke nilai berlaku
+    assert session(state)["params"]["ticks_per_row"] == 200 and state.Profile["ticks_per_row"] == "200"
+    assert state.set_profile_number("va_percent", "68") is not None and not state.Profile_Error
+    assert session(state)["params"]["va_percent"] == 68
+
+    state.set_profile_switch("fp_session", True)
+    assert "Footprint" in state.Badges
+    state.set_profile_switch("vp", False)
+    state.set_profile_switch("delta", False)
+    assert state.Badges == ["Footprint", "TPO"]
+    state.toggle_dock()
+    assert not state.Dock_Open
+
+
+def test_dock_puts_back_a_hidden_or_removed_session_profile(state):
+    state.open()
+    item = session(state)
+    state.toggle(item["id"])
+    assert state.Badges == []  # profil disembunyikan: tidak ada lencana
+    state.set_profile_switch("levels", False)
+    assert session(state)["visible"] is True and session(state)["params"]["levels"] is False
+    state.remove(item["id"])
+    assert "session" not in keys(state) and state.Badges == []
+    state.set_profile_switch("tpo", True)
+    assert keys(state).count("session") == 1 and session(state)["params"]["tpo"] is True
+    assert session(state)["params"]["levels"] is True  # profil yang dipasang lagi mulai dari bawaan
+
+
+def test_gear_of_the_session_profile_opens_the_dock(state):
+    state.open()
+    state.edit(session(state)["id"])
+    assert state.Dock_Open and state.Edit_Id == "" and not state.Edit_Fields
+    state.edit(state._active[0]["id"])  # indikator lain tetap memakai panel mengambang
+    assert state.Edit_Id == state._active[0]["id"]
+
+
+def test_profile_is_saved_in_the_browser_and_used_when_the_tab_opens(state):
+    state.open()
+    state.set_profile_number("ticks_per_row", "100")
+    assert state.Saved_Profile == ""  # belum disimpan
+    state.save_profile()
+    assert json.loads(state.Saved_Profile)["ticks_per_row"] == 100 and "tersimpan" in state.Profile_Notice
+
+    again = Sim_State(_reflex_internal_init=True)
+    again.Saved_Profile = state.Saved_Profile
+    again.open()
+    assert session(again)["params"]["ticks_per_row"] == 100 and again.Profile["ticks_per_row"] == "100"
+
+    broken = Sim_State(_reflex_internal_init=True)
+    broken.Saved_Profile = json.dumps({"ticks_per_row": 0})  # simpanan yang tidak lagi sah diabaikan
+    broken.open()
+    assert session(broken)["params"]["ticks_per_row"] == 200
+    garbage = Sim_State(_reflex_internal_init=True)
+    garbage.Saved_Profile = "{bukan json"
+    garbage.open()
+    assert session(garbage)["params"]["ticks_per_row"] == 200 and not garbage.Error
+
+    rev = state.Profile_Rev
+    assert state.reset_profile() is not None
+    assert state.Saved_Profile == "" and state.Profile_Rev == rev + 1 and "bawaan" in state.Profile_Notice
+    assert session(state)["params"] == sim.new_item("session", [])["params"]
+
+
+def test_auto_save_writes_every_profile_change(state):
+    state.open()
+    state.set_profile_number("ticks_per_row", "100")
+    state.set_auto_save(True)
+    assert state.Auto_Save == "True" and json.loads(state.Saved_Profile)["ticks_per_row"] == 100
+    state.set_profile_switch("tpo", True)
+    assert json.loads(state.Saved_Profile)["tpo"] is True
+    state.set_auto_save(False)
+    state.set_profile_switch("tpo", False)
+    assert state.Auto_Save == "False" and json.loads(state.Saved_Profile)["tpo"] is True  # tidak lagi diikuti
+
+
+def test_cvd_switches_add_hide_and_change_the_reset(state):
+    state.open()
+    assert not state.Cvd_On and state.Cvd_Reset and state.set_cvd(False) is None and "cvd" not in keys(state)
+    assert state.set_cvd(True) is not None
+    assert keys(state)[-1] == "cvd" and state.Cvd_On and state.Badges[-1] == "CVD"
+    assert state._active[-1]["params"]["reset"] is True and state.Legend[-1]["title"].startswith("CVD")
+    assert state.set_cvd_reset(False) is not None
+    assert state._active[-1]["params"]["reset"] is False and not state.Cvd_Reset and keys(state).count("cvd") == 1
+    state.set_cvd(False)
+    assert state._active[-1]["visible"] is False and not state.Cvd_On and "CVD" not in state.Badges
+    assert state._active[-1]["params"]["reset"] is False  # angka tidak hilang saat disembunyikan
+    state.set_cvd(True)
+    assert state.Cvd_On and keys(state).count("cvd") == 1
+    state.remove(state._active[-1]["id"])
+    state.set_cvd_reset(False)  # belum terpasang: dipasang sekalian
+    assert keys(state)[-1] == "cvd" and state._active[-1]["params"]["reset"] is False and state.Cvd_On
+
+
+def test_named_indicator_sets_are_saved_loaded_and_deleted(state):
+    state.open()
+    assert state.Sets == []
+    state.save_set()
+    assert "Isi nama" in state.Set_Error and state.Sets == []
+    state.add("ema")
+    state.set_cvd(True)
+    state.set_set_name("  EMA dan CVD ")
+    state.save_set()
+    assert state.Sets == ["EMA dan CVD"] and not state.Set_Error and state.Set_Name == ""
+    assert "tersimpan" in state.Set_Notice and presets.DEFAULT_PATH.exists()
+
+    for item in list(state._active):
+        if item["key"] in {"ema", "cvd"}:
+            state.remove(item["id"])
+    state.add("rsi")
+    state.set_profile_switch("tpo", True)
+    assert state.load_set("EMA dan CVD") is not None
+    assert keys(state) == ["session", "volume", "ema", "cvd"]  # RSI diganti; profil session tetap
+    assert session(state)["params"]["tpo"] is True and state.Edit_Id == "" and state.Cvd_On
+    assert "dimuat" in state.Set_Notice and not state.Set_Error
+    assert [row["id"] for row in state.Legend] == [item["id"] for item in state._active]
+
+    other = Sim_State(_reflex_internal_init=True)
+    other.open()
+    assert other.Sets == ["EMA dan CVD"]  # berkasnya dibaca lagi saat sub-tab dibuka
+
+    state.delete_set("EMA dan CVD")
+    assert state.Sets == [] and "dihapus" in state.Set_Notice
+    assert state.load_set("EMA dan CVD") is None and "sudah tidak ada" in state.Set_Error
+
+
+def test_a_broken_set_file_is_reported_and_the_chart_still_opens(state):
+    presets.DEFAULT_PATH.parent.mkdir(parents=True)
+    presets.DEFAULT_PATH.write_text("{bukan json", encoding="utf-8")
+    assert state.open() is not None and not state.Error
+    assert state.Sets == [] and "tidak terbaca" in state.Set_Error
+    state.add("ema")
+    state.set_set_name("x")
+    state.save_set()
+    assert "tidak terbaca" in state.Set_Error and state.Sets == []
+    state.delete_set("x")
+    assert "tidak terbaca" in state.Set_Error

@@ -4,6 +4,10 @@ Sub-tab ini PENAMPIL. Ia tidak menjalankan strategi dan tidak menulis ke test tr
 `sim_view` (trade arsip + candle store). Tidak ada rumus di sini: state hanya menyimpan pilihan pemilik (catatan,
 nomor trade, jumlah candle, indikator terpasang) lalu mengirim hasil `sim_view.build` ke chart.
 
+Panel Setting (dock kaca, tata letak panel setting tab Research) mengatur profil session: Footprint, TPO, Volume
+Profile, Volume Delta, ditambah CVD. Seperti di Research, setting profil disimpan di browser (tombol Simpan atau
+Simpan otomatis). Indikator lain (EMA, RSI, skrip, CVD, ...) disimpan sebagai setting BERNAMA lewat `sim_presets`.
+
 Alur profil rentang: tombol "Profil rentang" menyalakan alat di chart (`NumoraLive.setTool`). Setelah pemilik
 selesai menyeret, chart mengeklik tombol tersembunyi ber-id `<chart>-range-event`; state lalu mengambil rentangnya
 (`NumoraLive.takeRange`), menyimpannya sebagai indikator terpasang, dan mengirim ulang chart dengan profil baru.
@@ -17,6 +21,7 @@ from typing import Any
 import reflex as rx
 
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_presets as presets
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
@@ -26,6 +31,15 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 CHART_ID = "numora-sim-chart"
 RANGE_EVENT_ID = f"{CHART_ID}-range-event"
 RANGE_KEY = "range"
+SESSION_KEY = "session"
+CVD_KEY = "cvd"
+# Lencana di samping tombol Setting: (teks, saklar profil session yang menyalakannya).
+BADGES = (
+    ("Footprint", ("fp_segment", "fp_session")),
+    ("TPO", ("tpo",)),
+    ("VP", ("vp",)),
+    ("Delta", ("delta",)),
+)
 TOOL_RANGE = "range"
 WAIT_TRIES = 60  # x 100 ms: menunggu pustaka chart selesai dimuat setelah sub-tab dibuka
 
@@ -89,6 +103,22 @@ class Sim_State(rx.State):
     Edit_Fields: list[dict[str, str]] = []
     Edit_Error: str = ""
 
+    # Panel Setting (dock): angka profil session sebagai teks (saklar "1" atau "0"), CVD, dan setting bernama.
+    Dock_Open: bool = False
+    Profile: dict[str, str] = {}
+    Profile_Rev: int = 0  # dinaikkan saat sebuah angka ditolak, supaya kotak isiannya kembali ke nilai yang berlaku
+    Profile_Error: str = ""
+    Profile_Notice: str = ""
+    Badges: list[str] = []
+    Cvd_On: bool = False
+    Cvd_Reset: bool = True
+    Saved_Profile: str = rx.LocalStorage("", name="numora_sim_profile_v1")
+    Auto_Save: str = rx.LocalStorage("False", name="numora_sim_profile_autosave")
+    Sets: list[str] = []
+    Set_Name: str = ""
+    Set_Error: str = ""
+    Set_Notice: str = ""
+
     _records: list[dict[str, Any]] = []
     _ids: dict[str, str] = {}  # teks pilihan -> nomor catatan
     _strategies: dict[str, str] = {}  # teks pilihan -> nama strategi
@@ -121,6 +151,34 @@ class Sim_State(rx.State):
         self.Edit_Fields = sim.edit_fields(item)
         self.Edit_Error = ""
 
+    def _item(self, key: str) -> dict[str, Any] | None:
+        """Indikator terpasang pertama dengan kunci `key`."""
+        return next((item for item in self._active if item["key"] == key), None)
+
+    def _sync_dock(self) -> None:
+        """Isi panel Setting dari indikator terpasang, supaya panel dan chart selalu menunjukkan hal yang sama."""
+        session = self._item(SESSION_KEY)
+        params = session["params"] if session is not None else ci.get(SESSION_KEY).defaults()
+        self.Profile = {row["key"]: row["value"] for row in sim.edit_fields({"key": SESSION_KEY, "params": params})}
+        shown = session is not None and bool(session.get("visible", True))
+        badges = [text for text, names in BADGES if shown and any(self.Profile.get(name) == "1" for name in names)]
+        cvd = self._item(CVD_KEY)
+        self.Cvd_On = cvd is not None and bool(cvd.get("visible", True))
+        self.Cvd_Reset = bool(cvd["params"].get("reset", True)) if cvd is not None else True
+        self.Badges = [*badges, "CVD"] if self.Cvd_On else badges
+
+    def _load_profile(self) -> None:
+        """Pakai setting profil yang tersimpan di browser (bila ada dan masih sah) untuk profil session."""
+        session = self._item(SESSION_KEY)
+        if session is None or not self.Saved_Profile:
+            return
+        try:
+            data = json.loads(self.Saved_Profile)
+            params = ci.get(SESSION_KEY).clean(data if isinstance(data, dict) else {})
+        except (ValueError, ci.IndicatorError):
+            return  # simpanan lama yang tidak lagi sah diabaikan; bawaan dipakai
+        self._active = [{**item, "params": params} if item["id"] == session["id"] else item for item in self._active]
+
     def _empty(self, message: str) -> None:
         self.Error, self.Busy = message, False
         self.Head, self.Legend, self.Rows, self.Notes, self.Total = {}, [], [], [], 0
@@ -128,6 +186,7 @@ class Sim_State(rx.State):
     def _draw(self):
         """Susun layar dari pilihan sekarang dan kirim ke chart. Pesan salah ditulis ke `Error`; chart lama tetap."""
         self.Busy = False
+        self._sync_dock()
         run_id = self._ids.get(self.Run)
         if run_id is None:
             self._empty(
@@ -204,6 +263,7 @@ class Sim_State(rx.State):
             self.Trade_No, self._started = 1, False
         if not self._started and self.Run:
             self._active = sim.default_active(self._strategies[self.Run])
+            self._load_profile()
             self._started = True
         return True
 
@@ -213,6 +273,10 @@ class Sim_State(rx.State):
         """Sub-tab dibuka (kotak chart baru terpasang): baca catatan lalu gambar."""
         readable = self._read()
         self._list()
+        try:
+            self.Sets, self.Set_Error = presets.names(), ""
+        except presets.PresetError as exc:
+            self.Sets, self.Set_Error = [], str(exc)
         return self._draw() if readable else None  # pesan tracker rusak tidak ditimpa
 
     @rx.event
@@ -372,7 +436,12 @@ class Sim_State(rx.State):
 
     @rx.event
     def edit(self, item_id: str):
-        """Ikon gerigi: buka atau tutup panel setting indikator itu."""
+        """Ikon gerigi: buka atau tutup panel setting indikator itu. Profil session memakai panel Setting (dock)."""
+        item = next((row for row in self._active if row["id"] == item_id), None)
+        if item is not None and item["key"] == SESSION_KEY:
+            self._edit("")
+            self.Dock_Open, self.Profile_Error, self.Profile_Notice = True, "", ""
+            return
         self._edit("" if self.Edit_Id == item_id else item_id)
 
     @rx.event
@@ -407,6 +476,153 @@ class Sim_State(rx.State):
     def reset_edit(self):
         """Tombol Bawaan: kembalikan semua angka indikator ini ke nilai bawaan."""
         return self._apply({})
+
+    # ------------------------------------------------------------------ kejadian: panel Setting (dock)
+    @rx.event
+    def toggle_dock(self):
+        """Tombol Setting: buka atau tutup dock. Panel setting mengambang ditutup supaya tidak bertumpuk."""
+        self.Dock_Open = not self.Dock_Open
+        self.Profile_Error, self.Profile_Notice, self.Set_Error, self.Set_Notice = "", "", "", ""
+        if self.Dock_Open:
+            self._edit("")
+            self._sync_dock()
+
+    def _set_profile(self, key: str, value: Any):
+        """Ganti satu angka profil session lalu gambar ulang. Profil yang terhapus atau tersembunyi dipasang lagi."""
+        session = self._item(SESSION_KEY)
+        current = session["params"] if session is not None else ci.get(SESSION_KEY).defaults()
+        try:
+            params = ci.get(SESSION_KEY).clean({**current, key: value})
+            if session is None:
+                self._active = [*self._active, sim.new_item(SESSION_KEY, self._active, params)]
+            else:
+                self._active = [
+                    {**item, "params": params, "visible": True} if item["id"] == session["id"] else item
+                    for item in self._active
+                ]
+        except ci.IndicatorError as exc:
+            self.Profile_Error, self.Profile_Notice = str(exc), ""
+            self.Profile_Rev += 1
+            return None
+        self.Profile_Error, self.Profile_Notice = "", ""
+        if self.Auto_Save == "True":
+            self.Saved_Profile = json.dumps(params)
+        self._list()
+        return self._draw()
+
+    @rx.event
+    def set_profile_switch(self, key: str, value: bool):
+        """Saklar di dock (Show Segment, Show Session, garis level)."""
+        return self._set_profile(key, bool(value))
+
+    @rx.event
+    def set_profile_number(self, key: str, value: str):
+        """Angka di dock, diterapkan saat kotaknya ditinggalkan. Yang di luar batas ditolak dengan pesan."""
+        if str(value).strip() == self.Profile.get(key, "") and self._item(SESSION_KEY) is not None:
+            return None  # tidak berubah: chart tidak perlu disusun ulang
+        return self._set_profile(key, str(value))
+
+    @rx.event
+    def save_profile(self):
+        """Tombol Simpan: setting profil session disimpan di browser dan dipakai lagi saat sub-tab dibuka."""
+        session = self._item(SESSION_KEY)
+        params = session["params"] if session is not None else ci.get(SESSION_KEY).defaults()
+        self.Saved_Profile = json.dumps(params)
+        self.Profile_Error, self.Profile_Notice = "", "Setting profil tersimpan di browser."
+
+    @rx.event
+    def reset_profile(self):
+        """Tombol Reset: hapus simpanan dan kembalikan profil session ke angka bawaan."""
+        self.Saved_Profile = ""
+        session = self._item(SESSION_KEY)
+        params = ci.get(SESSION_KEY).defaults()
+        if session is None:
+            self._active = [*self._active, sim.new_item(SESSION_KEY, self._active, params)]
+        else:
+            self._active = [
+                {**item, "params": params, "visible": True} if item["id"] == session["id"] else item
+                for item in self._active
+            ]
+        self.Profile_Rev += 1
+        self.Profile_Error, self.Profile_Notice = "", "Setting profil dikembalikan ke bawaan."
+        self._list()
+        return self._draw()
+
+    @rx.event
+    def set_auto_save(self, value: bool):
+        """Simpan otomatis: tiap perubahan setting profil langsung disimpan di browser."""
+        self.Auto_Save = "True" if value else "False"
+        if value:
+            session = self._item(SESSION_KEY)
+            params = session["params"] if session is not None else ci.get(SESSION_KEY).defaults()
+            self.Saved_Profile = json.dumps(params)
+            self.Profile_Notice = "Simpan otomatis menyala: setting profil tersimpan di browser."
+
+    def _set_cvd(self, visible: bool, reset: bool):
+        cvd = self._item(CVD_KEY)
+        try:
+            if cvd is None:
+                item = sim.new_item(CVD_KEY, self._active, {"reset": reset})
+                self._active = [*self._active, {**item, "visible": visible}]
+            else:
+                self._active = [{**row, "visible": visible} if row["id"] == cvd["id"] else row for row in self._active]
+                self._active = sim.with_params(self._active, cvd["id"], {"reset": reset})
+        except ci.IndicatorError as exc:
+            self.Profile_Error = str(exc)
+            return None
+        self._list()
+        return self._draw()
+
+    @rx.event
+    def set_cvd(self, value: bool):
+        """Saklar Tampilkan CVD: pasang (atau tampilkan lagi) garis CVD di panel bawah; mati = disembunyikan."""
+        if not value and self._item(CVD_KEY) is None:
+            return None
+        return self._set_cvd(bool(value), self.Cvd_Reset)
+
+    @rx.event
+    def set_cvd_reset(self, value: bool):
+        """Saklar Reset per session. CVD yang belum terpasang dipasang sekalian."""
+        return self._set_cvd(True, bool(value))
+
+    # ------------------------------------------------------------------ kejadian: setting indikator bernama
+    @rx.event
+    def set_set_name(self, value: str):
+        self.Set_Name = value
+
+    @rx.event
+    def save_set(self):
+        """Simpan indikator terpasang (selain profil dan garis strategi) dengan nama yang diisi."""
+        try:
+            self.Sets = presets.save_set(self.Set_Name, self._active)
+        except presets.PresetError as exc:
+            self.Set_Error, self.Set_Notice = str(exc), ""
+            return
+        saved = presets.clean_name(self.Set_Name)
+        self.Set_Error, self.Set_Notice, self.Set_Name = "", f"Setting '{saved}' tersimpan.", ""
+
+    @rx.event
+    def load_set(self, name: str):
+        """Klik nama setting: indikator selain profil diganti isi setting itu, lalu chart digambar ulang."""
+        try:
+            self._active, notes = presets.apply_set(name, self._active)
+        except presets.PresetError as exc:
+            self.Set_Error, self.Set_Notice = str(exc), ""
+            return None
+        self.Set_Error = " ".join(notes)
+        self.Set_Notice = f"Setting '{name}' dimuat."
+        self._edit("")
+        self._list()
+        return self._draw()
+
+    @rx.event
+    def delete_set(self, name: str):
+        try:
+            self.Sets = presets.delete_set(name)
+        except presets.PresetError as exc:
+            self.Set_Error, self.Set_Notice = str(exc), ""
+            return
+        self.Set_Error, self.Set_Notice = "", f"Setting '{name}' dihapus."
 
     # ------------------------------------------------------------------ kejadian: profil rentang
     def _tool(self, name: str):
