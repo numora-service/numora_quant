@@ -52,6 +52,61 @@ Hal yang perlu diketahui:
 - Tanggal yang menyentuh holdout (1 Mei–25 Des 2026) ditolak. Lihat bagian holdout di bawah.
 - Daftar lengkap argumen: `python scripts/run_backtest.py --help`.
 
+## Menjalankan dari aplikasi: halaman Backtesting & Optimization
+
+Halaman `/terminal/backtest_n_optimize` menjalankan mesin yang sama dengan `scripts/run_backtest.py`, lewat
+klik. Tab Backtest = satu susunan parameter. Tab Optimize = walk-forward dengan grid parameter. Isian kedua tab
+sama dan tidak hilang saat pindah tab.
+
+Kartunya enam:
+
+| Kartu | Isinya |
+|---|---|
+| Pengujian | Strategi, simbol, pasar, timeframe dalam menit (angka bebas), tanggal, hipotesis, keluarga hipotesis |
+| Setting | Sub-tab Parameter, Risiko (ekuitas, biaya, slippage, aturan risiko), Funding, Bursa (aturan ukuran order), dan Lipatan (hanya di tab Optimize) |
+| Jalankan | Periksa isian, ringkasan, perintah terminal yang setara, centang paham, tombol jalankan |
+| Hasil | Putusan checklist, angka utama, enam syarat checklist, tombol "Pakai isian ini" |
+| Rincian | Kurva modal, tabel lipatan walk-forward, laporan teks lengkap |
+| Riwayat pengujian | Backtest dan walk-forward yang sudah dicatat, terbaru di atas, tombol Lihat |
+
+Urutan pakai:
+
+1. Isi kartu Pengujian. Hipotesis wajib (paling sedikit 15 huruf) dan ditulis sebelum melihat hasil.
+2. Di tab Optimize, isi kolom "Nilai yang dicoba" di sub-tab Parameter, dipisah koma (misalnya `20,55`).
+   Paling sedikit satu parameter harus punya dua nilai. Kotak "Nilai" yang kosong memakai bawaan strategi.
+3. Klik "Periksa isian". Langkah ini tidak membaca candle dan tidak mencatat apa pun. Yang tampil: ringkasan,
+   peringatan, jumlah kombinasi dan lipatan, serta perintah terminal yang setara.
+4. Centang tanda paham, lalu klik tombol jalankan. Mengubah isian apa pun membatalkan pemeriksaan dan centang.
+5. Hasil tampil sesudah selesai. Di sandbox, backtest satu tahun 60 menit selesai dalam beberapa detik dan
+   walk-forward tiga tahun dengan 4 kombinasi sekitar 12 detik; di mesin lain bisa berbeda.
+
+Yang perlu diketahui:
+
+- Setiap klik jalankan menambah SATU catatan ke `research/test_tracker.jsonl` dan satu map arsip
+  `research/runs/<ID>/`, dan hitungan pengujian naik. Tidak ada pilihan mencoba tanpa mencatat. Kedua berkas
+  itu dilacak git: sesudah menguji, commit keduanya (`git add research && git commit`).
+- Hanya satu pengujian berjalan pada satu waktu. Klik kedua saat masih berjalan ditolak.
+- Aturan bursa (kelipatan jumlah, jumlah paling kecil, nilai order paling kecil) wajib diisi. Isian awalnya
+  disalin dari catatan terakhir di tracker yang menyimpan aturan bursa, dan sumbernya ditulis di sub-tab Bursa.
+  Angkanya tidak ditulis tetap di kode; ambil yang terbaru dengan `python scripts/risk_check.py`.
+- Funding "Riwayat Binance" butuh `python scripts/sync_funding.py` dijalankan lebih dulu. Bila riwayatnya
+  tidak ada, pengujian berhenti dengan pesan; funding tidak diam-diam dianggap nol.
+- "Pakai isian ini" dan tombol Lihat di Riwayat tidak menjalankan apa pun. "Pakai isian ini" menyalin susunan
+  sebuah catatan ke isian dan mengosongkan hipotesis, karena pengujian baru butuh hipotesis baru.
+- Catatan yang menyentuh holdout ikut terdaftar di Riwayat tetapi angkanya tidak ditampilkan.
+
+Yang sengaja tidak bisa dilakukan dari halaman:
+
+- Membuka holdout. Tanggal akhir paling jauh 2026-04-30; rentang yang menyentuh 1 Mei–25 Des 2026 ditolak saat
+  diperiksa. Pembukaan holdout tetap hanya lewat terminal dengan `--open-holdout` dan izin pemilik.
+- `--rearchive`, `--no-archive`, dan `--out`.
+- Mengirim order. Halaman ini hanya membaca candle tersimpan.
+
+Kode: `_3_backtest_n_optimizing/run_form.py` (pemeriksaan isian dan penyusunan argumen untuk `cli.main`,
+logika murni), `strategy_view.record_view` dan `run_rows`, `risk_view.record_equity_chart`; tampilan di
+`_quant_core_visual/_3_backtest_n_optimizing/`. Tes: `tests/test_run_form.py` dan
+`_quant_core_visual/_3_backtest_n_optimizing/tests/test_backtest_state.py`.
+
 ## Aturan mesin backtest
 
 1. Keputusan diambil saat candle tutup. Order terisi di harga buka candle berikutnya.

@@ -2675,6 +2675,44 @@ Hanya tampilan; tidak ada strategi yang dijalankan, hitungan pengujian tetap 2.6
 - Dicek di browser: OHLC berwarna, baris indikator pendek, baris gamma tanpa data berwarna oranye, lipatan
   menulis "4 indikator". Yang tidak dicek: candle merah lewat gerak kursor (hanya logika dan candle terakhir).
 
+## Halaman Backtesting & Optimization (1 Jan 2027 dini hari)
+
+Cabang `feat/backtest-page`, dibuat dari `fix/sim-legend-tidy` (merge sesudah PR legenda). Permintaan pemilik:
+"langsung lanjut bagian backtesting dan optimization". Sebelumnya halaman ini kerangka kosong; mesinnya
+(`cli.main`, `runner`, `walkforward`, `tracker`, `archive`, `report`) sudah ada sejak M4 dan TIDAK diubah.
+
+- `_3_backtest_n_optimizing/run_form.py` (baru, logika murni): isian awal, pemeriksaan isian, penyusunan
+  argumen untuk `cli.main`, dan `run` yang memanggil `cli.main` di bawah satu kunci. Halaman tidak punya jalur
+  hitung sendiri, jadi angka di halaman sama dengan angka skrip. `Plan.command` = perintah terminal yang setara.
+- `strategy_view.record_view` dan `run_rows` (baru): hasil satu catatan dan daftar riwayat. Catatan yang
+  menyentuh holdout tidak pernah menampilkan angka. `risk_view.record_equity_chart` dipisah dari `equity_chart`.
+- `_quant_core_visual/_3_backtest_n_optimizing/`: `Backtest_State` dan enam kartu (Pengujian, Setting dengan
+  sub-tab, Jalankan, Hasil, Rincian, Riwayat pengujian). Tab Backtest dan Optimize berbagi isian.
+- Gerbang tombol: jalankan hanya hidup sesudah "Periksa isian" lulus untuk mode itu DAN tanda paham dicentang;
+  mengubah isian membatalkan keduanya. Satu klik = satu catatan tracker + satu arsip.
+- Yang tidak bisa dari halaman: membuka holdout, `--rearchive`, `--no-archive`, `--out`, mengirim order.
+- Tes: `tests/test_run_form.py` (42) dan `test_backtest_state.py` (10), semuanya pada store, tracker, dan arsip
+  sementara; tracker proyek tidak disentuh.
+- Dicek di browser (kedua tab): pesan hipotesis kosong, ringkasan dan perintah setara, tombol mati sebelum
+  centang, status berjalan, hasil + checklist + kurva modal + laporan teks, grid 2x2 = 4 kombinasi dan 8 lipatan,
+  PBO dan tabel lipatan, Lihat dan "Pakai isian ini" dari Riwayat, lima sub-tab Setting tanpa meluber, rentang
+  holdout ditolak di layar. Tidak dicek di layar: mengganti strategi lewat pilihan, pasar spot, funding tetap,
+  dan kegagalan karena riwayat funding tidak ada (keempatnya hanya lewat tes).
+
+### Pengujian sandbox yang dibuang (diungkap apa adanya)
+
+Untuk memeriksa halaman, lima pengujian dijalankan di sandbox lalu `research/` dikembalikan lewat git, sehingga
+TIDAK masuk tracker. Semuanya `donchian_breakout` BTCUSDT futures 60 menit, bukan pencarian strategi:
+
+| Pengujian | Berapa kali | Trade | Biaya | Hasil bersih | Putusan |
+|---|---|---|---|---|---|
+| Backtest 2024, tanpa funding | 1 | 263 | 1.230,62 USDT | -3,73% | BELUM LAYAK |
+| Backtest 2024, funding historis | 2 (modul, halaman) | 263 | 1.293,53 USDT | -4,40% (drawdown 9,33%, p 0,6084) | BELUM LAYAK |
+| Walk-forward 2022–2024, grid `entry_period` 20/55 x `atr_mult` 2/3 | 2 (modul, halaman) | 345 | 2.045,35 USDT | +12,20% (drawdown 13,77%, p 0,2344, terkoreksi 1,0000, PBO 0,34, 1 dari 2 periode positif) | BELUM LAYAK |
+
+Hitungan resmi tetap 2.646 (25 catatan). Pertanyaan ke pemilik: apakah lima pengujian ini mau ikut dihitung.
+Bila ya, hitungannya ditambah lewat catatan tracker di sesi berikutnya. Holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2794,6 +2832,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   Hitungan tetap 2.646. Holdout tidak dibuka; catatan dan candle di holdout tidak dibaca oleh sub-tab ini.
 - Kit skrip indikator (31 Des 2026 pagi): skrip hanya menggambar di chart Simulasi, bukan pengujian. Tidak ada
   strategi yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka.
+- Halaman Backtesting & Optimization (1 Jan 2027 dini hari): lima pengujian `donchian_breakout` dijalankan di
+  sandbox untuk memeriksa halaman lalu dibuang (rinciannya di bagian halaman itu). Tracker tidak berubah;
+  hitungan tetap 2.646 sampai pemilik memutuskan apakah lima pengujian itu dihitung. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -3170,3 +3211,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 44. Legenda dirapikan (1 Jan 2027): pemilik menjalankan `python scripts/sync_option_gex.py` di Mac lalu membuka
    lagi 18 Mei 2023 untuk memastikan gamma tampil. Tawaran yang belum dikerjakan: tombol unduh arsip opsi di tab
    Data (sekarang hanya skrip), dan gamma di tab Research.
+45. Halaman Backtesting & Optimization (1 Jan 2027): pemilik me-merge PR legenda lalu PR ini, menarik `main`,
+   membuka halaman, dan menjalankan satu backtest pendek. Sesudah menguji di Mac, `research/test_tracker.jsonl`
+   dan `research/runs/` berubah dan perlu di-commit. Pertanyaan: (a) lima pengujian sandbox yang dibuang mau
+   dihitung atau tidak; (b) apakah perlu tombol batal untuk pengujian yang sedang berjalan; (c) apakah perlu
+   memilih beberapa strategi sekaligus. Tawaran lama tetap: tombol unduh arsip opsi di tab Data, gamma di Research.

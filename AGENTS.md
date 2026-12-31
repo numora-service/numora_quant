@@ -134,6 +134,11 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
 - Strategi baru didaftarkan di `_2_strategy/strategies/` mengikuti kontrak sinyal di `base.py`: sinyal di
   baris t hanya boleh memakai data sampai tutup candle t; eksekusi paling cepat di harga buka candle t+1.
   Panduan lengkap: `docs/BACKTEST.md`.
+- Halaman Backtesting & Optimization (`_quant_core_visual/_3_backtest_n_optimizing/`) tidak punya jalur hitung
+  sendiri: `run_form.build_plan` menyusun argumen dan `run_form.run` memanggil `cli.main`. Setiap klik jalankan
+  menambah satu catatan tracker dan satu arsip. Jangan menambah cara membuka holdout, `--rearchive`, atau
+  `--no-archive` dari halaman, dan jangan melonggarkan gerbang "Periksa isian" + tanda paham. Tes halaman ini
+  wajib memakai tracker dan arsip sementara, bukan `research/`.
 - Live engine (`_4_execution_n_paper_trade/engine.py`) memanggil fungsi strategi yang sama pada riwayat candle
   yang sudah tutup, lalu mengeksekusi baris terakhirnya di candle berikutnya. Jangan menulis versi "live" dari
   sebuah strategi. Perubahan aturan eksekusi di mesin backtest wajib diikuti di live engine; tes paritas di

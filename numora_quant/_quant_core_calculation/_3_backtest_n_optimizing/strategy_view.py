@@ -862,6 +862,46 @@ def fold_rows(record: Mapping[str, Any] | None) -> list[Text]:
     return rows
 
 
+def record_view(record: Mapping[str, Any] | None) -> Row:
+    """Isi hasil SATU catatan, untuk halaman Backtesting & Optimization.
+
+    Sama dengan bagian hasil di sub-tab Detail, tetapi untuk catatan yang ditunjuk, bukan catatan wakil strategi.
+    Catatan yang menyentuh holdout (atau tanpa tanda holdout) tidak ditampilkan: `has_result` False.
+    """
+    shown = record if record is not None and _is_result(record) else None
+    return {
+        "has_result": shown is not None,
+        "result": _result_fields(shown),
+        "checklist": checklist_rows(shown),
+        "folds": fold_rows(shown),
+    }
+
+
+def run_rows(records: Iterable[Mapping[str, Any]], limit: int = 30) -> list[Text]:
+    """Riwayat backtest dan walk-forward, terbaru di atas. Hasil catatan holdout tidak ikut ditulis."""
+    rows: list[Text] = []
+    for record in records:
+        if record.get("kind") not in RESULT_KINDS:
+            continue
+        shown = _is_result(record)
+        rows.append(
+            {
+                "id": _text(record.get("id")),
+                "recorded": wita_stamp(record.get("recorded_at")),
+                "kind": kind_text(record.get("kind")),
+                "strategy": _text(record.get("strategy")),
+                "timeframe": timeframe_text(record),
+                "trades": whole(record.get("n_trades")) if shown else EMPTY,
+                "net": percent(_metric(record, "net_return_pct"), signed=True) if shown else EMPTY,
+                "total_cost": num(record.get("total_cost")) if shown else EMPTY,
+                "verdict": _text(record.get("verdict")) if shown else "Tidak ditampilkan (holdout)",
+                "shown": "1" if shown else "0",
+            }
+        )
+    rows.reverse()
+    return rows[: max(0, limit)]
+
+
 def detail(catalog: Mapping[str, Any], name: str) -> Row:
     """Isi sub-tab Detail untuk satu strategi. Nama yang tidak terdaftar menghasilkan `found = False`."""
     entry = _entry(catalog, name)

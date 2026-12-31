@@ -112,6 +112,16 @@ def equity_chart(catalog: Catalog, name: str, runs_root: Root = None) -> Row:
     """Titik WITA, ekuitas USDT dan penurunan (%) dari puncak yang sudah terjadi sampai titik itu."""
     try:
         record = _record(catalog, name)
+    except _ViewError as exc:
+        return _missing(str(exc))
+    return record_equity_chart(record, runs_root)
+
+
+def record_equity_chart(record: Mapping[str, Any] | None, runs_root: Root = None) -> Row:
+    """Kurva modal SATU catatan (halaman Backtesting & Optimization). Catatan holdout tidak dibaca."""
+    try:
+        if not isinstance(record, dict) or record.get("touches_holdout") is not False:
+            raise _ViewError("Belum ada hasil historis yang bisa ditampilkan untuk catatan ini.")
         run = _read(record, runs_root)
         times, values = archive.equity_points(run)
         dates = [datetime.fromtimestamp(t / 1000, WITA).strftime("%Y-%m-%d %H:%M:%S") for t in times]
