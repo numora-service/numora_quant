@@ -17,7 +17,10 @@ Catatan:
 import pandas as pd
 from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import footprint_candle_shapes
 from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import session_median
-from numora_quant._quant_core_calculation._1_data_n_research.features.footprint import diagonal_imbalance  # dipindah ke calculation; dipakai juga chart live
+from numora_quant._quant_core_calculation._1_data_n_research.features.footprint import (  # dipindah ke calculation; dipakai juga chart live dan chart Simulasi
+    diagonal_imbalance,
+    imbalance_zones,
+)
 import string
 import numpy as np
 import plotly.graph_objects as go
@@ -57,40 +60,6 @@ def line_style(styles, kind, color, width, dash, keep_color: bool = False) -> di
         dash_ = dash
     out_color = color if keep_color else _hex_rgba(st.get("color", "#ffffff"), st.get("opacity", 1.0))
     return dict(color=out_color, width=float(st.get("width", width)), dash=dash_)
-
-
-def imbalance_zones(item: dict, ratio: float, end_time) -> list[tuple]:
-    """Zona imbalance developing satu sesi: (sisi, harga, waktu_mulai, waktu_akhir).
-
-    Tiap bracket TPO, volume Bear/Bull diakumulasi lalu dicek diagonal. Zona dimulai
-    pada bracket imbalance terbentuk, berakhir pada bracket saat kondisinya hilang,
-    atau di akhir sesi bila tidak pernah hilang.
-    """
-    prices = item.get("Price_Index", [])
-    n = len(prices)
-    events: dict = {}
-    rows = zip(item.get("TPO_Positions", []), item.get("TPO_Positions_Bear_Vol", []),
-               item.get("TPO_Positions_Bull_Vol", []))
-    for i, (times, bears, bulls) in enumerate(rows):
-        for t, br, bl in zip(times, bears, bulls):
-            events.setdefault(pd.to_datetime(t), []).append((i, br, bl))
-    bear, bull = [0.0] * n, [0.0] * n
-    open_at: dict = {}
-    zones = []
-    for t in sorted(events):
-        for i, br, bl in events[t]:
-            bear[i] += br
-            bull[i] += bl
-        for side, flags in zip(("bear", "bull"), diagonal_imbalance(bear, bull, ratio)):
-            for i, flag in enumerate(flags):
-                key = (side, i)
-                if flag and key not in open_at:
-                    open_at[key] = t
-                elif not flag and key in open_at:
-                    zones.append((side, prices[i], open_at.pop(key), t))
-    end = pd.to_datetime(end_time)
-    zones += [(side, prices[i], t0, end) for (side, i), t0 in open_at.items()]
-    return zones
 
 
 def Imbalance_Zone_Figure(target_fig: go.Figure, results: list, ratio: float, session_minutes: float,

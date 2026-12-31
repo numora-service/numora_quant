@@ -441,6 +441,17 @@ def test_settings_dock_switches_and_numbers_change_the_session_profile(state):
     assert not state.Dock_Open
 
 
+def test_settings_dock_switches_for_trades_developing_lines_and_zones(state):
+    state.open()
+    names = ("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median")
+    assert all(state.Profile[name] == "0" for name in names) and state.Profile["trades"] == "1"  # bawaan
+    for name in names:
+        assert state.set_profile_switch(name, True) is not None
+        assert session(state)["params"][name] is True and state.Profile[name] == "1"
+    assert state.set_profile_switch("trades", False) is not None
+    assert session(state)["params"]["trades"] is False and not state.Error and not state.Profile_Error
+
+
 def test_dock_puts_back_a_hidden_or_removed_session_profile(state):
     state.open()
     item = session(state)

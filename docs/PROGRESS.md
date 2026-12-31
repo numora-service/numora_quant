@@ -2220,8 +2220,8 @@ yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan me
 
 1. SELESAI di PR #50 (timeframe bebas dan profil session, lihat bagian di atas).
 2. SELESAI di PR #51 (panel Setting enam kartu, CVD, setting bernama; lihat bagian di bawah).
-3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
-   candle 1 menit dan layar menuliskannya. Zona imbalance dan garis developing (POC, VA, median).
+3. SELESAI di PR langkah 3 (sumber transaksi, zona imbalance, garis developing dan median; lihat bagian
+   "Simulasi: sumber transaksi, zona imbalance, garis developing").
 4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
    bersama pemilik apakah masih perlu panel terpisah.
 
@@ -2279,6 +2279,62 @@ profil hariannya.
 - Dengan banyak session di layar, TPO bertick sendiri membuat chart padat (dua profil per session).
 - Setting profil tersimpan per browser; setting bernama tersimpan per komputer (folder `runtime/`).
 - Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
+
+## Simulasi: sumber transaksi, zona imbalance, garis developing (31 Des 2026 malam)
+
+Cabang `feat/sim-aggtrades-footprint`, dari `main` sesudah PR #51 di-merge. Langkah 3 dari daftar "Simulasi setara
+Research"; pemilik menulis "tolong lanjut kan ke langkah 3" pukul 17.08 WITA.
+
+### Yang selesai
+
+- `io/trade_store.py` (baru, murni): `TradeDays` menjawab hari mana yang berkas aggTrades-nya ada (tanpa membuka
+  berkas) dan mengembalikan transaksi yang sudah diringkas per menit, harga, dan sisi (`compact_day`; 2,3 juta
+  baris menjadi sekitar 1,25 juta; ingatan untuk 3 hari). Berkas rusak atau berkolom lain dianggap tidak ada.
+- `live_profile.py`: `range_profile` dan `range_footprints` menerima `trades`. Tiap potong 24 jam memakai
+  transaksi hanya bila berkasnya ada dan jumlah koinnya cocok dengan volume candle (selisih paling banyak 1%,
+  `window_trades`); selain itu candle 1 menit. Hasil membawa `source` (`trades`, `candle`, `mixed`).
+  `range_zones` menghitung zona imbalance lewat `imbalance_zones`, yang dipindah dari `figures/tpo_figures.py`
+  (visual) ke `features/footprint.py` (kalkulasi); tab Research memakai fungsi yang sama.
+- `sim_view.py`: profil session dan profil rentang memakai sumber itu dan menulisnya di legenda. Profil session
+  mengirim garis developing (POC, VAH, VAL untuk VP dan TPO, median berjalan; satu titik per candle chart = nilai
+  saat candle itu ditutup), median session, dan zona imbalance.
+- `numora_live_chart.js`: menggambar zona (lapis bawah) dan garis developing berundak serta garis Median (lapis
+  atas). `xOf` diperbaiki: pustaka chart mengembalikan 0 untuk nomor candle pecahan, sehingga waktu yang jatuh di
+  tengah candle (blok 30 menit pada chart 60 menit) tergambar dari tepi kiri chart. Ketemu saat cek di browser.
+- Panel Setting: saklar baru "Area di chart" (Footprint), "Developing", "Median", "Developing Median" (TPO),
+  "Developing" (Volume Profile), "Data transaksi" (Umum). Tetap enam kartu.
+
+### Keputusan dan asumsi (belum dikonfirmasi pemilik)
+
+- Data transaksi dipakai otomatis bila ada (saklar bawaan nyala), untuk VP, delta, footprint, dan zona imbalance.
+- CVD TIDAK diubah. Kolom taker buy candle sudah sama dengan jumlah beli agresif aggTrades (17 Mar 2026: taker buy
+  112.058,066 = beli agresif aggTrades 112.058,066; volume 218.278,97 lawan 218.278,96), jadi CVD dari aggTrades
+  pada resolusi candle memberi angka yang sama.
+- Garis developing, median, dan zona imbalance hanya untuk profil session. Zona memakai tick footprint Session.
+
+### Yang dicek di browser
+
+Catatan T000005, navigator tanggal 16 sampai 18 Mar 2026, 72 candle 60 menit, sandbox hanya punya berkas aggTrades
+17 Mar 2026 dan 1 Apr 2026: session 17 Mar bersumber transaksi dan dua session lain candle; legenda menulis "sumber
+volume: transaksi (aggTrades) untuk 1 session, candle 1 menit untuk session lain"; 29 dari 29 zona tergambar di
+dalam session-nya (sebelum perbaikan `xOf` hanya 17 dan melebar ke tepi kiri); 21 garis developing (504 titik) dan
+3 garis median tergambar; saklar "Data transaksi" mati membuat ketiga session bersumber candle dan legenda menulis
+"data transaksi dimatikan". Halaman Execution tetap menggambar chart (361 candle, 5 profil harian).
+
+### Batasan
+
+- Garis developing Volume Profile selalu dari candle 1 menit; pada session bersumber transaksi ujungnya bisa
+  sedikit berbeda dari level VP yang digambar.
+- Zona imbalance baru pasti di akhir blok 30 menit tempat ia terbentuk tetapi digambar dari awal blok itu. Paling
+  banyak 400 zona per session. Zona per segment belum ada.
+- Hari transaksi pertama dibuka butuh 2 sampai 4 detik; hanya 3 hari disimpan di ingatan. Bila pemilik punya
+  banyak hari aggTrades, 31 session bisa sekitar satu menit pada pembukaan pertama. Ringkasan per hari bisa
+  disimpan ke parquet (belum dikerjakan; tawarkan bila terasa lambat).
+- Jumlah hari aggTrades di Mac pemilik tidak diketahui (akses baca ke Mac tidak merespons di sesi ini).
+- Dengan semua garis menyala, label level bisa bertumpuk di session yang sempit.
+- Belum ada: bentuk kotak TPO, warna dan gaya garis kustom, developing terpisah sisi Bull dan Bear.
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca (`TradeDays` dibatasi rentang candle yang lolos cek
+  holdout), tracker tidak ditulis.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -2729,3 +2785,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    Tampilkan; buka setting "Profil session" untuk menyalakan TPO dan footprint. Pertanyaan ke pemilik: apakah
    "Volume Profile harian" dan "TPO harian" yang lama dibuang dari daftar indikator Simulasi. Berikutnya di daftar
    "Simulasi setara Research": nomor 2 (panel setting enam kartu dan setting bernama), menunggu persetujuan.
+36. Sumber transaksi, zona imbalance, garis developing di Simulasi (31 Des 2026 malam): pemilik me-merge PR ini,
+   menarik `main`, dan mencoba di Strategy > Simulasi pada tanggal yang berkas aggTrades-nya ada (unduh lewat tab
+   Download): buka Setting, nyalakan Footprint, "Area di chart", "Developing", "Median"; baca sumber volume di
+   legenda. Pertanyaan ke pemilik: (a) apakah langkah 4 (chart per jam dan per menit Research) masih perlu panel
+   terpisah, atau cukup zoom dan ganti timeframe; (b) apakah ringkasan aggTrades perlu disimpan ke parquet supaya
+   banyak hari terbuka cepat. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah stop
+   sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.

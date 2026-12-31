@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
 from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._2_strategy.strategies import STRATEGY_REGISTRY
@@ -513,7 +514,9 @@ def test_range_footprint_segment_refuses_too_many_candles(runs, store, monkeypat
 def test_edit_fields_carry_group_headings():
     fields = sv.edit_fields(sv.new_item("range", []))
     heads = [(field["key"], field["head"]) for field in fields if field["head"]]
-    assert heads == [("ticks_per_row", "Profil"), ("fp_segment", "Footprint")]
+    assert heads == [("ticks_per_row", "Profil"), ("fp_segment", "Footprint"), ("trades", "Sumber volume")]
+    session = [(field["key"], field["head"]) for field in sv.edit_fields(sv.new_item("session", [])) if field["head"]]
+    assert session == [*heads, ("dev_vp", "Garis developing dan median")]
     assert [field["key"] for field in fields][:6] == ["ticks_per_row", "va_percent", "vp", "delta", "tpo", "levels"]
     assert all(field["head"] == "" for field in sv.edit_fields(sv.new_item("bollinger", [])))
 
@@ -890,3 +893,122 @@ def test_cvd_is_drawn_in_its_own_pane(runs, store):
     assert line["pane"] >= 1 and len(line["data"]) == 60 and out["legend"][0]["title"].startswith("CVD")
     with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
         sv.new_item("cvd", active)
+
+
+# ---------------------------------------------------------------------- data transaksi, developing, zona imbalance
+BUY_SHARE = 0.75  # bagian volume tiap menit yang dibuat sebagai pembeli agresif di data transaksi buatan
+TRADE_DAY = T0 + DAY  # satu-satunya session yang punya berkas aggTrades di `traded_store`
+
+
+@pytest.fixture(scope="module")
+def traded_store(tmp_path_factory, minute_bars):
+    """Store candle 1 menit ditambah berkas aggTrades untuk satu session saja (`TRADE_DAY`)."""
+    root = tmp_path_factory.mktemp("traded_store")
+    write_klines(root, rows_to_frame(raw_klines(minute_bars)), "BTCUSDT", "1m")
+    day = minute_bars[(minute_bars["open_time"] >= TRADE_DAY) & (minute_bars["open_time"] < TRADE_DAY + DAY)]
+    frame = pd.DataFrame(
+        {
+            "transact_time": np.repeat(day["open_time"].to_numpy(), 2) + np.tile([1_000, 2_000], len(day)),
+            "price": np.column_stack([day["high"], day["low"]]).ravel(),  # beli agresif di high, jual agresif di low
+            "quantity": np.tile([BUY_SHARE, 1 - BUY_SHARE], len(day)) * np.repeat(day["volume"].to_numpy(), 2),
+            "is_buyer_maker": np.tile(["false", "true"], len(day)),
+        }
+    )
+    path = ts.day_path(root, "BTCUSDT", "futures", TRADE_DAY)
+    path.parent.mkdir(parents=True)
+    frame.to_parquet(path, index=False)
+    return root
+
+
+def test_session_volume_comes_from_trades_only_where_the_day_file_exists(runs, store, traded_store):
+    window = (TRADE_DAY, TRADE_DAY + 2 * DAY)
+    active = [sv.new_item("session", [], {"fp_segment": "1", "fp_session": "1"})]
+    out = view(runs, traded_store, active=active, timeframe=60, window=window)
+    with_file, without = out["payload"]["ranges"]
+    assert (with_file["source"], without["source"]) == (lp.SOURCE_TRADES, lp.SOURCE_CANDLE)
+    assert with_file["sources"] == [lp.SOURCE_TRADES] and without["sources"] == [lp.SOURCE_CANDLE]
+    assert sum(with_file["vp"]) == pytest.approx(1440) and sum(without["vp"]) == pytest.approx(1440)
+    assert sum(with_file["vp_bull"]) == pytest.approx(BUY_SHARE * 1440)  # pembeli agresif, bukan arah candle
+    assert sum(without["vp_bull"]) != pytest.approx(BUY_SHARE * 1440)
+    assert sum(with_file["fp_session"]["buy"]) == pytest.approx(BUY_SHARE * 1440)
+    assert len(with_file["prints"]) == 24 and all("source" not in row for row in with_file["prints"])
+    assert all(sum(row["buy"]) == pytest.approx(BUY_SHARE * 60) for row in with_file["prints"])
+    assert any(sum(row["buy"]) != pytest.approx(BUY_SHARE * 60) for row in without["prints"])
+    detail = out["legend"][0]["detail"]
+    assert "sumber volume: transaksi (aggTrades) untuk 1 session, candle 1 menit untuk session lain" in detail
+
+    one = view(runs, traded_store, active=active, timeframe=60, window=(TRADE_DAY, TRADE_DAY + DAY))
+    assert "sumber volume: transaksi (aggTrades): Bull dan Bear = sisi agresor" in one["legend"][0]["detail"]
+
+    # Saklar dimatikan: semuanya kembali dari candle 1 menit, sama persis dengan store tanpa berkas transaksi.
+    off = [dict(active[0], params={**active[0]["params"], "trades": False})]
+    plain = view(runs, traded_store, active=off, timeframe=60, window=window)
+    assert "candle 1 menit: Bull dan Bear = arah candle (data transaksi dimatikan)" in plain["legend"][0]["detail"]
+    bare = view(runs, store, active=active, timeframe=60, window=window)
+    assert "(berkas aggTrades tidak ada untuk tanggal ini)" in bare["legend"][0]["detail"]
+    for left, right in zip(plain["payload"]["ranges"], bare["payload"]["ranges"], strict=True):
+        assert left == right
+
+    # Profil rentang yang diseret memakai aturan yang sama dan menulis sumbernya.
+    dragged = sv.place_range([], "", TRADE_DAY + 2 * HOUR, TRADE_DAY + 9 * HOUR)
+    drawn = view(runs, traded_store, active=dragged, timeframe=60, window=window)
+    assert drawn["payload"]["ranges"][0]["source"] == lp.SOURCE_TRADES
+    assert sum(drawn["payload"]["ranges"][0]["vp_bull"]) == pytest.approx(BUY_SHARE * 8 * 60)
+    assert "sumber volume: transaksi (aggTrades)" in drawn["legend"][0]["detail"]
+    across = sv.place_range([], "", TRADE_DAY + 20 * HOUR, TRADE_DAY + 30 * HOUR)  # melewati hari tanpa berkas
+    mixed = view(runs, traded_store, active=across, timeframe=60, window=window)
+    assert mixed["payload"]["ranges"][0]["source"] == lp.SOURCE_CANDLE
+
+
+def test_session_developing_lines_median_and_zones(runs, store, minute_bars):
+    day = T0 + 2 * DAY
+    switches = {"dev_vp": "1", "dev_tpo": "1", "median": "1", "dev_median": "1", "imb_zone": "1"}
+    quiet = view(runs, store, active=[sv.new_item("session", [])], timeframe=60, window=(day, day + DAY))
+    assert not {"dev", "median", "zones", "zone_size"} & set(quiet["payload"]["ranges"][0])
+
+    active = [sv.new_item("session", [], switches)]
+    out = view(runs, store, active=active, timeframe=60, window=(day, day + DAY))
+    (entry,) = out["payload"]["ranges"]
+    times = [candle["time"] for candle in out["payload"]["candles"]]
+    dev = entry["dev"]
+    names = {"vp_poc", "vp_vah", "vp_val", "tpo_poc", "tpo_vah", "tpo_val", "tpo_median"}
+    assert set(dev) == {"times", *names} and dev["times"] == times and len(times) == 24
+    assert all(len(dev[name]) == 24 and None not in dev[name] for name in names)
+    for name in names - {"tpo_median"}:  # candle terakhir session: garis berakhir di level akhir session
+        assert dev[name][-1] == pytest.approx(entry[name]), name
+    bars = minute_bars[(minute_bars["open_time"] >= day) & (minute_bars["open_time"] < day + DAY)]
+    high, low = bars["high"].cummax().to_numpy(), bars["low"].cummin().to_numpy()
+    running = (high - low) / 2 + low
+    assert dev["tpo_median"] == pytest.approx(running[59::60])  # nilai saat tiap candle 60 menit DITUTUP
+    assert entry["median"] == pytest.approx(running[-1]) == pytest.approx(dev["tpo_median"][-1])
+
+    zones = entry["zones"]
+    assert zones and entry["zone_size"] == 100 and f"{len(zones)} zona imbalance" in out["legend"][0]["detail"]
+    for zone in zones:
+        assert zone["side"] in ("bear", "bull") and zone["price"] % 100 == 0
+        assert day // 1000 <= zone["from"] < zone["to"] <= (day + DAY) // 1000
+    loose = [dict(active[0], params={**active[0]["params"], "imb_pct": 10_000})]
+    fewer = view(runs, store, active=loose, timeframe=60, window=(day, day + DAY))["payload"]["ranges"][0]["zones"]
+    assert len(fewer) < len(zones)  # ambang lebih tinggi: zona lebih sedikit
+
+    # Tanpa look-ahead: layar yang berhenti di tengah session memberi garis yang sama untuk candle yang sama.
+    half = view(runs, store, active=active, timeframe=60, window=(day, day + 12 * HOUR))
+    early = half["payload"]["ranges"][-1]
+    shown = len(early["dev"]["times"])
+    assert 0 < shown < 24 and early["dev"]["times"] == times[:shown]
+    for name in names:
+        assert early["dev"][name] == pytest.approx(dev[name][:shown]), name
+    assert all(zone["to"] <= early["to"] + 3600 for zone in early["zones"])
+
+    # Timeframe chart lain: tetap satu titik per candle chart, diambil dari menit terakhir candle itu.
+    fine = view(runs, store, active=active, timeframe=15, window=(day, day + DAY))["payload"]["ranges"][0]
+    assert len(fine["dev"]["times"]) == 96 and fine["dev"]["tpo_median"] == pytest.approx(running[14::15])
+    assert fine["dev"]["vp_poc"][3::4] == pytest.approx(dev["vp_poc"])
+
+    # Tick TPO sendiri: garis developing TPO ikut isi TPO; garis VP, median, dan zona ikut isi utama.
+    own = [sv.new_item("session", [], {**switches, "tpo": "1", "tpo_ticks": "50", "vp": "0", "delta": "0"})]
+    main, letters = view(runs, store, active=own, timeframe=60, window=(day, day + DAY))["payload"]["ranges"]
+    assert set(main["dev"]) == {"times", "vp_poc", "vp_vah", "vp_val", "tpo_median"} and "zones" in main
+    assert set(letters["dev"]) == {"times", "tpo_poc", "tpo_vah", "tpo_val"}
+    assert "median" in main and not {"median", "zones"} & set(letters)
+    assert letters["dev"]["tpo_poc"][-1] == pytest.approx(letters["tpo_poc"])

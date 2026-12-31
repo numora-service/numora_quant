@@ -31,6 +31,15 @@ per baris harga, untuk tiap candle chart di dalam rentang (segment) atau untuk s
 Angkanya diambil dari `VP_Values_Bull` dan `VP_Values_Bear` keluaran `Segmented_TPO` (sumber "candle" di tab
 Research): volume candle 1 menit dibagi rata ke baris yang dilewatinya, masuk sisi Bull bila candle 1 menit itu
 naik dan sisi Bear bila turun. Ini BUKAN volume pembeli dan penjual agresif dari tiap transaksi (aggTrades).
+
+Pengecualian, hanya untuk chart Simulasi: bila `range_profile` atau `range_footprints` diberi `trades` (pembaca
+berkas aggTrades, `io/trade_store.TradeDays`) dan berkasnya ada serta cocok dengan candle untuk rentang itu
+(`window_trades`), data transaksi diteruskan ke `Segmented_TPO(df_aggTrades=...)`. Saat itu volume per baris harga
+berasal dari tiap transaksi, dan sisi Bull dan Bear = pembeli agresif dan penjual agresif (sumber "aggressor" di tab
+Research). Hasilnya membawa `source` supaya layar menulis sumber yang benar-benar dipakai. Chart live tidak pernah
+memberi `trades`, jadi perilakunya tidak berubah.
+
+`range_zones` menghitung zona imbalance sebuah profil rentang dengan `imbalance_zones` milik tab Research.
 """
 
 from __future__ import annotations
@@ -40,10 +49,11 @@ from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .._1_data_n_research.features._tpo_compute import Generate_Value_Area, Segmented_TPO
-from .._1_data_n_research.features.footprint import diagonal_imbalance
+from .._1_data_n_research.features.footprint import diagonal_imbalance, imbalance_zones
 from .._1_data_n_research.features.price_level import get_row_size
 
 DAY_MS = 86_400_000
@@ -56,6 +66,12 @@ MAX_FOOTPRINT_CANDLES = 300  # footprint per candle paling banyak untuk sekian c
 MAX_FOOTPRINT_ROWS = 400  # baris harga per candle footprint; lebih dari ini gambarnya tidak terbaca
 DEFAULT_IMBALANCE_RATIO = 3.0  # 300%, sama dengan bawaan Footprint tab Research
 BLOCK_SIZE = "30m"
+SOURCE_TRADES = "trades"  # volume per harga dari tiap transaksi (aggTrades); Bull dan Bear = sisi agresor
+SOURCE_CANDLE = "candle"  # volume per harga dari candle 1 menit; Bull dan Bear = arah candle
+SOURCE_MIXED = "mixed"  # gabungan beberapa potong 24 jam yang sumbernya berbeda
+TRADE_TOLERANCE = 0.01  # jumlah koin transaksi boleh berbeda paling banyak 1% dari volume candle di rentang yang sama
+MAX_ZONES = 400  # zona imbalance paling banyak per profil yang dikirim ke layar
+_DEV_FIELDS = ("tpo_poc", "tpo_vah", "tpo_val", "tpo_median", "vp_poc", "vp_vah", "vp_val")
 _CACHE_MAX = 400
 
 Row = dict[str, Any]
@@ -150,8 +166,92 @@ def clean_base_cached(rows: Iterable[Mapping[str, Any]]) -> list[Row]:
     return cleaned
 
 
-def _compute_day(rows: list[Row], symbol: str, ticks_per_row: int, va_percent: int, size: int) -> Row | None:
-    """Profil satu hari lewat `Segmented_TPO`. None bila datanya belum cukup (kurang dari 2 candle dasar)."""
+def window_trades(trades: Any, rows: list[Row], base_ms: int = 60_000) -> pd.DataFrame | None:
+    """Data transaksi untuk rentang yang ditempati `rows` (candle dasar urut waktu), atau None bila tidak dipakai.
+
+    `trades` = benda dengan `available(start_ms, end_ms)` dan `frame(start_ms, end_ms)` (lihat
+    `io/trade_store.TradeDays`). Data transaksi hanya dipakai bila berkasnya ada untuk seluruh rentang DAN jumlah
+    koinnya cocok dengan volume candle di rentang yang sama (selisih paling banyak `TRADE_TOLERANCE`). Berkas yang
+    baru terunduh sebagian tidak lolos pemeriksaan ini, jadi profilnya tetap dihitung dari candle.
+    """
+    if trades is None or not rows:
+        return None
+    start, end = rows[0]["open_time"], rows[-1]["open_time"] + base_ms
+    if not trades.available(start, end):
+        return None
+    frame = trades.frame(start, end)
+    if frame is None or frame.empty:
+        return None
+    volume = sum(row["volume"] for row in rows)
+    if abs(float(frame["quantity"].sum()) - volume) > TRADE_TOLERANCE * max(volume, 1e-9):
+        return None
+    return frame
+
+
+def _stamp_ms(value: Any, memo: dict[Any, int]) -> int:
+    held = memo.get(value)
+    if held is None:
+        held = memo[value] = int(pd.Timestamp(value).value // 1_000_000)
+    return held
+
+
+def _detail(segment: Mapping[str, Any]) -> Row:
+    """Isi tambahan satu segmen untuk chart Simulasi: garis developing dan aliran volume per blok TPO.
+
+    `dev` = garis developing (`TPO_Developing` milik `Segmented_TPO`, satu baris per candle 1 menit) sebagai larik
+    numpy: `time_ms` dan `_DEV_FIELDS`. `flow` = volume Bear dan Bull tiap baris harga per blok TPO (larik sejajar
+    `row`, `time_ms`, `bear`, `bull`), bahan zona imbalance. Larik numpy dipakai supaya cache profil tetap kecil.
+    """
+    dev: Row | None = None
+    frame = segment.get("TPO_Developing")
+    if isinstance(frame, pd.DataFrame) and not frame.empty and "datetime" in frame.columns:
+        stamps = pd.to_datetime(frame["datetime"]).to_numpy(dtype="datetime64[ms]").astype("int64")
+        dev = {"time_ms": stamps}
+        for name in _DEV_FIELDS:
+            if name in frame.columns:
+                dev[name] = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype="float64")
+    memo: dict[Any, int] = {}
+    index: list[int] = []
+    times: list[int] = []
+    bears: list[float] = []
+    bulls: list[float] = []
+    positions = zip(
+        segment.get("TPO_Positions", []),
+        segment.get("TPO_Positions_Bear_Vol", []),
+        segment.get("TPO_Positions_Bull_Vol", []),
+        strict=False,
+    )
+    for row, (stamps_row, bear_row, bull_row) in enumerate(positions):
+        for stamp, bear, bull in zip(stamps_row, bear_row, bull_row, strict=False):
+            index.append(row)
+            times.append(_stamp_ms(stamp, memo))
+            bears.append(float(bear))
+            bulls.append(float(bull))
+    flow = {
+        "row": np.asarray(index, dtype="int32"),
+        "time_ms": np.asarray(times, dtype="int64"),
+        "bear": np.asarray(bears, dtype="float64"),
+        "bull": np.asarray(bulls, dtype="float64"),
+    }
+    return {"dev": dev, "flow": flow}
+
+
+def _compute_day(
+    rows: list[Row],
+    symbol: str,
+    ticks_per_row: int,
+    va_percent: int,
+    size: int,
+    trades: Any = None,
+    detail: bool = False,
+) -> Row | None:
+    """Profil satu hari lewat `Segmented_TPO`. None bila datanya belum cukup (kurang dari 2 candle dasar).
+
+    Args:
+        trades: Sumber data transaksi (lihat `window_trades`). None = selalu dari candle (dipakai chart live).
+        detail: True = hasil ditambah `source` (`SOURCE_TRADES` atau `SOURCE_CANDLE`), `dev`, dan `flow` (lihat
+            `_detail`). Hanya untuk profil rentang chart Simulasi; isi itu tidak dikirim mentah ke layar.
+    """
     if len(rows) < 2:
         return None
     high = max(row["high"] for row in rows)
@@ -163,11 +263,16 @@ def _compute_day(rows: list[Row], symbol: str, ticks_per_row: int, va_percent: i
         )
     frame = pd.DataFrame(rows, columns=["open_time", *_PRICE_FIELDS])  # kolom lain tidak dipakai rumus profil
     frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
-    segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, hours=24)
+    agg = window_trades(trades, rows)
+    segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, hours=24, df_aggTrades=agg)
     if not segments:
         return None
     segment = segments[0]  # semua candle ada di satu hari, jadi hasilnya satu segmen
+    extra: Row = {}
+    if detail:
+        extra = {"source": SOURCE_TRADES if agg is not None else SOURCE_CANDLE, **_detail(segment)}
     return {
+        **extra,
         "prices": [float(price) for price in segment["Price_Index"]],
         "tpo": [int(count) for count in segment["TPO_Values"]],
         "vp": [round(float(volume), 6) for volume in segment["VP_Values"]],
@@ -330,6 +435,7 @@ def range_profile(
     va_percent: int = DEFAULT_VA_PERCENT,
     base_ms: int = 60_000,
     fit_rows: bool = False,
+    trades: Any = None,
 ) -> Row | None:
     """Volume Profile dan TPO untuk rentang waktu bebas `[start_ms, end_ms)`. None bila candle dasarnya kurang dari 2.
 
@@ -338,9 +444,14 @@ def range_profile(
     (jumlah potong 24 jam yang digabung; 1 = dihitung sebagai satu segmen seperti profil harian),
     `ticks_per_row` (tick per baris yang DIPAKAI) dan `ticks_asked` (yang diminta).
 
+    Hasilnya juga memuat `source`: `SOURCE_TRADES` (volume dari tiap transaksi), `SOURCE_CANDLE` (dari candle
+    dasar), atau `SOURCE_MIXED` (gabungan potong yang sumbernya berbeda). Bila hanya satu potong (`parts` = 1),
+    ada juga `dev` dan `flow` (lihat `_detail`); pada gabungan beberapa potong keduanya None.
+
     Args:
         fit_rows: True = bila rentang ini menjadi lebih dari `MAX_ROWS_PER_DAY` baris harga, tick per baris
             diperbesar otomatis (`fit_ticks`) dan profil tetap dihitung. False (bawaan) = ditolak dengan pesan.
+        trades: Sumber data transaksi (lihat `window_trades`); hanya untuk candle dasar 1 menit. None = dari candle.
 
     Raises:
         ProfileError: Pengaturan tidak bisa dipakai, rentang terbalik, atau lebih panjang dari `MAX_RANGE_DAYS`.
@@ -376,8 +487,14 @@ def range_profile(
         if len(chunk) < 2:
             continue
         # Potongan yang sama (rentang tidak digeser, angka tidak diubah) tidak dihitung ulang.
+        # Ada tidaknya berkas transaksi ikut menjadi kunci, supaya hasil dari candle tidak dipakai sesudah berkasnya
+        # diunduh (dan sebaliknya). Memeriksa ini tidak membuka berkasnya.
+        with_trades = trades is not None and bool(
+            trades.available(chunk[0]["open_time"], chunk[-1]["open_time"] + base_ms)
+        )
         key = (
             "range",
+            with_trades,
             symbol,
             ticks_per_row,
             va_percent,
@@ -390,7 +507,9 @@ def range_profile(
         )
         body = _DAY_CACHE.get(key)
         if body is None:
-            body = _compute_day(chunk, symbol, ticks_per_row, va_percent, size)
+            body = _compute_day(
+                chunk, symbol, ticks_per_row, va_percent, size, trades if with_trades else None, detail=True
+            )
             if body is None:
                 continue
             _DAY_CACHE[key] = body
@@ -401,7 +520,16 @@ def range_profile(
         parts.append(body)
     if not parts:
         return None
-    body = parts[0] if len(parts) == 1 else _merge(parts, size, va_percent)
+    if len(parts) == 1:
+        body = parts[0]
+    else:
+        origins = {part["source"] for part in parts}
+        body = {
+            **_merge(parts, size, va_percent),
+            "source": origins.pop() if len(origins) == 1 else SOURCE_MIXED,
+            "dev": None,
+            "flow": None,
+        }
     first_ms, last_ms = members[0]["open_time"], members[-1]["open_time"]
     expected = (last_ms - first_ms) // base_ms + 1
     return {
@@ -416,6 +544,53 @@ def range_profile(
         "ticks_asked": asked,
         **body,
     }
+
+
+def range_zones(body: Mapping[str, Any], ratio: float, end_ms: int) -> list[Row]:
+    """Zona imbalance satu profil rentang (hasil `range_profile` yang hanya satu potong).
+
+    Hitungannya milik tab Research (`features/footprint.imbalance_zones`): volume Bear dan Bull tiap baris harga
+    dijumlahkan blok demi blok (blok TPO 30 menit), lalu dicek diagonal. Zona dimulai di blok tempat imbalance
+    terbentuk dan berakhir di blok tempat imbalance itu hilang, atau di `end_ms` bila tidak pernah hilang.
+
+    Returns:
+        Daftar `{"side": "bear" | "bull", "price": batas atas baris, "from_ms", "to_ms"}` urut waktu mulai, paling
+        banyak `MAX_ZONES` (yang paling awal). Kosong bila profilnya gabungan beberapa potong.
+
+    Raises:
+        ProfileError: Ambang imbalance tidak sah.
+    """
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not math.isfinite(ratio) or ratio < 1:
+        raise ProfileError("Ambang imbalance minimal 100 persen.")
+    flow = body.get("flow")
+    prices = list(body.get("prices") or [])
+    if not flow or not prices or not len(flow["row"]):
+        return []
+    count = len(prices)
+    times: list[list[int]] = [[] for _ in range(count)]
+    bears: list[list[float]] = [[] for _ in range(count)]
+    bulls: list[list[float]] = [[] for _ in range(count)]
+    rows = zip(
+        flow["row"].tolist(), flow["time_ms"].tolist(), flow["bear"].tolist(), flow["bull"].tolist(), strict=True
+    )
+    for row, stamp, bear, bull in rows:
+        if 0 <= row < count:
+            times[row].append(stamp)
+            bears[row].append(bear)
+            bulls[row].append(bull)
+    item = {
+        "Price_Index": prices,
+        "TPO_Positions": times,
+        "TPO_Positions_Bear_Vol": bears,
+        "TPO_Positions_Bull_Vol": bulls,
+    }
+    zones = [
+        {"side": side, "price": float(price), "from_ms": int(start), "to_ms": int(stop)}
+        for side, price, start, stop in imbalance_zones(item, float(ratio), int(end_ms), convert=int)
+        if stop > start
+    ]
+    zones.sort(key=lambda zone: (zone["from_ms"], zone["price"], zone["side"]))
+    return zones[:MAX_ZONES]
 
 
 def footprint_rows(
@@ -455,6 +630,7 @@ def range_footprints(
     ticks_per_row: int = DEFAULT_TICKS_PER_ROW,
     ratio: float = DEFAULT_IMBALANCE_RATIO,
     va_percent: int = DEFAULT_VA_PERCENT,
+    trades: Any = None,
 ) -> tuple[list[Row], int]:
     """Footprint per candle chart (footprint segment) untuk candle yang waktu bukanya ada di `times_ms`.
 
@@ -467,10 +643,13 @@ def range_footprints(
         chart_ms: Lama satu candle chart dalam milidetik.
         ticks_per_row: Tinggi baris footprint dalam tick.
         ratio: Ambang imbalance diagonal (3.0 = 300%).
+        trades: Sumber data transaksi (lihat `window_trades`). Bila tersedia untuk seluruh rentang, Bull dan Bear
+            tiap sel = pembeli agresif dan penjual agresif; bila tidak, arah candle 1 menit.
 
     Returns:
         `(daftar footprint, jumlah candle yang dilewati)`. Tiap footprint = hasil `footprint_rows` ditambah
-        `time_ms`. Candle dilewati bila menjadi lebih dari `MAX_FOOTPRINT_ROWS` baris harga.
+        `time_ms` dan `source` (`SOURCE_TRADES` atau `SOURCE_CANDLE`). Candle dilewati bila menjadi lebih dari
+        `MAX_FOOTPRINT_ROWS` baris harga.
 
     Raises:
         ProfileError: Pengaturan tidak sah, atau candle yang diminta lebih dari `MAX_FOOTPRINT_CANDLES`.
@@ -497,7 +676,11 @@ def range_footprints(
         return [], 0
     frame = pd.DataFrame(members, columns=["open_time", *_PRICE_FIELDS])
     frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
-    segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, minutes=chart_ms / 60_000)
+    agg = window_trades(trades, members)
+    source = SOURCE_TRADES if agg is not None else SOURCE_CANDLE
+    segments = Segmented_TPO(
+        frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, minutes=chart_ms / 60_000, df_aggTrades=agg
+    )
     out: list[Row] = []
     skipped = 0
     for segment in segments:
@@ -509,7 +692,7 @@ def range_footprints(
             skipped += 1
             continue
         body = footprint_rows(prices, segment["VP_Values_Bull"], segment["VP_Values_Bear"], size, float(ratio))
-        out.append({"time_ms": time_ms, **body})
+        out.append({"time_ms": time_ms, "source": source, **body})
     return out, skipped
 
 
@@ -523,6 +706,11 @@ __all__ = [
     "MAX_FOOTPRINT_ROWS",
     "MAX_RANGE_DAYS",
     "MAX_ROWS_PER_DAY",
+    "MAX_ZONES",
+    "SOURCE_CANDLE",
+    "SOURCE_MIXED",
+    "SOURCE_TRADES",
+    "TRADE_TOLERANCE",
     "ProfileError",
     "clean_base",
     "clear_cache",
@@ -531,5 +719,7 @@ __all__ = [
     "footprint_rows",
     "range_footprints",
     "range_profile",
+    "range_zones",
     "row_size",
+    "window_trades",
 ]

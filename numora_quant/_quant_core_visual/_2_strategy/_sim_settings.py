@@ -24,8 +24,12 @@ from ._sim_states import Sim_State
 S = Sim_State
 _SPECS = {spec.key: spec for spec in ci.get("session").params}
 NOT_YET = (
-    "Belum tersedia di chart Simulasi (ada di tab Research): garis developing dan median, zona imbalance di chart, "
-    "bentuk kotak TPO, warna dan gaya garis kustom, serta footprint dan delta profil dari tiap transaksi (aggTrades)."
+    "Belum tersedia di chart Simulasi (ada di tab Research): bentuk kotak TPO, warna dan gaya garis kustom, garis "
+    "developing terpisah untuk sisi Bull dan Bear, serta zona imbalance per segment."
+)
+_SIDES = (
+    "Bull dan Bear = pembeli agresif dan penjual agresif bila berkas transaksi (aggTrades) tanggal itu ada dan "
+    "saklar Data transaksi (kartu Umum) nyala; selain itu arah candle 1 menit. Legenda menulis sumber yang dipakai."
 )
 
 
@@ -159,10 +163,12 @@ def _footprint() -> rx.Component:
         _number("Session", "fp_session_ticks", "Baris tabel session"),
         _section("Imbalance"),
         _number("Threshold (%)", "imb_pct", "300 = tiga kali lipat"),
+        _switch("Area di chart", "imb_zone", "Zona imbalance per session"),
         _section("Cara baca"),
         _note(
             "Kiri = Bear, kanan = Bull; makin pekat makin besar; kuning = POC; tepi terang atau bintang = imbalance. "
-            "Bull dan Bear di sini = arah candle 1 menit, bukan sisi agresor."
+            "Area di chart: kotak merah (Bear) atau hijau (Bull) selama baris harga itu imbalance, memakai tick "
+            "Session. " + _SIDES
         ),
     )
 
@@ -173,12 +179,16 @@ def _tpo() -> rx.Component:
         "layers",
         _section("Tampil"),
         _switch("Show Session", "tpo", "Di sisi kanan session"),
+        _switch("Developing", "dev_tpo", "POC, VAH, VAL berjalan"),
+        _switch("Median", "median", "(High - Low) / 2 + Low"),
+        _switch("Developing Median", "dev_median", "Median berjalan"),
         _section("Tick per baris"),
         _number("Session", "tpo_ticks", "Boleh beda dari VP"),
         _section("Cara baca"),
         _note(
             "Berapa blok 30 menit yang menyentuh tiap baris harga. Batang terpanjang = POC (harga paling lama "
-            "dikunjungi); yang lebih pekat = value area."
+            "dikunjungi); yang lebih pekat = value area. Garis developing = garis berundak berisi nilai yang sudah "
+            "terbentuk sampai tiap candle ditutup: lama datar = level bertahan, melompat = nilai pindah."
         ),
     )
 
@@ -189,12 +199,14 @@ def _volume() -> rx.Component:
         "bar-chart-horizontal",
         _section("Tampil"),
         _switch("Show Session", "vp", "Batang ke kanan"),
+        _switch("Developing", "dev_vp", "POC, VAH, VAL berjalan"),
         _section("Tick per baris"),
         _number("Session", "ticks_per_row", "Dipakai juga oleh Delta"),
         _section("Cara baca"),
         _note(
             "Volume di tiap baris harga selama satu session. Kuning = POC (harga paling ramai), hijau tua = value "
-            "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda."
+            "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda. Garis "
+            "developing Volume Profile selalu dihitung dari candle 1 menit."
         ),
     )
 
@@ -210,7 +222,7 @@ def _delta() -> rx.Component:
         _section("Cara baca"),
         _note(
             "Volume sisi Bull dikurangi sisi Bear di tiap baris harga. Hijau = Bull lebih besar, merah = Bear lebih "
-            "besar. Sisi mengikuti arah candle 1 menit, jadi ini perkiraan; untuk sisi agresor pakai CVD."
+            "besar. " + _SIDES
         ),
     )
 
@@ -239,6 +251,8 @@ def _general() -> rx.Component:
         _section("Level"),
         _switch("Garis POC, VAH, VAL", "levels", "Untuk VP dan TPO"),
         _number("Value area (%)", "va_percent", "Bawaan 70"),
+        _section("Sumber volume"),
+        _switch("Data transaksi", "trades", "aggTrades, bila berkasnya ada"),
         _section("Simpan setting profil"),
         _plain_switch("Simpan otomatis", S.Auto_Save == "True", lambda v: S.set_auto_save(v)),
         rx.flex(

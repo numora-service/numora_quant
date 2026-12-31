@@ -676,6 +676,8 @@ register(
 )
 _RANGE_PROFILE = "Profil"
 _RANGE_FOOTPRINT = "Footprint"
+_RANGE_SOURCE = "Sumber volume"
+_SESSION_LINES = "Garis developing dan median"
 _RANGE_PARAMS = (
     replace(_PROFILE_PARAMS[0], group=_RANGE_PROFILE),
     replace(_PROFILE_PARAMS[1], group=_RANGE_PROFILE),
@@ -746,6 +748,23 @@ _RANGE_PARAMS = (
         "300 = tiga kali lipat.",
         _RANGE_FOOTPRINT,
     ),
+    ParamSpec(
+        "trades",
+        "Pakai data transaksi (aggTrades) bila ada",
+        True,
+        BOOL,
+        hint="Nyala: untuk tanggal yang berkas aggTrades-nya sudah diunduh, volume, delta, dan footprint dihitung "
+        "dari tiap transaksi (Bull = pembeli agresif, Bear = penjual agresif). Tanggal lain tetap dari candle 1 "
+        "menit. Mati: semuanya dari candle 1 menit. Sumber yang dipakai ditulis di legenda.",
+        group=_RANGE_SOURCE,
+    ),
+)
+_SOURCE_LIMIT = (
+    "Sumber volume: bila berkas transaksi (aggTrades) tanggal itu sudah diunduh dan saklarnya nyala, volume per "
+    "baris, delta, dan footprint dihitung dari tiap transaksi, dan Bull dan Bear = pembeli agresif dan penjual "
+    "agresif. Bila berkasnya tidak ada (atau tidak cocok dengan candle), dihitung dari candle 1 menit dan Bull dan "
+    "Bear = arah candle 1 menit (naik = Bull, turun = Bear), jadi delta dan footprint saat itu perkiraan. Legenda "
+    "menulis sumber yang dipakai. Hitungan pertama satu hari dari transaksi butuh beberapa detik. "
 )
 # Profil session: sama dengan profil rentang, ditambah tick TPO sendiri (di tab Research tiap indikator punya
 # tick per baris sendiri). Bawaannya sama dengan tick Volume Profile, jadi satu hitungan cukup untuk keduanya.
@@ -762,7 +781,50 @@ _SESSION_PARAMS = (
         "sendiri dan garis levelnya ikut memakai baris TPO.",
         _RANGE_PROFILE,
     ),
-    *_RANGE_PARAMS[5:],
+    *_RANGE_PARAMS[5:-1],
+    ParamSpec(
+        "imb_zone",
+        "Zona imbalance di chart",
+        False,
+        BOOL,
+        hint="Kotak di chart pada baris harga yang imbalance, dari blok 30 menit tempat imbalance terbentuk sampai "
+        "blok tempat imbalance itu hilang (atau akhir session). Merah = Bear, hijau = Bull. Memakai tick per baris "
+        "footprint session dan threshold imbalance.",
+        group=_RANGE_FOOTPRINT,
+    ),
+    _RANGE_PARAMS[-1],  # sumber volume (data transaksi)
+    ParamSpec(
+        "dev_vp",
+        "Developing Volume Profile",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL Volume Profile yang berjalan: nilainya sampai tiap candle ditutup.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_tpo",
+        "Developing TPO",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL TPO yang berjalan: nilainya sampai tiap candle ditutup.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "median",
+        "Median session",
+        False,
+        BOOL,
+        hint="Garis datar di tengah rentang harga session: (High - Low) / 2 + Low.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_median",
+        "Developing median",
+        False,
+        BOOL,
+        hint="Median yang berjalan: (High - Low) / 2 + Low dari awal session sampai tiap candle ditutup.",
+        group=_SESSION_LINES,
+    ),
 )
 PROFILE_KEYS = ("vp", "tpo", "range", "session")  # indikator profil: settingnya tidak ikut setting bernama
 
@@ -779,9 +841,8 @@ register(
         "besar, merah = sisi Bear lebih besar). Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, "
         "tepi terang atau bintang = imbalance. Seret tepi kiri atau kanan untuk mengubah rentang, seret batang "
         "judul untuk memindahkan.",
-        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
-        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
-        "perkiraan. Rentang lebih dari 24 jam = gabungan potongan 24 jam. Paling panjang 92 hari. Bila rentang "
+        limits=_SOURCE_LIMIT + "Rentang lebih dari 24 jam = gabungan potongan 24 jam. Paling panjang 92 hari. Bila "
+        "rentang "
         "menjadi lebih dari 800 baris harga, tick per baris diperbesar otomatis dan ditulis di legenda. Footprint "
         "segment hanya untuk rentang sampai 300 candle.",
         kind=KIND_RANGE,
@@ -800,12 +861,16 @@ register(
         read="Dari garis tegak di awal tiap session: batang ke kanan = volume total (kuning = POC, hijau tua = value "
         "area), batang ke kiri = delta (hijau = sisi Bull lebih besar, merah = sisi Bear lebih besar). TPO di sisi "
         "kanan session. Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, tepi terang atau bintang = "
-        "imbalance.",
-        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
-        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
-        "perkiraan. Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung sampai candle "
-        "terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session yang berisi "
-        "sampai 300 candle chart.",
+        "imbalance. Garis developing = garis berundak yang mengikuti POC, VAH, VAL, atau median dari candle ke "
+        "candle: garis yang lama datar berarti level itu bertahan, garis yang melompat berarti nilai pindah. Zona "
+        "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar.",
+        limits=_SOURCE_LIMIT + "Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung "
+        "sampai candle terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session "
+        "yang berisi sampai 300 candle chart. Garis developing = nilai POC, VAH, VAL, atau median yang SUDAH "
+        "terbentuk sampai candle itu ditutup (tidak memakai data sesudahnya); garis developing Volume Profile selalu "
+        "dihitung dari candle 1 menit, jadi ujung kanannya bisa sedikit berbeda dari garis level bila sumbernya "
+        "transaksi. Zona imbalance digambar mulai awal blok 30 menit tempat imbalance terbentuk, padahal baru pasti "
+        "di akhir blok itu, dan paling banyak 400 zona per session.",
         kind=KIND_SESSION,
         params=_SESSION_PARAMS,
         single=True,

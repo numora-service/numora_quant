@@ -74,6 +74,19 @@
   var RANGE_VAH = "rgba(224,137,237,0.7)";
   var RANGE_VAL = "rgba(150,237,137,0.7)";
   var FP_SESSION_CELL = 54; // lebar satu sel footprint session (Bear atau Bull), piksel
+  var RANGE_MEDIAN = "rgba(79,195,247,0.9)"; // garis median dan developing median
+  var ZONE_FILL = { bear: "rgba(239,83,80,0.22)", bull: "rgba(38,166,154,0.22)" }; // sama dengan tab Research
+  var ZONE_EDGE = { bear: "rgba(239,83,80,0.6)", bull: "rgba(38,166,154,0.6)" };
+  // Garis developing: [nama, warna, pola garis, digeser setengah baris (level baris harga) atau tidak (median)].
+  var DEV_LINES = [
+    ["vp_poc", RANGE_POC_LINE, [], true],
+    ["vp_vah", RANGE_VAH, [2, 2], true],
+    ["vp_val", RANGE_VAL, [2, 2], true],
+    ["tpo_poc", "rgb(" + TPO_RGB + ")", [], true],
+    ["tpo_vah", "rgba(" + TPO_RGB + ",0.8)", [5, 3], true],
+    ["tpo_val", "rgba(" + TPO_RGB + ",0.8)", [5, 3], true],
+    ["tpo_median", RANGE_MEDIAN, [], false],
+  ];
   var RANGE_BAR = 16; // tinggi batang judul rentang (pegangan untuk memindah)
   var TRADE_RISK_FILL = 0.1;
   var TRADE_RESULT_FILL = 0.26;
@@ -974,7 +987,11 @@
         position = low + (span > 0 ? (time - held.candles[low].time) / span : 0);
       }
     }
-    return held.chart.timeScale().logicalToCoordinate(position);
+    // Pustaka chart mengembalikan 0 untuk nomor candle pecahan, jadi bagian pecahannya ditambahkan sendiri.
+    var scale = held.chart.timeScale();
+    var whole = Math.floor(position);
+    var x = scale.logicalToCoordinate(whole);
+    return x === null ? null : x + (position - whole) * scale.options().barSpacing;
   }
 
   function toDrawings(payload) {
@@ -1658,10 +1675,102 @@
     });
   }
 
+  // Zona imbalance (profil session): kotak pada baris harga yang imbalance, dari blok tempat imbalance terbentuk
+  // sampai blok tempat imbalance itu hilang. Hitungannya dari Python (`live_profile.range_zones`).
+  function drawRangeZones(held, ctx, size) {
+    var spacing = held.chart.timeScale().options().barSpacing;
+    var drawn = 0;
+    var boxes = [];
+    ctx.save();
+    held.ranges.forEach(function (range) {
+      if (!range.zones || !range.zones.length) return;
+      range.zones.forEach(function (zone) {
+        var left = xOf(held, zone.from);
+        var right = xOf(held, zone.to);
+        var top = held.candle.priceToCoordinate(zone.price);
+        var bottom = held.candle.priceToCoordinate(zone.price - range.zone_size);
+        if (left === null || right === null || top === null || bottom === null) return;
+        left -= spacing / 2; // xOf = tengah candle; zona mulai di tepi kiri candle tempat blok itu dibuka
+        right -= spacing / 2;
+        if (right < 0 || left > size.width || right - left < 1) return;
+        var height = Math.max(bottom - top, 1);
+        ctx.fillStyle = ZONE_FILL[zone.side] || ZONE_FILL.bull;
+        ctx.fillRect(left, top, right - left, height);
+        if (height >= 3) {
+          ctx.strokeStyle = ZONE_EDGE[zone.side] || ZONE_EDGE.bull;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5, Math.round(right - left) - 1, Math.round(height) - 1);
+        }
+        drawn++;
+        if (boxes.length < 12) boxes.push([Math.round(left), Math.round(right), Math.round(top), Math.round(height)]);
+      });
+    });
+    ctx.restore();
+    held.zonesDrawn = drawn;
+    held.zoneBoxes = boxes;
+  }
+
+  // Garis developing (berundak: satu nilai per candle chart, nilainya saat candle itu ditutup) dan garis median.
+  function drawRangeLines(held, ctx, size) {
+    var scale = held.chart.timeScale();
+    var spacing = scale.options().barSpacing;
+    var stats = { dev: 0, points: 0, median: 0 };
+    held.linesDrawn = stats;
+    var live = dragSpan(held);
+    ctx.save();
+    held.ranges.forEach(function (range) {
+      if (!range.prices || range.empty || (live && live.id === range.id)) return;
+      if (range.median !== undefined && range.median !== null) {
+        var at = rangeEdges(held, range.from, range.to);
+        var level = held.candle.priceToCoordinate(range.median);
+        if (at && level !== null && at.right > 0 && at.left < size.width) {
+          levelLine(ctx, level, Math.max(at.left, 0), at.right, RANGE_MEDIAN, true, "Median", 104);
+          stats.median++;
+        }
+      }
+      var dev = range.dev;
+      if (!dev || !dev.times || !dev.times.length) return;
+      var half = range.row_size / 2;
+      DEV_LINES.forEach(function (spec) {
+        var values = dev[spec[0]];
+        if (!values) return;
+        var offset = spec[3] ? half : 0;
+        var open = false;
+        var points = 0;
+        ctx.beginPath();
+        for (var i = 0; i < dev.times.length; i++) {
+          var value = values[i];
+          var x = value === null || value === undefined ? null : scale.timeToCoordinate(dev.times[i]);
+          var y = x === null ? null : held.candle.priceToCoordinate(value - offset);
+          if (x === null || y === null || x < -spacing || x > size.width + spacing) {
+            open = false;
+            continue;
+          }
+          y = Math.round(y) + 0.5;
+          if (open) ctx.lineTo(x - spacing / 2, y);
+          else ctx.moveTo(x - spacing / 2, y);
+          ctx.lineTo(x + spacing / 2, y);
+          open = true;
+          points++;
+        }
+        if (!points) return;
+        ctx.strokeStyle = spec[1];
+        ctx.lineWidth = spec[2].length ? 1 : 1.5;
+        ctx.setLineDash(spec[2]);
+        ctx.stroke();
+        stats.dev++;
+        stats.points += points;
+      });
+    });
+    ctx.restore();
+  }
+
   function rangePrimitive(held) {
     var views = layered(held, [
       [drawRangeFill, "bottom"],
+      [drawRangeZones, "bottom"],
       [drawRangePrints, "top"],
+      [drawRangeLines, "top"],
       [drawRangeFrames, "top"],
     ]);
     return {
@@ -2025,6 +2134,21 @@
         range.printMap = {};
         range.prints.forEach(function (print) {
           range.printMap[shift(print.time, payload)] = print;
+        });
+      }
+      if (range.dev && range.dev.times) {
+        var dev = {};
+        Object.keys(range.dev).forEach(function (name) {
+          dev[name] = range.dev[name];
+        });
+        dev.times = range.dev.times.map(function (time) {
+          return shift(time, payload);
+        });
+        range.dev = dev;
+      }
+      if (range.zones) {
+        range.zones = range.zones.map(function (zone) {
+          return { side: zone.side, price: zone.price, from: shift(zone.from, payload), to: shift(zone.to, payload) };
         });
       }
       return range;
@@ -2519,6 +2643,15 @@
           reason: range.reason || "",
           prints: range.prints ? range.prints.length : 0,
           session: range.fp_session ? range.fp_session.prices.length : 0,
+          source: range.source || "",
+          zones: range.zones ? range.zones.length : 0,
+          median: range.median === undefined ? null : range.median,
+          dev: range.dev
+            ? Object.keys(range.dev).filter(function (name) {
+                return name !== "times";
+              })
+            : [],
+          devPoints: range.dev ? range.dev.times.length : 0,
           left: at ? at.left : null,
           right: at ? at.right : null,
         };
@@ -2534,6 +2667,9 @@
       footprints: Object.keys(held.footprints).length,
       printed: held.printed,
       rangePrinted: held.rangePrinted || null,
+      zonesDrawn: held.zonesDrawn || 0,
+      zoneBoxes: held.zoneBoxes || [], // [kiri, kanan, atas, tinggi] piksel, paling banyak 12 zona pertama
+      linesDrawn: held.linesDrawn || null,
       spacing: held.chart.timeScale().options().barSpacing,
     };
   }

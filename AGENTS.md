@@ -235,10 +235,17 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   paling panjang 92 hari; tick diperbesar otomatis lewat `fit_ticks` supaya tidak lebih dari 800 baris).
   Chartnya memakai `assets/numora_live_chart.js` yang sama dengan Execution (`chart_script` di
   `_sim_states.py`); perubahan di berkas JS itu wajib dicek di dua halaman. Zoom roda mouse mengikuti saklar,
-  sama dengan Execution. Footprint aggTrades tidak ada di Simulasi (aggTrades hanya beberapa hari); yang ada
-  adalah footprint profil rentang (segment dan session) dari candle 1 menit lewat `Segmented_TPO`
-  (`live_profile.range_footprints`, `footprint_rows`), jadi Bull/Bear = arah candle 1 menit, bukan sisi
-  agresor, dan teks di layar harus tetap menyebut itu. Timeframe chart Simulasi bebas dalam menit
+  sama dengan Execution. Footprint, Volume Profile, dan delta profil Simulasi (rentang dan session) tetap lewat
+  `Segmented_TPO` (`live_profile.range_profile`, `range_footprints`, `footprint_rows`). Sumber volumenya per
+  potong 24 jam: transaksi (aggTrades) HANYA bila berkas hari itu ada dan jumlah koinnya cocok dengan volume
+  candle (selisih paling banyak 1%, `live_profile.window_trades`); selain itu candle 1 menit, dan Bull/Bear =
+  arah candle 1 menit, bukan sisi agresor. Hasilnya membawa `source` (`trades`, `candle`, `mixed`) dan legenda
+  WAJIB menuliskannya. Berkas transaksi hanya dibaca lewat `io/trade_store.TradeDays` (dibatasi rentang candle
+  yang sudah lolos cek holdout; paling banyak 3 hari diringkas di memori); jangan membaca parquet aggTrades
+  langsung dari `sim_view.py` atau kode UI. Zona imbalance dihitung `features/footprint.imbalance_zones`
+  (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
+  `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan
+  menulis rumus kedua. Timeframe chart Simulasi bebas dalam menit
   (`build(timeframe=...)`, 1 sampai 1440; batas candle lewat `bars_limit`): trade arsip TIDAK dihitung ulang,
   garis strategi tetap dihitung di timeframe catatan dan hanya direntang (`_spread`) bila timeframe chart membagi
   habis timeframe catatan; jangan menghitung garis strategi di timeframe lain. Profil session (`KIND_SESSION`,
