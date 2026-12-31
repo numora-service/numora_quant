@@ -15,6 +15,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strate
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.bars import resample_minutes
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import TRADE_COLUMNS
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 
 from ._helpers import DAY, HOUR, MINUTE, T0, random_bars, raw_klines
 
@@ -401,7 +402,8 @@ def test_range_profile_in_and_out_of_the_window(runs, store):
     (entry,) = out["payload"]["ranges"]
     assert entry["id"] == "i1" and entry["range"] is True and entry["from"] == (first + 5 * HOUR) // 1000
     assert entry["to"] == (first + 16 * HOUR) // 1000 and entry["span"] == 12 * 3600
-    assert entry["show"] == {"vp": True, "tpo": False, "both": False, "levels": True}
+    assert entry["show"] == {"vp": True, "tpo": False, "delta": True, "both": False, "levels": True}
+    assert "fp_session" not in entry and "prints" not in entry  # footprint mati kecuali dinyalakan
     assert len(entry["prices"]) == len(entry["vp"]) == len(entry["tpo"]) and sum(entry["vp"]) == pytest.approx(12 * 60)
     assert entry["vp_val"] <= entry["vp_poc"] <= entry["vp_vah"]
     assert "WITA" in out["legend"][0]["detail"] and "terpotong" not in out["legend"][0]["detail"]
@@ -422,6 +424,95 @@ def test_range_profile_in_and_out_of_the_window(runs, store):
     tiny[0]["params"]["ticks_per_row"] = 1  # di bawah batas mesin: pesannya sampai ke legenda, chart tetap jalan
     refused = view(runs, store, trade_no=3, active=tiny)
     assert refused["payload"]["ranges"][0].get("empty") is True and refused["legend"][0]["detail"]
+    assert refused["payload"]["ranges"][0]["reason"] == refused["legend"][0]["detail"]  # sebabnya ikut ke chart
+
+
+def test_range_profile_enlarges_ticks_instead_of_refusing(runs, store):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    narrow = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 7 * HOUR), "i1", {"ticks_per_row": "10"})
+    plain = view(runs, store, trade_no=3, active=narrow)
+    assert plain["payload"]["ranges"][0]["row_size"] == 1 and "dipakai" not in plain["legend"][0]["detail"]
+
+    # 36 jam dengan baris setinggi 1 USDT menjadi lebih dari 800 baris: dulu ditolak, sekarang barisnya ditebalkan.
+    wide = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 40 * HOUR), "i1", {"ticks_per_row": "10"})
+    out = view(runs, store, trade_no=3, active=wide)
+    (entry,) = out["payload"]["ranges"]
+    assert "prices" in entry and not entry.get("empty")
+    assert entry["row_size"] > 1 and len(entry["prices"]) <= lp.MAX_ROWS_PER_DAY + 1
+    assert (entry["prices"][-1] - entry["prices"][0]) > lp.MAX_ROWS_PER_DAY  # memang tidak muat dengan baris 1 USDT
+    assert sum(entry["vp"]) == pytest.approx(36 * 60, rel=1e-4)  # volumenya utuh, hanya barisnya lebih tebal
+    assert f"dipakai {entry['row_size'] * 10} tick per baris (diminta 10" in out["legend"][0]["detail"]
+
+
+def test_range_footprints_segment_and_session(runs, store):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    placed = sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR)
+    active = sv.with_params(
+        placed,
+        "i1",
+        {"ticks_per_row": "10", "fp_segment": "1", "fp_session": "1", "fp_ticks": "50", "fp_session_ticks": "100"},
+    )
+    out = view(runs, store, trade_no=3, active=active)
+    (entry,) = out["payload"]["ranges"]
+    candles = {row["time"]: row for row in out["payload"]["candles"]}
+
+    prints = entry["prints"]
+    assert [row["time"] for row in prints] == [(first + hour * HOUR) // 1000 for hour in range(5, 17)]
+    for row in prints:
+        candle = candles[row["time"]]
+        assert row["row_size"] == 5 and len(row["prices"]) == len(row["buy"]) == len(row["sell"])
+        assert sum(row["buy"]) + sum(row["sell"]) == pytest.approx(candle["volume"], rel=1e-6)
+        assert row["prices"][-1] >= candle["high"] and row["prices"][0] - row["row_size"] < candle["low"]
+        assert row["delta"] == pytest.approx(sum(row["buy"]) - sum(row["sell"]), abs=1e-4)
+        assert row["poc"] in row["prices"]
+    assert "footprint segment 12 candle" in out["legend"][0]["detail"]
+
+    session = entry["fp_session"]
+    assert session["row_size"] == 10 and session["prices"] == sorted(session["prices"])
+    assert session["ticks"] == 100  # dipakai chart untuk menyarankan tick bila barisnya terlalu tipis
+    assert sum(session["buy"]) + sum(session["sell"]) == pytest.approx(sum(entry["vp"]), rel=1e-6)
+    assert sum(session["buy"]) == pytest.approx(sum(sum(row["buy"]) for row in prints), rel=1e-6)
+    assert all(0 <= index < len(session["prices"]) for index in session["buy_marks"] + session["sell_marks"])
+
+    same = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "10", "ticks_per_row": "10"})
+    shared = view(runs, store, trade_no=3, active=same)["payload"]["ranges"][0]
+    assert shared["fp_session"]["prices"] == shared["prices"] and shared["fp_session"]["buy"] == shared["vp_bull"]
+    assert "prints" not in shared  # fp_segment kembali ke bawaan (mati)
+
+    strict = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "100", "imb_pct": "100"})
+    loose = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "100", "imb_pct": "10000"})
+    marks = [
+        len(view(runs, store, trade_no=3, active=items)["payload"]["ranges"][0]["fp_session"]["buy_marks"])
+        for items in (strict, loose)
+    ]
+    assert marks[0] >= marks[1]  # ambang makin tinggi, tanda imbalance tidak bertambah
+
+    old = [dict(placed[0], params={key: placed[0]["params"][key] for key in ("from_ms", "to_ms", "ticks_per_row")})]
+    old[0]["params"].update(va_percent=70, vp=True, tpo=False, levels=True)  # rentang dari versi sebelum footprint
+    assert view(runs, store, trade_no=3, active=old)["payload"]["ranges"][0]["show"]["delta"] is True
+
+
+def test_range_footprint_segment_refuses_too_many_candles(runs, store, monkeypatch):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    active = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR), "i1", {"fp_segment": "1"})
+    monkeypatch.setattr(lp, "MAX_FOOTPRINT_CANDLES", 5)
+    out = view(runs, store, trade_no=3, active=active)
+    (entry,) = out["payload"]["ranges"]
+    assert entry["prints"] == [] and "prices" in entry  # profilnya tetap digambar
+    assert (
+        "footprint segment tidak digambar" in out["legend"][0]["detail"] and "12 candle" in out["legend"][0]["detail"]
+    )
+
+
+def test_edit_fields_carry_group_headings():
+    fields = sv.edit_fields(sv.new_item("range", []))
+    heads = [(field["key"], field["head"]) for field in fields if field["head"]]
+    assert heads == [("ticks_per_row", "Profil"), ("fp_segment", "Footprint")]
+    assert [field["key"] for field in fields][:6] == ["ticks_per_row", "va_percent", "vp", "delta", "tpo", "levels"]
+    assert all(field["head"] == "" for field in sv.edit_fields(sv.new_item("bollinger", [])))
 
 
 def test_daily_profiles_merge_when_vp_and_tpo_share_settings(runs, store):

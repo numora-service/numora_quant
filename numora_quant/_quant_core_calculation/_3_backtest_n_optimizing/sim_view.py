@@ -311,13 +311,19 @@ def edit_fields(item: Mapping[str, Any]) -> list[dict[str, str]]:
     """Baris isian panel setting untuk satu indikator terpasang."""
     indicator = ci.get(item["key"])
     fields = []
+    previous = ""
     for spec in indicator.params:
         value = item["params"].get(spec.key, spec.default)
         if spec.kind == ci.BOOL:
             text = "1" if value else "0"
         else:
             text = f"{value:g}".replace(".", ",") if isinstance(value, float) else str(value)
-        fields.append({"key": spec.key, "label": spec.label, "value": text, "kind": spec.kind, "hint": spec.hint})
+        # `head` = judul kelompok, hanya di isian pertama kelompok itu (panel menggambar judul di atasnya).
+        head = spec.group if spec.group != previous else ""
+        previous = spec.group
+        fields.append(
+            {"key": spec.key, "label": spec.label, "value": text, "kind": spec.kind, "hint": spec.hint, "head": head}
+        )
     return fields
 
 
@@ -600,27 +606,29 @@ def _day_profiles(
 def _range_profile(
     item: Mapping[str, Any], rows: list[Row], symbol: str, times: list[int], tf_ms: int, end_ms: int
 ) -> tuple[Row | None, str]:
-    """Profil satu rentang. Mengembalikan `(isi untuk chart, keterangan)`; isi None bila tidak bisa digambar."""
-    params = item["params"]
+    """Profil satu rentang. Mengembalikan `(isi untuk chart, keterangan)`; isi None bila tidak bisa digambar.
+
+    Isi untuk chart = profil (`_profile_entry`) ditambah `fp_session` (footprint seluruh rentang) dan `prints`
+    (footprint tiap candle), masing-masing hanya bila dinyalakan di setting rentang itu.
+    """
+    params = {**ci.get("range").defaults(), **item["params"]}  # rentang lama belum punya angka footprint
     start, last = int(params["from_ms"]), int(params["to_ms"])
     label = f"{_wita(start)} sampai {_wita(last + tf_ms)} WITA"
     if not times or last < times[0] or start > times[-1]:
         return None, f"{label} (di luar layar)"
     left, right = max(start, times[0]), min(last, times[-1])
     stop = min(right + tf_ms, end_ms)
+    asked = int(params["ticks_per_row"])
+    va_percent = int(params["va_percent"])
     body: Row | None = lp.range_profile(
-        rows,
-        symbol=symbol,
-        start_ms=left,
-        end_ms=stop,
-        ticks_per_row=int(params["ticks_per_row"]),
-        va_percent=int(params["va_percent"]),
+        rows, symbol=symbol, start_ms=left, end_ms=stop, ticks_per_row=asked, va_percent=va_percent, fit_rows=True
     )
     if body is None:
         return None, f"{label} (candle 1 menit tidak cukup)"
     show = {
         "vp": bool(params["vp"]),
         "tpo": bool(params["tpo"]),
+        "delta": bool(params["delta"]),
         "both": bool(params["vp"]) and bool(params["tpo"]),
         "levels": bool(params["levels"]),
     }
@@ -630,9 +638,55 @@ def _range_profile(
     if right not in known:
         right = min(times, key=lambda time: abs(time - right))
     entry = _profile_entry(body, left, right, show, id=item["id"], span=(right - left + tf_ms) // 1000, range=True)
-    parts = "" if body["parts"] == 1 else f" · gabungan {body['parts']} potong 24 jam"
-    cut = "" if (left, right) == (start, last) else " · terpotong tepi layar"
-    return entry, f"{label}{parts}{cut}"
+    remarks: list[str] = []
+    if body["ticks_per_row"] != asked:
+        remarks.append(
+            f"dipakai {body['ticks_per_row']} tick per baris (diminta {asked}: rentang ini menjadi lebih dari "
+            f"{lp.MAX_ROWS_PER_DAY} baris harga)"
+        )
+    if body["parts"] != 1:
+        remarks.append(f"gabungan {body['parts']} potong 24 jam")
+    if (left, right) != (start, last):
+        remarks.append("terpotong tepi layar")
+    ratio = int(params["imb_pct"]) / 100.0
+    if params["fp_session"]:
+        wanted = int(params["fp_session_ticks"])
+        whole: Row | None = body
+        if wanted != body["ticks_per_row"]:
+            whole = lp.range_profile(
+                rows, symbol=symbol, start_ms=left, end_ms=stop, ticks_per_row=wanted, va_percent=va_percent,
+                fit_rows=True,
+            )  # fmt: skip
+        if whole is not None:
+            entry["fp_session"] = {
+                **lp.footprint_rows(whole["prices"], whole["vp_bull"], whole["vp_bear"], whole["row_size"], ratio),
+                "ticks": whole["ticks_per_row"],  # untuk saran angka di chart bila barisnya terlalu tipis
+            }
+            if whole["ticks_per_row"] != wanted:
+                remarks.append(f"footprint session memakai {whole['ticks_per_row']} tick per baris (diminta {wanted})")
+    if params["fp_segment"]:
+        inside = [time for time in times if left <= time <= right]
+        try:
+            prints, skipped = lp.range_footprints(
+                rows,
+                symbol=symbol,
+                times_ms=inside,
+                chart_ms=tf_ms,
+                ticks_per_row=int(params["fp_ticks"]),
+                ratio=ratio,
+                va_percent=va_percent,
+            )
+        except lp.ProfileError as exc:
+            prints, skipped = [], 0
+            remarks.append(f"footprint segment tidak digambar: {exc}")
+        else:
+            remarks.append(f"footprint segment {len(prints)} candle (perbesar chart sampai selnya terlihat)")
+        if skipped:
+            remarks.append(
+                f"{skipped} candle dilewati (lebih dari {lp.MAX_FOOTPRINT_ROWS} baris; perbesar tick segment)"
+            )
+        entry["prints"] = [{"time": row.pop("time_ms") // 1000, **row} for row in prints]
+    return entry, " · ".join([label, *remarks])
 
 
 def build(
@@ -758,16 +812,20 @@ def build(
             continue
         if indicator.kind == ci.KIND_RANGE:
             entry["color"] = PALETTE[0]
+            reason = "candle 1 menit tidak cukup"  # ditulis di batang judul rentang bila profilnya tidak ada
             try:
                 body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms)
             except lp.ProfileError as exc:
                 body, detail = None, str(exc)
+                reason = detail
             entry["detail"] = detail
             bounds = {"id": item["id"], "from": int(params["from_ms"]) // 1000, "to": int(params["to_ms"]) // 1000}
             if visible and body is not None:
                 ranges.append(body)
             elif visible and int(params["to_ms"]) >= times_ms[0] and int(params["from_ms"]) <= times_ms[-1]:
-                ranges.append({**bounds, "from": body["from"] if body else bounds["from"], "empty": True})
+                ranges.append(
+                    {**bounds, "from": body["from"] if body else bounds["from"], "empty": True, "reason": reason}
+                )
             continue
         if indicator.kind == ci.KIND_STRATEGY:
             entry["color"] = NEUTRAL

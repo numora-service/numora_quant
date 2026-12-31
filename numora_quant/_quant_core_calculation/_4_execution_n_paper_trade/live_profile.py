@@ -21,6 +21,16 @@ ditarik dengan mouse). Rentang sampai 24 jam dihitung `Segmented_TPO` sebagai sa
 panjang dipotong per 24 jam dari awal rentang, tiap potong dihitung `Segmented_TPO`, lalu volume dan TPO tiap
 baris harga DIJUMLAHKAN (profil gabungan). POC gabungan = baris terbesar, dan value area gabungan dihitung
 `Generate_Value_Area`, fungsi yang sama dengan yang dipakai rumus harian.
+
+Bila tick per baris yang diminta membuat rentang menjadi lebih dari `MAX_ROWS_PER_DAY` baris harga,
+`range_profile(..., fit_rows=True)` memperbesar tick per baris ke kelipatan terkecil yang muat (`fit_ticks`) dan
+melaporkannya lewat `ticks_per_row` (yang dipakai) dan `ticks_asked` (yang diminta), supaya layar bisa memberi tahu.
+
+`range_footprints` dan `footprint_rows` menyiapkan footprint untuk profil rentang: volume sisi Bear dan sisi Bull
+per baris harga, untuk tiap candle chart di dalam rentang (segment) atau untuk seluruh rentang (session).
+Angkanya diambil dari `VP_Values_Bull` dan `VP_Values_Bear` keluaran `Segmented_TPO` (sumber "candle" di tab
+Research): volume candle 1 menit dibagi rata ke baris yang dilewatinya, masuk sisi Bull bila candle 1 menit itu
+naik dan sisi Bear bila turun. Ini BUKAN volume pembeli dan penjual agresif dari tiap transaksi (aggTrades).
 """
 
 from __future__ import annotations
@@ -33,6 +43,7 @@ from typing import Any
 import pandas as pd
 
 from .._1_data_n_research.features._tpo_compute import Generate_Value_Area, Segmented_TPO
+from .._1_data_n_research.features.footprint import diagonal_imbalance
 from .._1_data_n_research.features.price_level import get_row_size
 
 DAY_MS = 86_400_000
@@ -40,9 +51,12 @@ DEFAULT_TICKS_PER_ROW = 200
 DEFAULT_VA_PERCENT = 70
 MAX_DAYS = 31  # paling banyak sekian hari terakhir yang dihitung dan dikirim ke layar
 MAX_ROWS_PER_DAY = 800  # baris harga per hari; lebih dari ini hitungan lambat dan gambarnya tidak terbaca
-MAX_RANGE_DAYS = 31  # profil rentang paling panjang; lebih dari ini hitungan lambat
+MAX_RANGE_DAYS = 92  # profil rentang paling panjang (sekitar 3 bulan); lebih dari ini hitungan lambat
+MAX_FOOTPRINT_CANDLES = 300  # footprint per candle paling banyak untuk sekian candle chart dalam satu rentang
+MAX_FOOTPRINT_ROWS = 400  # baris harga per candle footprint; lebih dari ini gambarnya tidak terbaca
+DEFAULT_IMBALANCE_RATIO = 3.0  # 300%, sama dengan bawaan Footprint tab Research
 BLOCK_SIZE = "30m"
-_CACHE_MAX = 96
+_CACHE_MAX = 400
 
 Row = dict[str, Any]
 _DAY_CACHE: OrderedDict[tuple[Any, ...], Row] = OrderedDict()
@@ -78,6 +92,25 @@ def row_size(symbol: str, ticks_per_row: int) -> int:
             f"jadi isi minimal {need}."
         )
     return size
+
+
+def fit_ticks(symbol: str, ticks_per_row: int, high: float, low: float, max_rows: int = MAX_ROWS_PER_DAY) -> int:
+    """Tick per baris yang dipakai supaya rentang harga `low` sampai `high` tidak lebih dari `max_rows` baris.
+
+    Mengembalikan `ticks_per_row` apa adanya bila sudah muat. Bila tidak, kelipatan terkecil dari `ticks_per_row`
+    yang muat (200 menjadi 400, 600, dan seterusnya), supaya batas baris tetap jatuh di batas baris yang diminta.
+
+    Raises:
+        ProfileError: `ticks_per_row` tidak sah (lihat `row_size`).
+    """
+    size = row_size(symbol, ticks_per_row)
+    spread = max(float(high) - float(low), 0.0)
+    if spread / size <= max_rows:
+        return ticks_per_row
+    times = max(math.ceil(spread / size / max_rows), 2)
+    while spread / row_size(symbol, ticks_per_row * times) > max_rows:
+        times += 1
+    return ticks_per_row * times
 
 
 def clean_base(rows: Iterable[Mapping[str, Any]]) -> list[Row]:
@@ -296,12 +329,18 @@ def range_profile(
     ticks_per_row: int = DEFAULT_TICKS_PER_ROW,
     va_percent: int = DEFAULT_VA_PERCENT,
     base_ms: int = 60_000,
+    fit_rows: bool = False,
 ) -> Row | None:
     """Volume Profile dan TPO untuk rentang waktu bebas `[start_ms, end_ms)`. None bila candle dasarnya kurang dari 2.
 
     Isi hasilnya sama dengan satu hari dari `day_profiles` (`prices`, `tpo`, `vp`, `vp_bull`, `vp_bear`, level),
-    ditambah `first_ms`, `last_ms`, `bars`, `partial` (ada candle dasar yang hilang di dalam rentang), dan `parts`
-    (jumlah potong 24 jam yang digabung; 1 = dihitung sebagai satu segmen seperti profil harian).
+    ditambah `first_ms`, `last_ms`, `bars`, `partial` (ada candle dasar yang hilang di dalam rentang), `parts`
+    (jumlah potong 24 jam yang digabung; 1 = dihitung sebagai satu segmen seperti profil harian),
+    `ticks_per_row` (tick per baris yang DIPAKAI) dan `ticks_asked` (yang diminta).
+
+    Args:
+        fit_rows: True = bila rentang ini menjadi lebih dari `MAX_ROWS_PER_DAY` baris harga, tick per baris
+            diperbesar otomatis (`fit_ticks`) dan profil tetap dihitung. False (bawaan) = ditolak dengan pesan.
 
     Raises:
         ProfileError: Pengaturan tidak bisa dipakai, rentang terbalik, atau lebih panjang dari `MAX_RANGE_DAYS`.
@@ -316,20 +355,53 @@ def range_profile(
     members = [row for row in clean_base_cached(rows) if start_ms <= row["open_time"] < end_ms]
     if len(members) < 2:
         return None
+    asked = ticks_per_row
+    high = max(row["high"] for row in members)
+    low = min(row["low"] for row in members)
+    if (high - low) / size > MAX_ROWS_PER_DAY:
+        if not fit_rows:
+            raise ProfileError(
+                f"Tick per baris {ticks_per_row} terlalu kecil: rentang ini menjadi lebih dari {MAX_ROWS_PER_DAY} "
+                "baris harga. Perbesar angkanya."
+            )
+        ticks_per_row = fit_ticks(symbol, ticks_per_row, high, low)
+        size = row_size(symbol, ticks_per_row)
     parts: list[Row] = []
+    position = 0
     for chunk_start in range(start_ms, end_ms, DAY_MS):
-        chunk = [row for row in members if chunk_start <= row["open_time"] < chunk_start + DAY_MS]
-        body = _compute_day(chunk, symbol, ticks_per_row, va_percent, size)
-        if body is not None:
-            parts.append(body)
+        begin = position  # `members` urut waktu, jadi tiap potong 24 jam adalah irisan yang bersambung
+        while position < len(members) and members[position]["open_time"] < chunk_start + DAY_MS:
+            position += 1
+        chunk = members[begin:position]
+        if len(chunk) < 2:
+            continue
+        # Potongan yang sama (rentang tidak digeser, angka tidak diubah) tidak dihitung ulang.
+        key = (
+            "range",
+            symbol,
+            ticks_per_row,
+            va_percent,
+            chunk_start,
+            len(chunk),
+            chunk[0]["open_time"],
+            chunk[-1]["open_time"],
+            round(sum(row["volume"] for row in chunk), 6),
+            chunk[-1]["close"],
+        )
+        body = _DAY_CACHE.get(key)
+        if body is None:
+            body = _compute_day(chunk, symbol, ticks_per_row, va_percent, size)
+            if body is None:
+                continue
+            _DAY_CACHE[key] = body
+            while len(_DAY_CACHE) > _CACHE_MAX:
+                _DAY_CACHE.popitem(last=False)
+        else:
+            _DAY_CACHE.move_to_end(key)
+        parts.append(body)
     if not parts:
         return None
     body = parts[0] if len(parts) == 1 else _merge(parts, size, va_percent)
-    if (body["high"] - body["low"]) / size > MAX_ROWS_PER_DAY:
-        raise ProfileError(
-            f"Tick per baris {ticks_per_row} terlalu kecil: rentang ini menjadi lebih dari {MAX_ROWS_PER_DAY} baris "
-            "harga. Perbesar angkanya."
-        )
     first_ms, last_ms = members[0]["open_time"], members[-1]["open_time"]
     expected = (last_ms - first_ms) // base_ms + 1
     return {
@@ -340,21 +412,124 @@ def range_profile(
         "developing": False,
         "row_size": size,
         "parts": len(parts),
+        "ticks_per_row": ticks_per_row,
+        "ticks_asked": asked,
         **body,
     }
 
 
+def footprint_rows(
+    prices: list[float], bull: list[float], bear: list[float], size: int, ratio: float = DEFAULT_IMBALANCE_RATIO
+) -> Row:
+    """Satu footprint (sisi Bear dan sisi Bull per baris harga) dalam bentuk yang digambar chart live.
+
+    Args:
+        prices: Batas ATAS tiap baris, urut naik (`Price_Index` dari `Segmented_TPO`).
+        bull, bear: Volume sisi Bull dan sisi Bear tiap baris (`VP_Values_Bull`, `VP_Values_Bear`).
+        size: Tinggi baris dalam satuan harga.
+        ratio: Ambang imbalance diagonal (3.0 = 300%), dihitung `diagonal_imbalance` (rumus tab Research).
+
+    Hasil: `prices`, `buy` (Bull), `sell` (Bear), `buy_marks` dan `sell_marks` (nomor baris yang imbalance),
+    `poc` (baris dengan volume total terbesar), `delta` (jumlah Bull dikurangi jumlah Bear), `row_size`.
+    """
+    sell_flags, buy_flags = diagonal_imbalance(list(bear), list(bull), ratio)
+    totals = [up + down for up, down in zip(bull, bear, strict=True)]
+    return {
+        "row_size": size,
+        "prices": [float(price) for price in prices],
+        "buy": [round(float(value), 6) for value in bull],
+        "sell": [round(float(value), 6) for value in bear],
+        "buy_marks": [index for index, flag in enumerate(buy_flags) if flag],
+        "sell_marks": [index for index, flag in enumerate(sell_flags) if flag],
+        "poc": float(prices[totals.index(max(totals))]) if totals else None,
+        "delta": round(float(sum(bull) - sum(bear)), 6),
+    }
+
+
+def range_footprints(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    symbol: str,
+    times_ms: Iterable[int],
+    chart_ms: int,
+    ticks_per_row: int = DEFAULT_TICKS_PER_ROW,
+    ratio: float = DEFAULT_IMBALANCE_RATIO,
+    va_percent: int = DEFAULT_VA_PERCENT,
+) -> tuple[list[Row], int]:
+    """Footprint per candle chart (footprint segment) untuk candle yang waktu bukanya ada di `times_ms`.
+
+    Tiap candle chart dihitung `Segmented_TPO` sebagai satu segmen selebar `chart_ms`, cara yang sama dengan
+    "Show Segment" Footprint di tab Research. Lihat docstring modul untuk arti sisi Bull dan Bear.
+
+    Args:
+        rows: Candle dasar 1 menit.
+        times_ms: Waktu buka candle chart yang dihitung (urut atau tidak; harus berjarak kelipatan `chart_ms`).
+        chart_ms: Lama satu candle chart dalam milidetik.
+        ticks_per_row: Tinggi baris footprint dalam tick.
+        ratio: Ambang imbalance diagonal (3.0 = 300%).
+
+    Returns:
+        `(daftar footprint, jumlah candle yang dilewati)`. Tiap footprint = hasil `footprint_rows` ditambah
+        `time_ms`. Candle dilewati bila menjadi lebih dari `MAX_FOOTPRINT_ROWS` baris harga.
+
+    Raises:
+        ProfileError: Pengaturan tidak sah, atau candle yang diminta lebih dari `MAX_FOOTPRINT_CANDLES`.
+    """
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not math.isfinite(ratio) or ratio < 1:
+        raise ProfileError("Ambang imbalance minimal 100 persen.")
+    if chart_ms < 60_000:
+        raise ProfileError("chart_ms minimal satu menit.")
+    size = row_size(symbol, ticks_per_row)
+    wanted = sorted({int(time) for time in times_ms})
+    if not wanted:
+        return [], 0
+    if len(wanted) > MAX_FOOTPRINT_CANDLES:
+        raise ProfileError(
+            f"Footprint per candle hanya untuk rentang sampai {MAX_FOOTPRINT_CANDLES} candle "
+            f"(rentang ini {len(wanted)} candle). Perkecil rentang atau perbesar timeframe."
+        )
+    members = [row for row in clean_base_cached(rows) if wanted[0] <= row["open_time"] < wanted[-1] + chart_ms]
+    known = set(wanted)
+    # `Segmented_TPO` memotong segmen mulai dari baris pertama, jadi baris pertama harus tepat di awal sebuah candle.
+    while members and members[0]["open_time"] not in known:
+        members.pop(0)
+    if len(members) < 2:
+        return [], 0
+    frame = pd.DataFrame(members, columns=["open_time", *_PRICE_FIELDS])
+    frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
+    segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, minutes=chart_ms / 60_000)
+    out: list[Row] = []
+    skipped = 0
+    for segment in segments:
+        time_ms = int(pd.Timestamp(segment["Anchor_Time"]).value // 1_000_000)
+        prices = segment["Price_Index"]
+        if time_ms not in known or not len(prices):
+            continue
+        if len(prices) > MAX_FOOTPRINT_ROWS:
+            skipped += 1
+            continue
+        body = footprint_rows(prices, segment["VP_Values_Bull"], segment["VP_Values_Bear"], size, float(ratio))
+        out.append({"time_ms": time_ms, **body})
+    return out, skipped
+
+
 __all__ = [
     "DAY_MS",
+    "DEFAULT_IMBALANCE_RATIO",
     "DEFAULT_TICKS_PER_ROW",
     "DEFAULT_VA_PERCENT",
     "MAX_DAYS",
+    "MAX_FOOTPRINT_CANDLES",
+    "MAX_FOOTPRINT_ROWS",
     "MAX_RANGE_DAYS",
     "MAX_ROWS_PER_DAY",
     "ProfileError",
     "clean_base",
     "clear_cache",
     "day_profiles",
+    "fit_ticks",
+    "footprint_rows",
+    "range_footprints",
     "range_profile",
     "row_size",
 ]

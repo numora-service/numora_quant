@@ -2071,6 +2071,59 @@ manual dan pembantu gambar (plot, box, line, fill dua plot, polyline, label), da
   pesan. Di Pine batas bawaan 50 dan objek tertua dibuang diam-diam.
 - Tanda `plotshape` dan label digambar di kanvas chart, jadi tidak ikut terbawa bila chart diekspor oleh pustaka.
 
+## Profil rentang: tata letak Research dan footprint (31 Des 2026 pagi)
+
+Cabang `feat/range-profile-research`, ditumpuk di atas `feat/indicator-kit` (PR #47). Permintaan pemilik 07.46
+WITA: profil rentang "tidak kebaca" untuk rentang panjang; batang kanan volume total, batang kiri delta, sama
+seperti di Research; tambah footprint segment dan session.
+
+### Sebab "tidak kebaca"
+
+Bukan jumlah candle. Satu profil dibatasi 800 baris harga; rentang panjang dengan tick kecil (mis. 21 Feb sampai
+14 Mar 2021 dengan 200 tick) melebihi batas itu, `range_profile` melempar `ProfileError`, dan layar hanya
+menggambar kotak kosong tanpa sebab. Batas kedua: rentang paling panjang 31 hari.
+
+### Yang selesai
+
+- `live_profile.fit_ticks`: kelipatan tick terkecil yang membuat rentang muat di 800 baris. `range_profile(...,
+  fit_rows=True)` memakainya; hasil memuat `ticks_per_row` yang dipakai dan `ticks_asked`. Legenda menulis
+  "dipakai N tick per baris (diminta M: ...)".
+- `MAX_RANGE_DAYS` 31 menjadi 92. Potongan 24 jam profil rentang disimpan di cache memori, jadi menggeser atau
+  mengubah setting rentang yang sama tidak menghitung ulang. Terukur di sandbox: 21 hari sekitar 4,5 detik
+  pertama kali lalu 0,07 detik; 83 hari sekitar 12,6 detik pertama kali.
+- Rentang yang gagal dihitung dikirim dengan `reason`, dan pita rentang menulis "tidak digambar: sebabnya".
+- Tata letak Research di `numora_live_chart.js` (`drawRange`): satu sumbu, delta di kiri (hijau/merah), volume
+  total di kanan (abu-abu, value area lebih terang, POC kuning), TPO di sisi kanan rentang, garis POC/VAH/VAL
+  dengan warna Research. Profil harian (`drawDay`) dan footprint aggTrades Execution tidak diubah.
+- Footprint profil rentang, dua saklar baru di kelompok "Footprint":
+  - **segment**: `live_profile.range_footprints` memanggil `Segmented_TPO` satu kali dengan `minutes` = timeframe
+    chart, lalu `footprint_rows` menyusun Bull/Bear per baris, POC, delta, dan imbalance diagonal
+    (`features/footprint.diagonal_imbalance`, rumus yang sama dengan Research). Digambar dengan `drawPrint` yang
+    sudah ada. Paling banyak 300 candle per rentang dan 400 baris per candle.
+  - **session**: satu footprint untuk seluruh rentang di kanan rentang, dengan tick sendiri.
+- `ParamSpec.group` dan kunci `head` di `edit_fields`: panel setting profil rentang terbagi "Profil" dan
+  "Footprint" dengan judul kelompok, seperti panel setting di Research.
+
+### Test
+
+- `test_live_profile.py` (+7): `fit_ticks`, rentang yang dulu ditolak kini muat, cache potongan, `footprint_rows`,
+  `range_footprints` sama dengan `Segmented_TPO` langsung, masukan buruk dan candle yang dilewati.
+- `test_sim_view.py` (+4): tick diperbesar dan ditulis di legenda, footprint segment dan session (jumlah volume
+  sama dengan candle dan dengan profil), rentang lebih dari 300 candle menulis sebabnya, judul kelompok isian.
+- Cek browser (Chromium sandbox, catatan T000023, candle arsip): rentang 951 candle (40 hari) terbaca dengan 400
+  tick; delta kiri dan volume kanan; TPO di kanan; footprint session dengan angka (tick 5000); footprint segment
+  dengan angka saat candle 68 piksel; halaman Execution (sesi demo) tetap menggambar profil harian.
+
+### Batasan dan yang belum
+
+- Bull dan Bear di footprint ini adalah ARAH candle 1 menit, bukan sisi agresor, sama dengan sumber "candle" di
+  Research. Footprint dari tiap transaksi (aggTrades) tidak ada di Simulasi karena datanya hanya beberapa hari.
+- Footprint segment hanya untuk rentang sampai 300 candle chart dan baru terlihat saat candle selebar 14 piksel
+  atau lebih.
+- Cache potongan hanya di memori (400 potong); hilang saat aplikasi dimulai ulang. Belum disimpan ke parquet.
+- Bukan pengujian: tidak ada strategi yang dijalankan, tracker tidak ditulis, hitungan tetap 2.646, holdout tidak
+  dibaca.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2502,3 +2555,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    Footprint. Pemberitahuan Reflex 0.12.1.post1: DITUNDA; versi tetap 0.9.11 sampai ada PR naik versi tersendiri
    dengan gerbang penuh dan cek browser semua halaman (0.10 dan 0.12 memuat perubahan yang merusak di state dan
    background task). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+33. Profil rentang tata letak Research dan footprint (31 Des 2026 pagi): pemilik me-merge PR #46, PR #47, lalu PR
+   ini, menarik `main`, dan mencoba di Strategy > Simulasi: seret rentang panjang (lebih dari sebulan), buka
+   gerigi, nyalakan Footprint segment dan session. Antrean tetap: (a) seret stop/TP di chart Execution
+   benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi sebagai setting bernama, kecuali TPO, VP,
+   Delta VP, dan Footprint. Bila rentang 3 bulan terasa lambat tiap kali aplikasi dimulai ulang, potongan 24 jam
+   bisa disimpan ke parquet (belum dikerjakan). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.

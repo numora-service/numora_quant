@@ -224,11 +224,16 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   candle di holdout tidak dibaca. Indikatornya dari katalog `_2_strategy/chart_indicators.py` (satu-satunya
   sumber daftar; menambah indikator = `register(ChartIndicator(...))`, layar tidak diubah) dan wajib lolos
   `test_lines_never_use_later_candles`. Garis strategi dari `StrategySpec.plots`, yang tidak boleh dipanggil
-  backtest maupun engine live. Profil rentang lewat `live_profile.range_profile` (tetap `Segmented_TPO`).
+  backtest maupun engine live. Profil rentang lewat `live_profile.range_profile` (tetap `Segmented_TPO`;
+  paling panjang 92 hari; tick diperbesar otomatis lewat `fit_ticks` supaya tidak lebih dari 800 baris).
   Chartnya memakai `assets/numora_live_chart.js` yang sama dengan Execution (`chart_script` di
   `_sim_states.py`); perubahan di berkas JS itu wajib dicek di dua halaman. Zoom roda mouse mengikuti saklar,
-  sama dengan Execution. Footprint tidak ada di Simulasi (aggTrades hanya beberapa hari). Potongan tampilan
-  bersama halaman Strategy ada di `_2_strategy/_parts.py`. Panduan: `docs/SIMULATION_CHART.md`.
+  sama dengan Execution. Footprint aggTrades tidak ada di Simulasi (aggTrades hanya beberapa hari); yang ada
+  adalah footprint profil rentang (segment dan session) dari candle 1 menit lewat `Segmented_TPO`
+  (`live_profile.range_footprints`, `footprint_rows`), jadi Bull/Bear = arah candle 1 menit, bukan sisi
+  agresor, dan teks di layar harus tetap menyebut itu. Isian indikator boleh diberi `ParamSpec.group` supaya
+  panel setting terkelompok. Potongan tampilan bersama halaman Strategy ada di `_2_strategy/_parts.py`.
+  Panduan: `docs/SIMULATION_CHART.md`.
 - Kit skrip indikator (`_1_data_n_research/features/kit/`, gaya Pine Script): `@indicator` mendaftarkan skrip,
   `ta`, `timeframe`, `barstate`, `color`, `inputs` adalah pembantunya, dan `s.plot/hline/fill/bgcolor/plotshape/
   box/line/label/polyline` menggambarnya. Aturannya: (1) kit TIDAK mengimpor `features/incremental` (yang

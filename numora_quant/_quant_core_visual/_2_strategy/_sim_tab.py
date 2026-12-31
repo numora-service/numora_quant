@@ -215,6 +215,8 @@ def _legend_row(row) -> rx.Component:
 def _field(row) -> rx.Component:
     """Satu isian panel setting: saklar untuk pilihan nyala atau mati, selain itu angka bebas."""
     return rx.box(
+        # Judul kelompok (mis. "Profil", "Footprint") di atas isian pertama kelompok itu.
+        rx.cond(row["head"] != "", rx.box(_section(row["head"]), padding="2px 0 4px 0")),
         rx.cond(
             row["kind"] == ci.BOOL,
             rx.flex(

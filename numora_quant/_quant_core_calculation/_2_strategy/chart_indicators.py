@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pandas as pd
@@ -67,6 +67,8 @@ class ParamSpec:
         kind: `INT`, `FLOAT`, atau `BOOL` (saklar).
         minimum, maximum: Batas isi (termasuk). Di luar batas ditolak dengan pesan, tidak dibulatkan diam-diam.
         hint: Satu kalimat: apa artinya angka ini dan apa akibat membesarkan atau mengecilkannya.
+        group: Judul kelompok di panel setting (mis. "Profil", "Footprint"). Isian berurutan dengan judul yang
+            sama ditampilkan di bawah satu judul. Kosong = tanpa judul.
     """
 
     key: str
@@ -76,6 +78,7 @@ class ParamSpec:
     minimum: float = 1
     maximum: float = MAX_PERIOD
     hint: str = ""
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -624,24 +627,99 @@ register(
         short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
     )
 )
+_RANGE_PROFILE = "Profil"
+_RANGE_FOOTPRINT = "Footprint"
+_RANGE_PARAMS = (
+    replace(_PROFILE_PARAMS[0], group=_RANGE_PROFILE),
+    replace(_PROFILE_PARAMS[1], group=_RANGE_PROFILE),
+    ParamSpec(
+        "vp",
+        "Volume total (batang kanan)",
+        True,
+        BOOL,
+        hint="Batang ke kanan dari garis tegak: volume total tiap baris harga.",
+        group=_RANGE_PROFILE,
+    ),
+    ParamSpec(
+        "delta",
+        "Delta (batang kiri)",
+        True,
+        BOOL,
+        hint="Batang ke kiri dari garis tegak: volume sisi Bull dikurangi sisi Bear tiap baris. Hijau = Bull "
+        "lebih besar, merah = Bear lebih besar.",
+        group=_RANGE_PROFILE,
+    ),
+    ParamSpec("tpo", "TPO", False, BOOL, hint="Gambar TPO rentang ini di sisi kanan rentang.", group=_RANGE_PROFILE),
+    replace(_PROFILE_PARAMS[2], group=_RANGE_PROFILE),
+    ParamSpec(
+        "fp_segment",
+        "Footprint segment (tiap candle)",
+        False,
+        BOOL,
+        hint="Angka Bear | Bull per baris harga di tiap candle dalam rentang. Baru terlihat saat chart diperbesar "
+        "sampai candle cukup lebar.",
+        group=_RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_ticks",
+        "Tick per baris segment",
+        1000,
+        INT,
+        1,
+        100_000,
+        "Tinggi baris footprint tiap candle dalam tick. 1000 = baris setinggi 100 USDT.",
+        _RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_session",
+        "Footprint session (seluruh rentang)",
+        False,
+        BOOL,
+        hint="Satu tabel Bear | Bull per baris harga untuk seluruh rentang, digambar tepat di kanan rentang.",
+        group=_RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_session_ticks",
+        "Tick per baris session",
+        1000,
+        INT,
+        1,
+        100_000,
+        "Tinggi baris footprint session dalam tick. Diperbesar otomatis bila rentang menjadi terlalu banyak baris.",
+        _RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "imb_pct",
+        "Threshold imbalance (%)",
+        300,
+        INT,
+        100,
+        10_000,
+        "Satu sisi ditandai bila volumenya minimal sekian persen dari sisi lawan di baris sebelahnya (diagonal). "
+        "300 = tiga kali lipat.",
+        _RANGE_FOOTPRINT,
+    ),
+)
 register(
     ChartIndicator(
         key="range",
         name="Profil rentang (seret di chart)",
         group="Profil",
-        use="Volume Profile dan TPO untuk rentang waktu yang kamu tarik sendiri di chart, seperti Fixed Range Volume "
-        "Profile di TradingView.",
-        read="Pilih, lalu seret dari candle awal ke candle akhir. Seret tepi kiri atau kanan untuk mengubah rentang, "
-        "seret batang judul di atasnya untuk memindahkan. Profil dihitung ulang saat mouse dilepas.",
-        limits="Rentang sampai 24 jam dihitung seperti profil harian. Rentang lebih panjang = gabungan potongan 24 "
-        "jam (volume dan TPO tiap baris dijumlahkan). Paling panjang 31 hari. Dihitung dari candle 1 menit.",
+        use="Volume Profile, delta, TPO, dan footprint untuk rentang waktu yang kamu tarik sendiri di chart, seperti "
+        "Fixed Range Volume Profile di TradingView. Tata letaknya sama dengan tab Research: delta di kiri, volume "
+        "total di kanan.",
+        read="Pilih, lalu seret dari candle awal ke candle akhir. Dari garis tegak di kiri rentang: batang ke kanan "
+        "= volume total (kuning = POC, hijau tua = value area), batang ke kiri = delta (hijau = sisi Bull lebih "
+        "besar, merah = sisi Bear lebih besar). Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, "
+        "tepi terang atau bintang = imbalance. Seret tepi kiri atau kanan untuk mengubah rentang, seret batang "
+        "judul untuk memindahkan.",
+        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
+        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
+        "perkiraan. Rentang lebih dari 24 jam = gabungan potongan 24 jam. Paling panjang 92 hari. Bila rentang "
+        "menjadi lebih dari 800 baris harga, tick per baris diperbesar otomatis dan ditulis di legenda. Footprint "
+        "segment hanya untuk rentang sampai 300 candle.",
         kind=KIND_RANGE,
-        params=(
-            *_PROFILE_PARAMS[:2],
-            ParamSpec("vp", "Volume Profile", True, BOOL, hint="Gambar Volume Profile rentang ini."),
-            ParamSpec("tpo", "TPO", False, BOOL, hint="Gambar TPO rentang ini."),
-            _PROFILE_PARAMS[2],
-        ),
+        params=_RANGE_PARAMS,
         short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
     )
 )
