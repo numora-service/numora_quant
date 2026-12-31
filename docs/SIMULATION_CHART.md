@@ -268,6 +268,46 @@ Chart bulanannya Plotly; chart Simulasi tetap lightweight.
   (hitungannya berat dan tidak tampil di sini), jadi klik tanggal di Simulasi sekitar 1 sampai 3 detik.
 - Bukan pengujian: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
 
+## Panel per jam dan per menit
+
+Di bawah chart utama ada kartu **Per jam dan per menit (satu session)**. Isinya meniru chart per jam dan per menit
+tab Research (`Drill_Charts`), tetapi chartnya lightweight seperti chart Simulasi.
+
+Cara pakai:
+
+1. Pilih session: centang satu tanggal di navigator tanggal (bila beberapa tanggal dicentang, tanggal PERTAMA yang
+   diklik yang dipakai, sama dengan Research), atau tekan **Session trade ini** untuk session yang memuat trade
+   yang sedang tampil.
+2. Panel **Per jam** menggambar session itu dari 08.00 WITA sampai 08.00 WITA berikutnya, satu candle per timeframe
+   panel (bawaan 60 menit).
+3. Klik nomor blok untuk membukanya di panel **Per menit** (bawaan candle 1 menit). Boleh banyak dan boleh tidak
+   berurutan; **Semua** memilih seluruh session, **Hapus** mengosongkan. Ukuran satu blok = timeframe panel per jam,
+   paling kecil 15 menit (aturan yang sama dengan Research).
+4. Timeframe kedua panel diisi bebas dalam menit (1 sampai 1440) di panel **Setting**, kartu **Umum**, bagian
+   "Panel per jam dan per menit". Diterapkan saat kotaknya ditinggalkan. Bila timeframe per jam diganti, blok
+   terpilih dipindahkan ke ukuran baru tanpa mengubah rentang waktunya.
+
+Cara baca:
+
+- Indikator dan setting profil sama dengan chart utama: yang dinyalakan di panel Setting (Footprint, TPO, Volume
+  Profile, Volume Delta, CVD) dan indikator dari tombol Indikator ikut tergambar di kedua panel. Nyalakan
+  **Footprint > Show Segment** untuk melihat volume beli dan jual per harga di tiap candle panel.
+- Panel per jam: satu profil untuk seluruh session. Panel per menit: satu profil untuk tiap deret blok yang
+  berurutan. Contoh: blok 0, 1, dan 5 menghasilkan dua profil (08.00-10.00 dan 13.00-14.00 WITA); menit di antara
+  keduanya tidak ikut dihitung.
+- Trade arsip yang ada di session itu tetap digambar sebagai kotak.
+- Baris di bawah tiap panel menulis rentang waktu, jumlah candle, dan sumber volume yang dipakai.
+
+Batasan:
+
+- Garis strategi dan profil rentang seretan TIDAK digambar di kedua panel (hanya di chart utama). Garis strategi
+  bisa jauh dari harga session itu sehingga candle panel menjadi gepeng.
+- Klik candle di panel per jam belum memilih blok (di Research bisa); pakai tombol nomor.
+- Footprint tiap candle paling banyak 300 candle per profil. Bila lebih (mis. Semua blok dengan candle 1 menit),
+  baris keterangan menulis "footprint segment tidak digambar"; kecilkan pilihan blok atau besarkan timeframe.
+- Session di luar data catatan (termasuk masa holdout) ditolak dengan pesan di atas panel.
+- Bukan pengujian: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
+
 ## Indikator yang tersedia
 
 | Kelompok | Indikator | Letak |

@@ -26,9 +26,16 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_vi
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
     Chart_State,
+    drill_block_minutes,
+    drill_blocks,
+    remap_blocks,
 )
 
 CHART_ID = "numora-sim-chart"
+HOUR_CHART_ID = "numora-sim-hour-chart"  # panel per jam: satu session dari navigator tanggal
+MINUTE_CHART_ID = "numora-sim-minute-chart"  # panel per menit: blok terpilih dari session itu
+DRILL_HOUR_TF = 60  # bawaan panel per jam (menit), sama dengan `Hr_TF_Min` tab Research
+DRILL_MINUTE_TF = 1  # bawaan panel per menit, sama dengan `Mn_TF_Min` tab Research
 RANGE_EVENT_ID = f"{CHART_ID}-range-event"
 RANGE_KEY = "range"
 SESSION_KEY = "session"
@@ -44,9 +51,9 @@ TOOL_RANGE = "range"
 WAIT_TRIES = 60  # x 100 ms: menunggu pustaka chart selesai dimuat setelah sub-tab dibuka
 
 
-def chart_script(payload: dict[str, Any], tool: str = "") -> str:
+def chart_script(payload: dict[str, Any], tool: str = "", chart_id: str = CHART_ID) -> str:
     """JavaScript yang mengirim data ke chart. Menunggu sebentar bila pustaka chart atau kotaknya belum siap."""
-    chart, data = json.dumps(CHART_ID), json.dumps(payload, allow_nan=False)
+    chart, data = json.dumps(chart_id), json.dumps(payload, allow_nan=False)
     return (
         "(async () => {"
         f"  for (let i = 0; i < {WAIT_TRIES}; i++) {{"
@@ -119,7 +126,25 @@ class Sim_State(rx.State):
     Set_Error: str = ""
     Set_Notice: str = ""
 
+    # Panel per jam dan per menit (seperti `Drill_Charts` tab Research, tetapi chartnya lightweight).
+    Drill_Day: str = ""  # tanggal session yang sedang dibuka; kosong = belum ada session dipilih
+    Hour_TF_Text: str = str(DRILL_HOUR_TF)
+    Minute_TF_Text: str = str(DRILL_MINUTE_TF)
+    Blocks: list[int] = []  # nomor blok terpilih untuk panel per menit (boleh banyak, boleh tidak berurutan)
+    Block_Buttons: list[dict[str, str]] = []
+    Block_Label: str = "Jam:"
+    Hour_Error: str = ""
+    Minute_Error: str = ""
+    Hour_Notes: list[str] = []
+    Minute_Notes: list[str] = []
+
     _records: list[dict[str, Any]] = []
+    _drill_day: int = 0  # awal session (ms); 0 = belum ada
+    _trade_day: int = 0  # awal session yang memuat trade yang sedang tampil
+    _hr_tf: int = DRILL_HOUR_TF
+    _mn_tf: int = DRILL_MINUTE_TF
+    _hour_sig: str = ""  # sidik pilihan yang terakhir digambar; sama = panel tidak dihitung ulang
+    _minute_sig: str = ""
     _ids: dict[str, str] = {}  # teks pilihan -> nomor catatan
     _strategies: dict[str, str] = {}  # teks pilihan -> nama strategi
     _active: list[dict[str, Any]] = []  # indikator terpasang (`sim_view.new_item`)
@@ -184,6 +209,73 @@ class Sim_State(rx.State):
         self.Head, self.Legend, self.Rows, self.Notes, self.Total = {}, [], [], [], 0
 
     def _draw(self):
+        """Gambar chart utama lalu panel per jam dan per menit (bila ada session yang dibuka)."""
+        main = self._draw_main()
+        return [event for event in (main, *self._draw_drill()) if event is not None] or None
+
+    def _sync_blocks(self) -> None:
+        """Tombol blok mengikuti timeframe panel per jam dan pilihan sekarang."""
+        size = drill_block_minutes(self._hr_tf)
+        self.Block_Label = "Jam:" if size == 60 else f"Blok {size} menit:"
+        self.Block_Buttons = [
+            {"i": str(row["i"]), "title": str(row["title"]), "on": "1" if row["i"] in self.Blocks else "0"}
+            for row in drill_blocks(self._hr_tf)
+        ]
+
+    def _drill_view(self, chart_id: str, run_id: str, active: list[dict[str, Any]], minutes: int, spans: list):
+        """Satu panel: `(kejadian kirim ke chart atau None, pesan salah, keterangan)`."""
+        try:
+            view = sim.build(
+                self._records, run_id, active=active, wheel=self.Wheel, timeframe=minutes, spans=spans
+            )  # fmt: skip
+            script = chart_script(view["payload"], "", chart_id)
+        except (sim.SimError, ci.IndicatorError) as exc:
+            return None, str(exc), []
+        except Exception as exc:
+            return None, f"Panel tidak bisa disusun ({type(exc).__name__}).", []
+        notes = [f"{view['head']['window']} · {view['head']['candles']} candle {minutes} menit"]
+        notes += [f"{row['title']}: {row['detail']}" for row in view["legend"] if row["visible"] and row["detail"]]
+        return rx.call_script(script), "", [*notes, *view["notes"]]
+
+    def _draw_drill(self) -> list:
+        """Kirim panel per jam dan per menit. Panel yang pilihannya tidak berubah tidak dihitung ulang."""
+        self._sync_blocks()
+        run_id = self._ids.get(self.Run)
+        if run_id is None or not self._drill_day:
+            return []
+        # Rentang seretan milik chart utama. Garis strategi juga tidak ikut: letaknya bisa jauh dari harga session
+        # itu, sehingga candle panel menjadi gepeng; garis itu tetap ada di chart utama.
+        active = [item for item in self._active if item["key"] not in (RANGE_KEY, "strategy")]
+        base = [run_id, self._drill_day, active, self.Wheel]
+        events: list = []
+        sig = json.dumps([*base, self._hr_tf], sort_keys=True, default=str)
+        if sig != self._hour_sig:
+            spans = sim.block_spans(self._drill_day, 1440)
+            event, self.Hour_Error, self.Hour_Notes = self._drill_view(
+                HOUR_CHART_ID, run_id, active, self._hr_tf, spans
+            )
+            self._hour_sig = sig if event is not None else ""
+            events.append(event)
+        sig = json.dumps([*base, self._hr_tf, self._mn_tf, self.Blocks], sort_keys=True, default=str)
+        if not self.Blocks:
+            self.Minute_Error, self.Minute_Notes, self._minute_sig = "", [], ""
+        elif sig != self._minute_sig:
+            spans = sim.block_spans(self._drill_day, drill_block_minutes(self._hr_tf), self.Blocks)
+            event, self.Minute_Error, self.Minute_Notes = self._drill_view(
+                MINUTE_CHART_ID, run_id, active, self._mn_tf, spans
+            )
+            self._minute_sig = sig if event is not None else ""
+            events.append(event)
+        return events
+
+    def _open_drill(self, day_ms: int) -> None:
+        """Buka session `day_ms` di panel per jam. Pilihan blok dikosongkan (seperti di tab Research)."""
+        if day_ms != self._drill_day:
+            self.Blocks = []
+        self._drill_day = int(day_ms)
+        self.Drill_Day = sim.day_text(day_ms)
+
+    def _draw_main(self):
         """Susun layar dari pilihan sekarang dan kirim ke chart. Pesan salah ditulis ke `Error`; chart lama tetap."""
         self.Busy = False
         self._sync_dock()
@@ -216,6 +308,7 @@ class Sim_State(rx.State):
         self.Total, self.Trade_No = int(view["total"]), int(view["trade_no"])
         self.Trade_Text = str(self.Trade_No)
         self._own_tf, self.Bars_Max = int(view["own_timeframe"]), int(view["bars_limit"])
+        self._trade_day = int(view["trade_day_ms"])
         self.Timeframe_Text = str(view["timeframe"])
         if not self._window:  # jumlah candle bisa dikecilkan `sim_view` ke batas timeframe itu
             self._bars = int(view["bars"])
@@ -272,6 +365,7 @@ class Sim_State(rx.State):
     def open(self):
         """Sub-tab dibuka (kotak chart baru terpasang): baca catatan lalu gambar."""
         readable = self._read()
+        self._hour_sig, self._minute_sig = "", ""  # kotak chart baru terpasang: panel digambar ulang
         self._list()
         try:
             self.Sets, self.Set_Error = presets.names(), ""
@@ -357,10 +451,73 @@ class Sim_State(rx.State):
             return None
         before = list(self._window)
         self._window = [int(window[0]), int(window[1])]
-        event = self._draw()
-        if self.Error:
+        main = self._draw_main()
+        if self.Error:  # tanggal ditolak: chart dan panel yang sedang tampil dibiarkan
             self._window = before
-        return event
+            return None
+        # Panel per jam dan per menit memakai tanggal PERTAMA yang diklik, sama dengan chart drill tab Research.
+        self._open_drill(sim.days_window(days[:1])[0])
+        return [event for event in (main, *self._draw_drill()) if event is not None] or None
+
+    # ------------------------------------------------------------------ kejadian: panel per jam dan per menit
+    @rx.event
+    def drill_trade(self):
+        """Tombol "Session trade ini": buka session yang memuat trade yang sedang tampil."""
+        if not self._trade_day:
+            return None
+        self._open_drill(self._trade_day)
+        return self._draw_drill() or None
+
+    @rx.event
+    def close_drill(self):
+        """Tutup panel per jam dan per menit."""
+        self._drill_day, self.Drill_Day, self.Blocks = 0, "", []
+        self._hour_sig, self._minute_sig = "", ""
+        self.Hour_Error, self.Minute_Error, self.Hour_Notes, self.Minute_Notes = "", "", [], []
+
+    @rx.event
+    def set_drill_tf(self, name: str, value: str):
+        """Timeframe panel per jam (`hour`) atau per menit (`minute`), bebas 1 sampai 1440 menit.
+
+        Diisi di kartu Umum panel Setting dan diterapkan saat kotaknya ditinggalkan. Bila timeframe per jam
+        berubah, ukuran blok ikut berubah; pilihan blok dipindahkan ke ukuran baru tanpa mengubah rentang waktunya
+        (`remap_blocks`).
+        """
+        label = "Timeframe panel per jam" if name == "hour" else "Timeframe panel per menit"
+        try:
+            minutes = _whole(value, label)
+            if not 1 <= minutes <= sim.MAX_TIMEFRAME:
+                raise sim.SimError(f"{label}: isi 1 sampai {sim.MAX_TIMEFRAME} menit.")
+        except sim.SimError as exc:
+            self.Profile_Error, self.Profile_Rev = str(exc), self.Profile_Rev + 1
+            return None
+        self.Profile_Error = ""
+        if name == "hour":
+            if minutes != self._hr_tf and self.Blocks:
+                self.Blocks = remap_blocks(self.Blocks, self._hr_tf, minutes)
+            self._hr_tf, self.Hour_TF_Text = minutes, str(minutes)
+        else:
+            self._mn_tf, self.Minute_TF_Text = minutes, str(minutes)
+        return self._draw_drill() or None
+
+    @rx.event
+    def toggle_block(self, number: str):
+        """Klik nomor blok: masuk atau keluar dari pilihan panel per menit."""
+        if not number.isdigit() or int(number) >= len(drill_blocks(self._hr_tf)):
+            return None
+        block = int(number)
+        self.Blocks = sorted(set(self.Blocks) ^ {block})
+        return self._draw_drill() or None
+
+    @rx.event
+    def all_blocks(self):
+        self.Blocks = list(range(len(drill_blocks(self._hr_tf))))
+        return self._draw_drill() or None
+
+    @rx.event
+    def clear_blocks(self):
+        self.Blocks = []
+        return self._draw_drill() or None
 
     @rx.event
     def go_date(self):

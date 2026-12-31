@@ -17,12 +17,20 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 
 from ._parts import BORDER, _card, _note, _row, _section, _table
 from ._sim_settings import settings_bar, settings_dock
-from ._sim_states import CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
+from ._sim_states import CHART_ID, HOUR_CHART_ID, MINUTE_CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
 
 S = Sim_State
 BG = "#131722"
 FLOAT_BG = "rgba(24, 28, 39, 0.97)"
 CHART_HEIGHT = "640px"
+DRILL_HEIGHT = "560px"
+DRILL_GUIDE = (
+    "Cara pakai: pilih satu tanggal di navigator tanggal (tanggal pertama yang diklik dipakai), atau tekan Session "
+    "trade ini. Panel per jam menggambar session itu, satu candle per timeframe panel. Klik nomor blok untuk membuka "
+    "blok itu di panel per menit; boleh banyak dan boleh tidak berurutan. Indikator dan setting profil (tombol "
+    "Setting: Footprint, TPO, Volume Profile, Delta, CVD) sama dengan chart utama, kecuali garis strategi dan profil "
+    "rentang seretan yang hanya ada di chart utama. Timeframe kedua panel diisi di kartu Umum panel Setting."
+)
 NUMBERS = {"font_variant_numeric": "tabular-nums"}
 LEGEND_TEXT = {"text_shadow": "0 0 3px #131722, 0 0 3px #131722", **NUMBERS}
 LEGEND_LINE = {**LEGEND_TEXT, "white_space": "nowrap", "flex_shrink": "0"}  # satu indikator = satu baris
@@ -546,10 +554,134 @@ def _usage_card() -> rx.Component:
     )
 
 
+# ---------------------------------------------------------------------- panel per jam dan per menit
+def _drill_chart(chart_id: str) -> rx.Component:
+    """Kotak satu chart lightweight. Baris keterangan ber-id `<chart>-legend` dst. diisi oleh pustaka chart."""
+
+    def line(suffix: str) -> rx.Component:
+        return rx.text(id=f"{chart_id}-{suffix}", size="1", color_scheme="gray", style=LEGEND_TEXT)
+
+    return rx.box(
+        rx.box(id=chart_id, width="100%", height="100%"),
+        rx.vstack(
+            line("legend"),
+            line("profile"),
+            line("trade"),
+            position="absolute",
+            top="6px",
+            left="10px",
+            max_width="calc(100% - 90px)",
+            z_index="3",
+            spacing="0",
+            pointer_events="none",
+        ),
+        position="relative",
+        width="100%",
+        height=DRILL_HEIGHT,
+        background=BG,
+        border=BORDER,
+        border_radius="10px",
+        overflow="hidden",
+    )
+
+
+def _block_button(row) -> rx.Component:
+    return rx.button(
+        row["i"],
+        size="1",
+        variant=rx.cond(row["on"] == "1", "solid", "soft"),
+        title=row["title"],
+        on_click=S.toggle_block(row["i"]),
+        custom_attrs={"data-numora-sim-block": row["i"], "data-selected": row["on"]},
+    )
+
+
+def _block_selector() -> rx.Component:
+    """Pemilih blok bernomor, tata letaknya sama dengan `Hour_Selector` tab Research."""
+    return rx.vstack(
+        rx.flex(
+            rx.text(S.Block_Label, size="2"),
+            rx.foreach(S.Block_Buttons, _block_button),
+            spacing="1",
+            wrap="wrap",
+            align="center",
+        ),
+        rx.flex(
+            rx.text("Pilih cepat:", size="1", color_scheme="gray"),
+            rx.button("Semua", size="1", variant="outline", on_click=S.all_blocks),
+            rx.button("Hapus", size="1", variant="outline", color_scheme="gray", on_click=S.clear_blocks),
+            spacing="1",
+            wrap="wrap",
+            align="center",
+        ),
+        spacing="2",
+        align="start",
+        width="100%",
+    )
+
+
+def _drill_card() -> rx.Component:
+    def problem(text) -> rx.Component:
+        return rx.cond(text != "", rx.callout(text, icon="triangle-alert", color_scheme="orange", size="1"))
+
+    return _card(
+        "Per jam dan per menit (satu session)",
+        "layers",
+        _note(DRILL_GUIDE),
+        rx.flex(
+            rx.text("Session:", size="2", color_scheme="gray"),
+            rx.text(rx.cond(S.Drill_Day != "", S.Drill_Day, "belum dipilih"), size="2", weight="medium"),
+            rx.button(
+                rx.icon("crosshair", size=14),
+                "Session trade ini",
+                size="1",
+                variant="soft",
+                title="Buka session yang memuat trade yang sedang tampil di chart utama",
+                on_click=S.drill_trade,
+            ),
+            rx.cond(
+                S.Drill_Day != "",
+                rx.button("Tutup panel", size="1", variant="outline", color_scheme="gray", on_click=S.close_drill),
+            ),
+            align="center",
+            spacing="2",
+            wrap="wrap",
+        ),
+        rx.cond(
+            S.Drill_Day != "",
+            rx.vstack(
+                _section("Per jam"),
+                problem(S.Hour_Error),
+                _drill_chart(HOUR_CHART_ID),
+                rx.foreach(S.Hour_Notes, _note),
+                _section("Per menit"),
+                _block_selector(),
+                rx.cond(
+                    S.Blocks.length() > 0,
+                    rx.vstack(
+                        problem(S.Minute_Error),
+                        _drill_chart(MINUTE_CHART_ID),
+                        rx.foreach(S.Minute_Notes, _note),
+                        spacing="2",
+                        width="100%",
+                        align="stretch",
+                    ),
+                    _note("Klik salah satu nomor blok untuk membuka panel per menit."),
+                ),
+                _note(sim.NOT_A_TEST),
+                spacing="2",
+                width="100%",
+                align="stretch",
+            ),
+        ),
+    )
+
+
 def sim_tab() -> rx.Component:
     """Isi sub-tab Simulasi. `on_mount` memicu pembacaan catatan dan gambar pertama."""
     return rx.vstack(
         _chart_card(),
+        rx.cond(S.Total > 0, _drill_card()),
         rx.cond(
             S.Total > 0,
             rx.grid(

@@ -219,6 +219,12 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
+- Panel per jam dan per menit di Simulasi (`_sim_tab._drill_card`, chart `numora-sim-hour-chart` dan
+  `numora-sim-minute-chart`) TIDAK punya penyusun sendiri: keduanya memanggil `sim_view.build(spans=...)` dengan
+  rentang dari `sim_view.block_spans`. Ukuran blok dan pemindahan pilihan blok memakai fungsi Research
+  (`drill_block_minutes`, `drill_blocks`, `remap_blocks` di `research_chart_opt.py`); jangan ditulis ulang.
+  Timeframe kedua panel ada di kartu Umum panel Setting (tetap enam kartu). Panel hanya dihitung ulang bila
+  pilihannya berubah (`_hour_sig`, `_minute_sig`).
 - Navigator tanggal kaca (tahun, bulan, chart bulanan Plotly, kisi tanggal) ada di SATU tempat:
   `research_cmp/date_navigator.py`, dipakai tab Research dan sub-tab Simulasi. Jangan disalin; nilai gaya kacanya
   jangan diubah. Halaman lain memakainya dengan `date_navigator(on_pick=<kejadian>)`: `on_pick` dijalankan sesudah

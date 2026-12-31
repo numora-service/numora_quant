@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -856,8 +856,12 @@ def _session_profiles(
     tf_ms: int,
     end_ms: int,
     trades: Any = None,
+    spans: Sequence[tuple[int, int]] | None = None,
 ) -> tuple[list[Row], str]:
     """Profil tata letak Research untuk tiap session (hari UTC = 08.00 WITA) yang punya candle di layar.
+
+    Bila `spans` diisi (panel per jam dan per menit), profil dihitung untuk tiap rentang `[awal, akhir)` itu, bukan
+    per hari: satu rentang = satu deret blok yang berurutan, jadi blok yang tidak berurutan tidak saling tercampur.
 
     Tiap session dihitung dari awal harinya sampai akhir harinya, tetapi tidak melewati tepi kanan layar
     (`end_ms`), jadi session terakhir di layar bisa belum satu hari penuh. Paling banyak `lp.MAX_DAYS` session
@@ -876,13 +880,22 @@ def _session_profiles(
     main_on = not split or any(bool(main[name]) for name in main_names)
     tpo_only = {**params, "ticks_per_row": int(params["tpo_ticks"]), **dict.fromkeys(main_names, False)}
     days: dict[int, list[int]] = {}
-    for time in times:
-        days.setdefault(time // DAY_MS * DAY_MS, []).append(time)
+    stops: dict[int, int] = {}
+    if spans is None:
+        for time in times:
+            days.setdefault(time // DAY_MS * DAY_MS, []).append(time)
+        stops = {day: day + DAY_MS for day in days}
+    else:
+        for first, last in spans:
+            held = [time for time in times if first <= time < last]
+            if held:
+                days[first], stops[first] = held, last
+    unit = "session" if spans is None else "rentang blok"
     remarks: list[str] = []
     picked = sorted(days)
     if len(picked) > lp.MAX_DAYS:
         picked = picked[-lp.MAX_DAYS :]
-        remarks.append(f"hanya {lp.MAX_DAYS} session terakhir di layar")
+        remarks.append(f"hanya {lp.MAX_DAYS} {unit} terakhir di layar")
     entries: list[Row] = []
     printed = 0
     sessions = 0
@@ -890,7 +903,7 @@ def _session_profiles(
     used: dict[str, int] = {}  # sumber volume -> jumlah session yang memakainya
     for day in picked:
         inside = days[day]
-        stop = min(day + DAY_MS, end_ms)
+        stop = min(stops[day], end_ms)
         drawn = False
         if main_on:
             entry, notes = _profile_body(
@@ -933,7 +946,7 @@ def _session_profiles(
         )
     elif used:
         remarks.append(_source_remark(used, bool(params["trades"])))
-    return entries, " · ".join([f"{sessions} session", *remarks])
+    return entries, " · ".join([f"{sessions} {unit}", *remarks])
 
 
 def days_window(days: Iterable[Any]) -> tuple[int, int]:
@@ -981,6 +994,41 @@ def _date_window(window: Any, tf_ms: int, span: tuple[int, int], limit: int = MA
     return start, end, False
 
 
+def day_text(day_ms: int) -> str:
+    """Nama session untuk layar, mis. `2024-01-05 (mulai 08.00 WITA)`."""
+    return f"{_wita(day_ms)[:10]} (mulai 08.00 WITA)"
+
+
+def block_spans(day_ms: int, block_minutes: int, blocks: Iterable[int] | None = None) -> list[tuple[int, int]]:
+    """Rentang waktu `[awal, akhir)` (milidetik) untuk blok terpilih di satu session; blok berurutan digabung.
+
+    Args:
+        day_ms: Awal session (00.00 UTC = 08.00 WITA) dalam milidetik.
+        block_minutes: Ukuran satu blok dalam menit (1 sampai 1440).
+        blocks: Nomor blok (0 = blok pertama session). None = seluruh session. Nomor di luar session dibuang.
+
+    Contoh: blok 60 menit, pilihan `[0, 1, 5]` menghasilkan dua rentang: 08.00-10.00 dan 13.00-14.00 WITA.
+
+    Raises:
+        SimError: Awal session bukan batas hari, atau ukuran blok di luar batas.
+    """
+    if isinstance(day_ms, bool) or not isinstance(day_ms, int) or day_ms % DAY_MS:
+        raise SimError("Session tidak dikenal (awal session harus 08.00 WITA).")
+    if isinstance(block_minutes, bool) or not isinstance(block_minutes, int) or not 1 <= block_minutes <= 1440:
+        raise SimError("Ukuran blok diisi 1 sampai 1440 menit.")
+    if blocks is None:
+        return [(day_ms, day_ms + DAY_MS)]
+    out: list[tuple[int, int]] = []
+    for block in sorted({int(block) for block in blocks if 0 <= int(block) * block_minutes < 1440}):
+        first = day_ms + block * block_minutes * MINUTE_MS
+        last = min(first + block_minutes * MINUTE_MS, day_ms + DAY_MS)
+        if out and out[-1][1] == first:
+            out[-1] = (out[-1][0], last)
+        else:
+            out.append((first, last))
+    return out
+
+
 def build(
     records: Iterable[Mapping[str, Any]],
     run_id: str,
@@ -991,6 +1039,7 @@ def build(
     wheel: bool = True,
     window: tuple[int, int] | None = None,
     timeframe: int | None = None,
+    spans: Sequence[tuple[int, int]] | None = None,
     runs_root: str | Path | None = None,
     data_dir: str | Path | None = None,
 ) -> Row:
@@ -1008,6 +1057,9 @@ def build(
         timeframe: Timeframe chart dalam menit, bebas 1 sampai `MAX_TIMEFRAME`. None = timeframe catatan. Trade
             arsip tidak berubah (tetap hasil pengujian di timeframe catatan); hanya candle dan indikator yang
             digambar di timeframe ini. Garis strategi selalu dihitung di timeframe catatan.
+        spans: Untuk panel per jam dan per menit (`block_spans`): hanya candle di dalam rentang-rentang ini yang
+            digambar (rentang boleh tidak berurutan), profil session dihitung per rentang, dan `window` diabaikan.
+            Indikator tetap dihitung dari riwayat penuh sebelum candle itu, sama seperti chart utama.
 
     Mengembalikan dict: `payload` (kiriman ke `NumoraLive.setData`), `head` (ringkasan teks), `legend` (baris
     indikator di chart), `rows` (tabel trade di layar), `notes`, `trade_no`, `total`, `bars`.
@@ -1028,7 +1080,7 @@ def build(
         raise SimError(f"Jumlah candle diisi {MIN_BARS} sampai {MAX_BARS}.")
     limit = bars_limit(minutes)
     bars_note = ""
-    if window is None and bars > limit:
+    if window is None and spans is None and bars > limit:
         bars_note = (
             f"Jumlah candle dikecilkan dari {bars} menjadi {limit}: untuk timeframe {minutes} menit itu batasnya "
             f"(candle 1 menit yang dibaca dibatasi sekitar {MAX_SPAN_MINUTES // 1440} hari)."
@@ -1047,7 +1099,18 @@ def build(
             f"Chart digambar di timeframe {minutes} menit. Trade arsip tetap hasil pengujian di timeframe catatan "
             f"({own} menit); waktu masuk dan keluarnya ditaruh di candle {minutes} menit yang memuatnya."
         )
-    if window is None:
+    if spans is not None:
+        spans = sorted((int(first), int(last)) for first, last in spans if int(last) > int(first))
+        if not spans:
+            raise SimError("Belum ada blok yang dipilih.")
+        start_ms, end_ms, cut = _date_window((spans[0][0], spans[-1][1]), tf_ms, _span(record), MAX_BARS)
+        if cut:
+            date_notes.append(f"Rentang dipotong menjadi {MAX_BARS} candle pertama (batas layar).")
+        hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
+        if not hit.empty:
+            trade_no = int(hit.iloc[0])
+        trade = trades.iloc[trade_no - 1].to_dict()
+    elif window is None:
         trade = trades.iloc[trade_no - 1].to_dict()
         start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
     else:
@@ -1094,6 +1157,11 @@ def build(
     frame, dropped = resample_minutes(seen, minutes)
     open_ms = frame["open_time"].to_numpy(dtype="int64")
     keep = (open_ms >= start_ms) & (open_ms < end_ms)
+    if spans is not None:
+        inside_spans = np.zeros(len(open_ms), dtype=bool)
+        for first, last in spans:
+            inside_spans |= (open_ms >= first) & (open_ms < last)
+        keep &= inside_spans
     if not keep.any():
         raise SimError("Tidak ada candle lengkap di jendela itu. Coba trade lain atau perbanyak jumlah candle.")
     shown = frame.loc[keep]
@@ -1175,7 +1243,7 @@ def build(
             if visible:
                 try:
                     bodies, entry["detail"] = _session_profiles(
-                        item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days
+                        item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days, spans
                     )
                 except lp.ProfileError as exc:
                     bodies, entry["detail"] = [], f"tidak digambar: {exc}"
@@ -1333,7 +1401,7 @@ def build(
     structure = "|".join(f"{row['id']}:{row['pane']}" for row in overlays)
     payload = {
         "key": f"sim|{run_id}|{minutes}|{structure}|{sorted(options.items())}",
-        "view_key": f"sim|{run_id}|{minutes}|{start_ms}|{end_ms}",
+        "view_key": f"sim|{run_id}|{minutes}|{start_ms}|{end_ms}|{spans or ''}",
         "keep_view": True,
         "chart_seconds": minutes * 60,
         "tz_offset_seconds": WITA_SECONDS,
@@ -1356,7 +1424,8 @@ def build(
         "notes": notes,
         "trade_no": trade_no,
         "total": total,
-        "bars": bars if window is None else len(times_ms),
+        "bars": bars if window is None and spans is None else len(times_ms),
+        "trade_day_ms": int(trade["entry_time"]) // DAY_MS * DAY_MS,
         "tf_ms": tf_ms,
         "timeframe": minutes,
         "own_timeframe": own,
@@ -1377,8 +1446,10 @@ __all__ = [
     "SimError",
     "about",
     "bars_limit",
+    "block_spans",
     "build",
     "clear_cache",
+    "day_text",
     "days_window",
     "default_active",
     "edit_fields",
