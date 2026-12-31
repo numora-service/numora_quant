@@ -134,8 +134,10 @@ satu per satu. Hitungan dan tata letaknya sama dengan profil rentang, lewat `Seg
 
 Aturannya:
 
-- Setting-nya satu untuk semua session (gerigi di legenda): tick per baris, value area, saklar volume, delta,
-  TPO, garis level, dan footprint. Cara baca tiap bagian sama dengan bagian "Profil rentang".
+- Setting-nya satu untuk semua session dan diatur di panel **Setting** (lihat bagian "Panel Setting"); gerigi di
+  legenda profil session membuka panel yang sama. Cara baca tiap bagian sama dengan bagian "Profil rentang".
+- TPO boleh memakai tick per baris sendiri. Bila berbeda dari tick Volume Profile, TPO digambar sebagai profil
+  kedua di sisi kanan session dengan garis POC, VAH, VAL miliknya sendiri.
 - Session tidak bisa diseret; batasnya garis putus-putus tipis di awal hari. Profil rentang yang kamu seret
   sendiri tetap bisa dipasang bersamaan.
 - Session di tepi kanan layar dihitung hanya sampai candle terakhir di layar, jadi belum tentu satu hari penuh.
@@ -147,6 +149,48 @@ Aturannya:
 - Delta dan footprint di sini dari ARAH candle 1 menit, bukan dari transaksi (lihat "Batasan").
 - "Volume Profile harian" dan "TPO harian" yang lama masih ada di daftar indikator (profil ditempel di kanan tiap
   hari, gaya chart Execution), tetapi tidak lagi terpasang sejak awal.
+
+## Panel Setting
+
+Tombol **Setting** di atas chart membuka panel kaca enam kartu. Tata letaknya menyalin panel setting chart di tab
+Research. Lencana hijau di samping tombol menunjukkan bagian yang sedang tampil (Footprint, TPO, VP, Delta, CVD).
+Saklar berlaku seketika; angka berlaku saat kotaknya ditinggalkan (klik di luar kotak atau tekan Tab). Angka di
+luar batas ditolak dengan pesan oranye di kepala panel, dan kotaknya kembali ke nilai yang berlaku.
+
+| Kartu | Isinya |
+| --- | --- |
+| Footprint | Show Segment (tiap candle), Show Session (tabel di kanan session), tick per baris masing-masing, threshold imbalance (%) |
+| TPO | Show Session, tick per baris TPO (boleh beda dari Volume Profile) |
+| Volume Profile | Show Session (batang ke kanan), tick per baris |
+| Volume Delta | Show Session (batang ke kiri); tick mengikuti Volume Profile |
+| CVD | Tampilkan CVD, Reset per session, dengan kegunaan, cara baca, dan batasannya |
+| Umum | Garis POC/VAH/VAL, value area (%), simpan setting profil, setting indikator bernama |
+
+Empat kartu pertama mengatur indikator "Profil session". Bila profil itu sedang disembunyikan atau sudah dihapus
+dari legenda, menyentuh saklar atau angka di panel memasangnya lagi. Profil rentang yang kamu seret tetap diatur
+lewat gerigi di kotaknya sendiri.
+
+**CVD (delta kumulatif).** Garis di panel bawah: jumlah berjalan volume beli agresif dikurangi volume jual
+agresif. Sumbernya kolom taker buy di candle (sisi agresor yang dicatat bursa), jadi ini BUKAN perkiraan dari arah
+candle. "Reset per session" nyala = garis mulai lagi dari nol tiap 08.00 WITA. Garis naik = pembeli agresif lebih
+banyak; harga naik tetapi CVD turun (atau sebaliknya) = gerak harga tidak didukung sisi yang agresif. Batasan:
+resolusinya satu candle chart, bukan tiap transaksi; candle tanpa angka taker dihitung nol.
+
+**Simpan setting profil.** Tombol Simpan di kartu Umum menyimpan setting profil session di browser (localStorage),
+sama seperti setting chart di tab Research, dan dipakai lagi saat sub-tab dibuka. "Simpan otomatis" menyimpan tiap
+perubahan. Reset menghapus simpanan dan mengembalikan angka bawaan.
+
+**Setting indikator bernama.** Isi nama lalu tekan Simpan: indikator yang sedang terpasang beserta angkanya (mis.
+EMA 20, EMA 50, RSI 14, CVD, skrip) disimpan dengan nama itu. Klik namanya untuk memuat; tanda silang
+menghapusnya. Yang TIDAK ikut disimpan: profil (session, rentang, VP harian, TPO harian) dan garis strategi; saat
+sebuah setting dimuat, keduanya dibiarkan seperti yang sedang tampil. Berkasnya
+`runtime/settings/sim_indicator_sets.json` di komputermu (tidak masuk git), paling banyak 30 setting. Indikator
+yang sudah tidak ada (mis. skrip yang dihapus) dilewati dan disebut di catatan.
+
+Yang ada di panel Research tetapi belum ada di sini: garis developing dan median, zona imbalance di chart, bentuk
+kotak TPO, warna dan gaya garis kustom, serta footprint dan delta profil dari tiap transaksi (aggTrades).
+
+Mengubah setting hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian.
 
 ## Navigator tanggal
 
@@ -177,7 +221,7 @@ Chart bulanannya Plotly; chart Simulasi tetap lightweight.
 | Tren | EMA, SMA, VWAP harian | di atas candle |
 | Volatilitas | Bollinger Bands, Donchian Channel, ATR, Realized volatility | Bollinger dan Donchian di atas candle; ATR dan volatilitas di panel sendiri |
 | Momentum | RSI, Momentum | panel sendiri |
-| Order flow | Aggression z-score, Volume delta, Volume | panel sendiri |
+| Order flow | Aggression z-score, CVD (delta kumulatif), Volume delta, Volume | panel sendiri |
 | Profil | Profil session (tata letak Research), Profil rentang, Volume Profile harian, TPO harian | di atas candle |
 | Level | Level session (high, low, close kemarin, median berjalan) | di atas candle |
 
@@ -194,15 +238,15 @@ garis memanggil fungsi batch M2 (yang sama dengan yang dipakai strategi), dan TP
   di tab Research (sumber aggTrades) dan chart Execution.
 - Footprint ada di profil session dan profil rentang, keduanya dari candle 1 menit. Delta di profil itu juga
   dari arah candle 1 menit.
-- Volume delta dan Aggression butuh kolom taker buy di candle store. Bila tidak ada, panelnya kosong dan legenda
-  menuliskan sebabnya.
+- Volume delta, CVD, dan Aggression butuh kolom taker buy di candle store. Bila tidak ada, panelnya kosong dan
+  legenda menuliskan sebabnya.
 - Profil rentang yang lebih panjang dari 24 jam adalah gabungan potongan 24 jam (volume dan TPO tiap baris harga
   dijumlahkan, lalu POC dan value area dihitung dari jumlah itu). Legenda menulis "gabungan N potong 24 jam".
 - Profil harian digambar untuk paling banyak 31 hari terakhir di layar.
 - Alat gambar (garis, kotak, teks) belum ada.
 - Garis strategi hanya digambar bila timeframe chart membagi habis timeframe catatan (lihat "Timeframe bebas").
-- Panel setting enam kartu, footprint per candle dari transaksi, CVD, dan chart per jam atau per menit milik
-  Research belum ada di sini (lihat `docs/PROGRESS.md`, "Simulasi setara Research").
+- Footprint per candle dan CVD dari tiap transaksi, zona imbalance, garis developing, dan chart per jam atau per
+  menit milik Research belum ada di sini (lihat `docs/PROGRESS.md`, "Simulasi setara Research").
 - Candle dibaca dari store 1 menit lalu digabung ke timeframe chart. Candle gabungan yang menitnya tidak lengkap
   tidak digambar, dan jumlahnya ditulis di catatan bawah chart.
 
@@ -327,7 +371,9 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |
 | Jendela tanggal (murni) | `days_window`, `_date_window`, `build(window=)` di `sim_view.py` |
 | Navigator tanggal (dipakai Research dan Simulasi) | `numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/date_navigator.py` |
-| State | `numora_quant/_quant_core_visual/_2_strategy/_sim_states.py` (`open_days`) |
+| Setting indikator bernama (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_presets.py` |
+| State | `numora_quant/_quant_core_visual/_2_strategy/_sim_states.py` (`open_days`, `set_profile_*`, `save_set`) |
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/_sim_tab.py` |
+| Panel Setting enam kartu | `numora_quant/_quant_core_visual/_2_strategy/_sim_settings.py` |
 | Chart di browser | `assets/numora_live_chart.js` (dipakai juga oleh chart Execution) |
-| Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_live_profile.py`, `test_strategy_sim.py` |
+| Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_sim_presets.py`, `test_live_profile.py`, `test_strategy_sim.py` |

@@ -850,3 +850,43 @@ def test_session_profiles_with_tpo_footprints_and_a_dragged_range(runs, store, m
     bad = [dict(active[0], params={**active[0]["params"], "ticks_per_row": 0})]  # di bawah batas mesin
     refused = view(runs, store, trade_no=3, active=bad)
     assert refused["payload"]["ranges"] == [] and refused["legend"][0]["detail"].startswith("tidak digambar")
+
+
+def test_session_tpo_with_its_own_tick_is_drawn_as_a_second_profile(runs, store):
+    same = [sv.new_item("session", [], {"tpo": "1"})]  # tick TPO = tick Volume Profile: satu isi per session
+    joined = view(runs, store, trade_no=3, active=same)
+    count = len(joined["payload"]["ranges"])
+    assert count >= 3 and all(entry["id"].startswith("i1@") for entry in joined["payload"]["ranges"])
+    assert all(entry["show"]["tpo"] and entry["show"]["both"] for entry in joined["payload"]["ranges"])
+
+    own = [sv.new_item("session", [], {"tpo": "1", "tpo_ticks": "50"})]
+    out = view(runs, store, trade_no=3, active=own)
+    entries = out["payload"]["ranges"]
+    main = [entry for entry in entries if entry["id"].startswith("i1@")]
+    tpo = [entry for entry in entries if entry["id"].startswith("i1t@")]
+    assert len(main) == len(tpo) == count and len(entries) == 2 * count
+    assert out["legend"][0]["detail"].startswith(f"{count} session")  # dihitung per session, bukan per isi
+    for volume, letters in zip(main, tpo, strict=True):
+        assert volume["id"].split("@")[1] == letters["id"].split("@")[1]
+        assert (volume["from"], volume["to"]) == (letters["from"], letters["to"])
+        assert volume["show"]["vp"] and not volume["show"]["tpo"] and not volume["show"]["both"]
+        assert letters["show"] == {"vp": False, "tpo": True, "delta": False, "both": True, "levels": True}
+        assert len(letters["prices"]) > len(volume["prices"])  # tick lebih kecil = baris lebih banyak
+        assert sum(volume["vp"]) == pytest.approx(sum(joined["payload"]["ranges"][main.index(volume)]["vp"]))
+
+    alone = [sv.new_item("session", [], {"tpo": "1", "tpo_ticks": "50", "vp": "0", "delta": "0"})]
+    only = view(runs, store, trade_no=3, active=alone)["payload"]["ranges"]
+    assert len(only) == count and all(entry["id"].startswith("i1t@") for entry in only)
+    assert all(entry["show"]["tpo"] and not entry["show"]["both"] for entry in only)
+
+    off = [sv.new_item("session", [], {"tpo_ticks": "50"})]  # TPO mati: tick-nya tidak berpengaruh
+    assert len(view(runs, store, trade_no=3, active=off)["payload"]["ranges"]) == count
+
+
+def test_cvd_is_drawn_in_its_own_pane(runs, store):
+    active = [sv.new_item("cvd", [])]
+    out = view(runs, store, trade_no=3, active=active)
+    (line,) = [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
+    assert line["pane"] >= 1 and len(line["data"]) == 60 and out["legend"][0]["title"].startswith("CVD")
+    with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
+        sv.new_item("cvd", active)

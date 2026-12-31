@@ -47,6 +47,7 @@ KIND_SCRIPT = "script"  # skrip kit indikator (`features/kit`): plot dan gambar,
 SCRIPT_PREFIX = "skrip_"  # kunci katalog skrip = awalan ini + key skrip, supaya tidak bertabrakan dengan bawaan
 SCRIPT_GROUP = "Skrip"
 INT, FLOAT, BOOL = "int", "float", "bool"
+_DAY_MS = 86_400_000  # satu session: 00.00 UTC sampai 00.00 UTC (08.00 WITA)
 MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
 
 Params = Mapping[str, Any]
@@ -342,6 +343,23 @@ def _aggression(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"Z-score": out["delta_zscore"]}
 
 
+def _cvd(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Delta kumulatif: jumlah berjalan (volume beli agresif - volume jual agresif) tiap candle.
+
+    Delta satu candle = 2 x taker buy - volume, dari kolom taker buy candle (sisi agresor yang dicatat bursa).
+    `reset` nyala = hitungan mulai lagi dari nol di awal tiap session (00.00 UTC = 08.00 WITA).
+    """
+    if "taker_buy_base" not in bars.columns:
+        raise IndicatorError("kolom taker buy tidak ada di candle store")
+    volume = pd.to_numeric(bars["volume"], errors="coerce").fillna(0.0)
+    taker = pd.to_numeric(bars["taker_buy_base"], errors="coerce")
+    delta = (2.0 * taker - volume).where(taker.notna(), 0.0)
+    if params["reset"]:
+        day = pd.to_numeric(bars["open_time"]).astype("int64") // _DAY_MS
+        return {"CVD": delta.groupby(day).cumsum()}
+    return {"CVD": delta.cumsum()}
+
+
 def _session_levels(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     out = batch.session_stats(bars)
     lines = {
@@ -588,6 +606,33 @@ register(
 )
 register(
     ChartIndicator(
+        key="cvd",
+        name="CVD (delta kumulatif)",
+        group="Order flow",
+        use="Jumlah berjalan volume beli agresif dikurangi volume jual agresif, sebagai garis di panel sendiri. "
+        "Menunjukkan sisi mana yang lebih agresif sepanjang session, bukan hanya di satu candle.",
+        read="Garis naik: pembeli agresif lebih banyak. Garis turun: penjual agresif lebih banyak. Harga naik "
+        "tetapi CVD turun (atau sebaliknya) = divergensi: gerak harga tidak didukung sisi yang agresif.",
+        limits="Dari kolom taker buy candle 1 menit (sisi agresor yang dicatat bursa), digabung ke timeframe chart; "
+        "digambar sebagai garis, bukan candle seperti di tab Research. Dengan reset per session, nol ada di 08.00 "
+        "WITA. Tanpa reset, nol ada di candle pertama yang dimuat, jadi baca bentuknya, bukan angkanya.",
+        pane=PANE_OWN,
+        params=(
+            ParamSpec(
+                "reset",
+                "Reset per session",
+                True,
+                BOOL,
+                hint="Nyala: hitungan mulai dari nol tiap 08.00 WITA. Mati: terus menumpuk sepanjang layar.",
+            ),
+        ),
+        function=_cvd,
+        single=True,
+        short=lambda p: "per session" if p["reset"] else "tanpa reset",
+    )
+)
+register(
+    ChartIndicator(
         key="volume",
         name="Volume",
         group="Order flow",
@@ -702,6 +747,25 @@ _RANGE_PARAMS = (
         _RANGE_FOOTPRINT,
     ),
 )
+# Profil session: sama dengan profil rentang, ditambah tick TPO sendiri (di tab Research tiap indikator punya
+# tick per baris sendiri). Bawaannya sama dengan tick Volume Profile, jadi satu hitungan cukup untuk keduanya.
+_SESSION_PARAMS = (
+    *_RANGE_PARAMS[:5],
+    ParamSpec(
+        "tpo_ticks",
+        "Tick per baris TPO",
+        200,
+        INT,
+        1,
+        100_000,
+        "Tinggi satu baris TPO dalam tick. Boleh berbeda dari tick Volume Profile; bila berbeda, TPO dihitung "
+        "sendiri dan garis levelnya ikut memakai baris TPO.",
+        _RANGE_PROFILE,
+    ),
+    *_RANGE_PARAMS[5:],
+)
+PROFILE_KEYS = ("vp", "tpo", "range", "session")  # indikator profil: settingnya tidak ikut setting bernama
+
 register(
     ChartIndicator(
         key="range",
@@ -743,7 +807,7 @@ register(
         "terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session yang berisi "
         "sampai 300 candle chart.",
         kind=KIND_SESSION,
-        params=_RANGE_PARAMS,
+        params=_SESSION_PARAMS,
         single=True,
         short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
     )
@@ -787,6 +851,7 @@ __all__ = [
     "KIND_STRATEGY",
     "PANE_OWN",
     "PANE_PRICE",
+    "PROFILE_KEYS",
     "ChartIndicator",
     "IndicatorError",
     "Level",

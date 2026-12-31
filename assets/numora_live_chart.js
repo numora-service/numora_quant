@@ -534,7 +534,7 @@
       }
       if (show.tpo) {
         var amber = "rgb(" + TPO_RGB + ")";
-        var inset = show.vp ? 52 : 0;
+        var inset = show.vp || show.both ? 52 : 0; // `both`: VP session yang sama digambar isi lain
         levelLine(ctx, y(range.tpo_poc), at.left, at.right, amber, false, "TPO POC", inset);
         levelLine(ctx, y(range.tpo_vah), at.left, at.right, amber, true, "TPO VAH", inset);
         levelLine(ctx, y(range.tpo_val), at.left, at.right, amber, true, "TPO VAL", inset);

@@ -764,6 +764,19 @@ def _session_profiles(
         lp.ProfileError: Angka profil tidak bisa dipakai.
     """
     params = {**ci.get("session").defaults(), **item["params"]}
+    # Tick TPO boleh berbeda dari tick Volume Profile (seperti di tab Research). Bila berbeda, TPO dihitung sendiri
+    # dan dikirim sebagai isi kedua untuk session yang sama; bila sama, satu hitungan dipakai untuk semuanya.
+    split = bool(params["tpo"]) and int(params["tpo_ticks"]) != int(params["ticks_per_row"])
+    main = {**params, "tpo": False} if split else params
+    main_on = not split or any(bool(main[name]) for name in ("vp", "delta", "fp_session", "fp_segment"))
+    tpo_only = {
+        **params,
+        "ticks_per_row": int(params["tpo_ticks"]),
+        "vp": False,
+        "delta": False,
+        "fp_session": False,
+        "fp_segment": False,
+    }
     days: dict[int, list[int]] = {}
     for time in times:
         days.setdefault(time // DAY_MS * DAY_MS, []).append(time)
@@ -774,23 +787,40 @@ def _session_profiles(
         remarks.append(f"hanya {lp.MAX_DAYS} session terakhir di layar")
     entries: list[Row] = []
     printed = 0
+    sessions = 0
     for day in picked:
         inside = days[day]
-        entry, notes = _profile_body(
-            params, rows, symbol, times, tf_ms, inside[0], inside[-1], day, min(day + DAY_MS, end_ms),
-            id=f"{item['id']}@{day // 1000}", range=True, fixed=True,
-        )  # fmt: skip
-        if entry is None:
-            continue
-        entries.append(entry)
-        for note in notes:
-            if note.endswith(_SEGMENT_HINT):  # jumlah candle footprint dijumlahkan, bukan ditulis per session
-                printed += len(entry["prints"])
-            elif note not in remarks:
-                remarks.append(note)
+        stop = min(day + DAY_MS, end_ms)
+        drawn = False
+        if main_on:
+            entry, notes = _profile_body(
+                main, rows, symbol, times, tf_ms, inside[0], inside[-1], day, stop,
+                id=f"{item['id']}@{day // 1000}", range=True, fixed=True,
+            )  # fmt: skip
+            if entry is not None:
+                drawn = True
+                entries.append(entry)
+                for note in notes:
+                    if note.endswith(_SEGMENT_HINT):  # jumlah candle footprint dijumlahkan, bukan ditulis per session
+                        printed += len(entry["prints"])
+                    elif note not in remarks:
+                        remarks.append(note)
+        if split:
+            entry, notes = _profile_body(
+                tpo_only, rows, symbol, times, tf_ms, inside[0], inside[-1], day, stop,
+                id=f"{item['id']}t@{day // 1000}", range=True, fixed=True,
+            )  # fmt: skip
+            if entry is not None:
+                drawn = True
+                entry["show"]["both"] = bool(params["vp"])  # label level TPO digeser agar tidak menimpa label VP
+                entries.append(entry)
+                for note in notes:
+                    if f"TPO: {note}" not in remarks:
+                        remarks.append(f"TPO: {note}")
+        sessions += 1 if drawn else 0
     if printed:
         remarks.append(f"footprint segment {printed} candle {_SEGMENT_HINT}")
-    return entries, " · ".join([f"{len(entries)} session", *remarks])
+    return entries, " · ".join([f"{sessions} session", *remarks])
 
 
 def days_window(days: Iterable[Any]) -> tuple[int, int]:

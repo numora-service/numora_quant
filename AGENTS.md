@@ -244,7 +244,15 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   habis timeframe catatan; jangan menghitung garis strategi di timeframe lain. Profil session (`KIND_SESSION`,
   `_session_profiles`) memakai `_profile_body` yang sama dengan profil rentang dan mengirim entri `ranges`
   bertanda `fixed` (tidak bisa diseret); tiap session berhenti di tepi kanan layar (`end_ms`). Isian indikator boleh diberi `ParamSpec.group` supaya
-  panel setting terkelompok. Potongan tampilan bersama halaman Strategy ada di `_2_strategy/_parts.py`.
+  panel setting terkelompok. Panel Setting enam kartu (`_2_strategy/_sim_settings.py`: Footprint, TPO, Volume
+  Profile, Volume Delta, CVD, Umum) menyalin tata letak dock Research (`chart_settings_panel.py`, yang tidak
+  diubah) dan HANYA mengatur indikator `session` serta `cvd`; jangan menambah kartu ketujuh, dan jangan memasang
+  saklar untuk hal yang belum digambar (tulis "belum tersedia" di kartu Umum). TPO boleh punya tick sendiri
+  (`tpo_ticks`): bila berbeda dari `ticks_per_row`, `_session_profiles` mengirim isi kedua ber-id `...t@...`.
+  Setting profil session disimpan di browser (`Saved_Profile`, localStorage), seperti Research. Setting indikator
+  BERNAMA lewat `sim_presets.py` ke `runtime/settings/sim_indicator_sets.json` (tidak masuk git) dan tidak
+  memuat profil (`chart_indicators.PROFILE_KEYS`) maupun garis strategi. CVD (`cvd`) dihitung dari kolom taker
+  buy candle, bukan dari arah candle. Potongan tampilan bersama halaman Strategy ada di `_2_strategy/_parts.py`.
   Panduan: `docs/SIMULATION_CHART.md`.
 - Kit skrip indikator (`_1_data_n_research/features/kit/`, gaya Pine Script): `@indicator` mendaftarkan skrip,
   `ta`, `timeframe`, `barstate`, `color`, `inputs` adalah pembantunya, dan `s.plot/hline/fill/bgcolor/plotshape/

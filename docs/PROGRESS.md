@@ -2219,12 +2219,66 @@ Arah dari pemilik: semua yang bisa dilakukan di Research harus bisa di Simulasi,
 yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan menunggu persetujuan pemilik:
 
 1. SELESAI di PR #50 (timeframe bebas dan profil session, lihat bagian di atas).
-2. Panel setting gaya Research (maks 6 kartu: Footprint, TPO, Volume Profile, Delta, CVD, Umum) dan setting
-   bernama. TPO, VP, Delta VP, dan Footprint memakai setting Research apa adanya.
+2. SELESAI di PR #51 (panel Setting enam kartu, CVD, setting bernama; lihat bagian di bawah).
 3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
    candle 1 menit dan layar menuliskannya. Zona imbalance dan garis developing (POC, VA, median).
 4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
    bersama pemilik apakah masih perlu panel terpisah.
+
+## Simulasi: panel Setting enam kartu, CVD, setting bernama (31 Des 2026 sore)
+
+Cabang `feat/sim-settings-panel` (PR #51), dari `main` sesudah PR #46 sampai #50 di-merge. Langkah 2 dari daftar
+"Simulasi setara Research"; pemilik menjawab "lanjut nomor 2" pukul 12.12 WITA.
+
+### Keputusan pemilik
+
+- "Volume Profile harian" dan "TPO harian" TETAP ada di daftar indikator Simulasi ("tetap itu biarkan saja nomor
+  1", 31 Des 12.12 WITA). Jangan dibuang.
+- TPO, VP, Delta VP, dan Footprint "biarkan seperti research": nama saklar, urutan kartu, dan tata letak dock
+  disalin dari `chart_settings_panel.py` (berkas itu tidak diubah).
+
+### Yang selesai
+
+- `_sim_settings.py`: tombol Setting dengan lencana, dan dock kaca enam kartu (Footprint, TPO, Volume Profile,
+  Volume Delta, CVD, Umum). Saklar berlaku seketika; angka bebas berlaku saat kotaknya ditinggalkan; angka di luar
+  batas ditolak dengan pesan dan kotaknya kembali ke nilai yang berlaku. Tiap kartu punya cara baca singkat.
+- Dock mengatur indikator `session`. Profil yang disembunyikan atau dihapus dipasang lagi saat setting-nya
+  disentuh. Gerigi profil session di legenda membuka dock, bukan panel mengambang. Profil rentang tetap memakai
+  panel mengambangnya.
+- Tick TPO sendiri (`tpo_ticks` di indikator `session`): bila berbeda dari tick Volume Profile,
+  `_session_profiles` mengirim profil kedua khusus TPO (id `...t@...`) dengan levelnya sendiri. Label level TPO
+  di `numora_live_chart.js` digeser bila batang VP ikut tampil, supaya tidak bertumpuk.
+- Indikator baru `cvd` ("CVD (delta kumulatif)", kelompok Order flow, panel sendiri): jumlah berjalan
+  `2 x taker buy - volume`, dengan pilihan reset tiap session. Lolos `test_lines_never_use_later_candles`.
+- Setting profil session disimpan di browser (`numora_sim_profile_v1`): Simpan, Reset, Simpan otomatis.
+- Setting indikator bernama (`sim_presets.py`, berkas `runtime/settings/sim_indicator_sets.json`): simpan, muat,
+  hapus; paling banyak 30 setting dan 40 indikator per setting; profil dan garis strategi tidak ikut; indikator
+  yang sudah tidak ada dilewati dengan catatan; berkas rusak ditolak dengan pesan dan tidak ditimpa.
+
+### Asumsi (belum dikonfirmasi pemilik)
+
+- Simulasi punya setting profil SENDIRI, tidak berbagi nilai dengan setting chart Research.
+- Delta profil memakai tick Volume Profile (tidak dipisah seperti di Research).
+- Setting bernama hanya untuk indikator selain profil; setting profil cukup satu simpanan di browser.
+
+### Yang dicek di browser
+
+Catatan T000023, 300 candle, 60 menit: dock terbuka dan tertutup; TPO menyala; tick TPO 50 menghasilkan 26 isi
+untuk 13 session (legenda menulis tick diperbesar ke 100 karena lebih dari 800 baris); tick 0 ditolak dalam
+sekitar 0,1 detik dan kotak kembali ke 200; CVD muncul di panel kedua; footprint segment dan session menyala;
+gerigi profil session membuka dock; Simpan profil lalu sesi browser baru memakai simpanannya; setting bernama
+"CVD saja" disimpan, dimuat, dihapus; Reset mengembalikan bawaan. Halaman Execution tetap menggambar chart dan
+profil hariannya.
+
+### Batasan
+
+- Belum ada di Simulasi: garis developing dan median, zona imbalance di chart, bentuk kotak TPO, warna dan gaya
+  garis kustom, footprint dan delta profil dari transaksi (aggTrades). Kartu Umum menuliskannya.
+- Delta dan footprint profil tetap dari arah candle 1 menit; hanya CVD yang memakai sisi agresor (kolom taker
+  buy), dengan resolusi satu candle chart.
+- Dengan banyak session di layar, TPO bertick sendiri membuat chart padat (dua profil per session).
+- Setting profil tersimpan per browser; setting bernama tersimpan per komputer (folder `runtime/`).
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
 
 ## Temuan riset BTCUSDT perpetual
 
