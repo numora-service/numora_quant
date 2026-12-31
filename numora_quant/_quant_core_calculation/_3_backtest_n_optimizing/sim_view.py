@@ -689,6 +689,51 @@ def _range_profile(
     return entry, " · ".join([label, *remarks])
 
 
+def days_window(days: Iterable[Any]) -> tuple[int, int]:
+    """Jendela `[awal hari pertama, akhir hari terakhir)` dalam milidetik dari tanggal pilihan navigator.
+
+    Args:
+        days: Teks ISO awal session tiap tanggal (mis. `2021-01-05T08:00:00+08:00`). Tanggal tanpa zona waktu
+            dibaca sebagai hari yang mulai 08.00 WITA (= 00.00 UTC). Urutan bebas; tanggal yang tidak berurutan
+            menghasilkan satu jendela dari yang paling awal sampai yang paling akhir.
+
+    Raises:
+        SimError: Tidak ada tanggal, atau teksnya tidak dikenal.
+    """
+    starts: list[int] = []
+    for day in days:
+        try:
+            moment = datetime.fromisoformat(str(day).strip())
+        except ValueError:
+            raise SimError("Tanggal dari navigator tidak dikenal.") from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        starts.append(int(moment.timestamp() * 1000) // DAY_MS * DAY_MS)
+    if not starts:
+        raise SimError("Belum ada tanggal yang dipilih di navigator.")
+    return min(starts), max(starts) + DAY_MS
+
+
+def _date_window(window: Any, tf_ms: int, span: tuple[int, int]) -> tuple[int, int, bool]:
+    """Jendela tanggal dipotong ke rentang data catatan dan ke `MAX_BARS` candle. Nilai ketiga: True bila dipotong."""
+    try:
+        start, end = int(window[0]), int(window[1])
+    except (TypeError, ValueError, IndexError):
+        raise SimError("Jendela tanggal tidak dikenal.") from None
+    lo = -(-span[0] // tf_ms) * tf_ms
+    hi = span[1] // tf_ms * tf_ms
+    start = max(start // tf_ms * tf_ms, lo)
+    end = min(-(-end // tf_ms) * tf_ms, hi)
+    if end <= start:
+        raise SimError(
+            f"Tanggal itu di luar data catatan ini ({_wita(span[0])} sampai {_wita(span[1])} WITA). "
+            "Pilih tanggal di dalam rentang itu."
+        )
+    if (end - start) // tf_ms > MAX_BARS:
+        return start, start + MAX_BARS * tf_ms, True
+    return start, end, False
+
+
 def build(
     records: Iterable[Mapping[str, Any]],
     run_id: str,
@@ -697,6 +742,7 @@ def build(
     bars: int = DEFAULT_BARS,
     active: Iterable[Mapping[str, Any]] = (),
     wheel: bool = True,
+    window: tuple[int, int] | None = None,
     runs_root: str | Path | None = None,
     data_dir: str | Path | None = None,
 ) -> Row:
@@ -709,6 +755,8 @@ def build(
         bars: Jumlah candle di layar (`MIN_BARS` sampai `MAX_BARS`).
         active: Indikator terpasang (`new_item`).
         wheel: Roda mouse men-zoom chart.
+        window: Jendela tanggal `[awal, akhir)` dalam milidetik (`days_window`). Bila diisi, layar memuat jendela
+            itu (bukan `bars` candle di sekitar trade) dan `trade_no` diganti trade pertama di jendela itu.
 
     Mengembalikan dict: `payload` (kiriman ke `NumoraLive.setData`), `head` (ringkasan teks), `legend` (baris
     indikator di chart), `rows` (tabel trade di layar), `notes`, `trade_no`, `total`, `bars`.
@@ -730,9 +778,25 @@ def build(
         raise SimError("Arsip catatan ini tidak berisi trade.")
     if isinstance(trade_no, bool) or not isinstance(trade_no, int) or not 1 <= trade_no <= total:
         raise SimError(f"Nomor trade diisi 1 sampai {total}.")
-    trade = trades.iloc[trade_no - 1].to_dict()
     tf_ms = minutes * MINUTE_MS
-    start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
+    date_notes: list[str] = []
+    if window is None:
+        trade = trades.iloc[trade_no - 1].to_dict()
+        start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
+    else:
+        start_ms, end_ms, cut = _date_window(window, tf_ms, _span(record))
+        hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
+        date_notes.append(
+            f"Chart dibuka dari navigator tanggal: {_wita(start_ms)} sampai {_wita(end_ms)} WITA. Tombol Tampilkan, "
+            "panah trade, atau klik baris tabel mengembalikan chart ke satu trade."
+        )
+        if cut:
+            date_notes.append(f"Rentang tanggal dipotong menjadi {MAX_BARS} candle pertama (batas layar).")
+        if hit.empty:
+            date_notes.append(f"Tidak ada trade di tanggal itu. Kartu trade masih menampilkan trade #{trade_no}.")
+        else:
+            trade_no = int(hit.iloc[0])
+        trade = trades.iloc[trade_no - 1].to_dict()
 
     items = [dict(item) for item in active]
     warmup = 0
@@ -773,7 +837,7 @@ def build(
             }
         )
 
-    notes: list[str] = []
+    notes: list[str] = list(date_notes)
     legend: list[Row] = []
     overlays: list[Row] = []
     drawings: list[Row] = []
@@ -986,7 +1050,7 @@ def build(
         "notes": notes,
         "trade_no": trade_no,
         "total": total,
-        "bars": bars,
+        "bars": bars if window is None else len(times_ms),
         "tf_ms": tf_ms,
         "start_ms": times_ms[0],
         "end_ms": times_ms[-1],
@@ -1004,6 +1068,7 @@ __all__ = [
     "about",
     "build",
     "clear_cache",
+    "days_window",
     "default_active",
     "edit_fields",
     "new_item",

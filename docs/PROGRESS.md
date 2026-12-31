@@ -2124,6 +2124,65 @@ menggambar kotak kosong tanpa sebab. Batas kedua: rentang paling panjang 31 hari
 - Bukan pengujian: tidak ada strategi yang dijalankan, tracker tidak ditulis, hitungan tetap 2.646, holdout tidak
   dibaca.
 
+## Simulasi: navigator tanggal milik Research (31 Des 2026 pagi)
+
+Cabang `feat/sim-date-navigator`, ditumpuk di atas `feat/range-profile-research` (PR #48). Permintaan pemilik
+08.27 sampai 08.35 WITA: "bisa ngga yang simulasi dibuat seperti research? tapi chartnya tetap light weigh?",
+"aku bisa pilih tanggal kayak research juga", "navigatornya pakai floating glass di research itu, aku bisa pilih
+bulan tanggal tahun", "chartnya plotly gapapa yang navigator", "langsung ambil aja ... tujuan ku agar mudah di
+navigas aja", lalu arah besarnya: "intinya apa yang bisa dilakukan pada research harus bisa dilakukan oleh
+simulasi namun chart tampilan simulasi menggunakan light weigh".
+
+### Yang selesai
+
+- Drawer kaca Research DIPINDAH apa adanya ke `research_cmp/date_navigator.py` (Move, Don't Rewrite; nilai gaya
+  kaca tidak diubah) dan dipakai dua halaman: `Tab_Research` dan sub-tab Simulasi.
+- Kait `on_pick` opsional di `date_navigator`, `Monthly_Chart`, `research_calendar`: kejadian tambahan sesudah
+  pilihan tanggal berubah. Tanpa `on_pick`, perilaku Research sama seperti sebelumnya.
+- `sim_view.days_window` dan `build(window=...)`: chart dibuka untuk rentang tanggal (08.00 WITA tanggal paling
+  awal sampai 08.00 WITA sesudah tanggal paling akhir), dipotong ke data catatan, ke awal holdout, dan ke 2000
+  candle. Kartu trade pindah ke trade pertama di rentang itu.
+- `Sim_State.open_days`: membaca `Chart_State.Selected_Days`. Tombol Tampilkan, panah trade, Cari, baris tabel,
+  dan ganti catatan kembali ke mode satu trade.
+- `Chart_State.Figures_Paused` (`pause_figures`, `resume_figures`): selama navigator dipakai di Simulasi, chart
+  session, per jam, dan per menit Research tidak dihitung.
+- `CalendarViewState.restore_view` di `on_load` Research: bulan yang terakhir dipilih di navigator dipakai lagi.
+
+### Yang ditemukan saat cek browser
+
+- Tanpa jeda, tiap klik tanggal di Simulasi menunggu sekitar 11 detik (satu sampai tiga tanggal terpilih, data
+  Januari 2021 tanpa aggTrades), karena `Session_Figures` Research ikut dihitung walau tidak tampil. Dengan jeda:
+  1,6 sampai 3,2 detik per klik tanggal, 5,5 detik untuk klik candle di chart bulanan (diukur di sandbox).
+- Navigator dulu mencentang tanggal 1 secara otomatis saat bulan pertama dimuat. Di Simulasi itu membuat klik
+  tanggal 15 membuka tanggal 1 sampai 15. Sekarang centang otomatis itu hanya terjadi di Research.
+- Sudah ada di `main` sebelum PR ini: `on_load` Research selalu memuat bulan dari empat minggu lalu, sedangkan
+  label navigator tetap di bulan yang terakhir dipilih, sehingga keduanya bisa berbeda sesudah pindah halaman.
+  Diperbaiki dengan `restore_view`; navigator yang belum disentuh tetap seperti semula.
+- Dicek di browser: Simulasi (pilih 2021, Maret, klik 15, 18, lepas 15; klik candle 10 Maret; Juni 2026 ditolak
+  dengan pesan "di luar data catatan"), lalu Research (chart session sudah di tanggal yang sama, navigator
+  menunjuk bulan yang sama dan tanggalnya tercentang; memilih tanggal di sana tetap menggambar chart session).
+
+### Batasan yang masih ada
+
+- Pesan tolak muncul di atas chart, jadi bisa tertutup drawer selama drawer terbuka.
+- Navigator awalnya menunjuk bulan berjalan, yang di luar data catatan; pemilik memilih tahun dan bulan dulu.
+- Timeframe chart Simulasi masih milik catatan, belum bebas dalam menit.
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
+
+### Simulasi setara Research: yang belum
+
+Arah dari pemilik: semua yang bisa dilakukan di Research harus bisa di Simulasi, dengan chart lightweight. Selisih
+yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan menunggu persetujuan pemilik:
+
+1. Timeframe bebas dalam menit untuk chart Simulasi (sekarang mengikuti catatan), plus profil per session (TPO,
+   Volume Profile, Delta VP) otomatis untuk tanggal yang dipilih, dengan `Segmented_TPO` yang sama.
+2. Panel setting gaya Research (maks 6 kartu: Footprint, TPO, Volume Profile, Delta, CVD, Umum) dan setting
+   bernama. TPO, VP, Delta VP, dan Footprint memakai setting Research apa adanya.
+3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
+   candle 1 menit dan layar menuliskannya. Zona imbalance dan garis developing (POC, VA, median).
+4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
+   bersama pemilik apakah masih perlu panel terpisah.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2561,3 +2620,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi sebagai setting bernama, kecuali TPO, VP,
    Delta VP, dan Footprint. Bila rentang 3 bulan terasa lambat tiap kali aplikasi dimulai ulang, potongan 24 jam
    bisa disimpan ke parquet (belum dikerjakan). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+34. Navigator tanggal di Simulasi (31 Des 2026 pagi): pemilik me-merge PR #46, #47, #48, lalu PR ini, menarik
+   `main`, dan mencoba di Strategy > Simulasi: klik tab kaca di tepi bawah, pilih tahun, bulan, tanggal. Arah
+   berikutnya dari pemilik: Simulasi setara Research dengan chart lightweight; urutan usulan ada di bagian
+   "Simulasi setara Research: yang belum" (mulai dari timeframe bebas dalam menit dan profil per session). Antrean
+   lama tetap: (a) seret stop/TP di chart Execution benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi
+   sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint. Masih terbuka: (au), (an), (af), hasil akhir
+   `tn2`.

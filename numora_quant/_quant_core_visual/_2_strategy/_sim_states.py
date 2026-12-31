@@ -19,6 +19,9 @@ import reflex as rx
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
+    Chart_State,
+)
 
 CHART_ID = "numora-sim-chart"
 RANGE_EVENT_ID = f"{CHART_ID}-range-event"
@@ -89,6 +92,7 @@ class Sim_State(rx.State):
     _strategies: dict[str, str] = {}  # teks pilihan -> nama strategi
     _active: list[dict[str, Any]] = []  # indikator terpasang (`sim_view.new_item`)
     _bars: int = sim.DEFAULT_BARS
+    _window: list[int] = []  # [awal, akhir) ms dari navigator tanggal; kosong = jendela di sekitar trade
     _started: bool = False
 
     # ------------------------------------------------------------------ bantuan
@@ -135,6 +139,7 @@ class Sim_State(rx.State):
                 bars=self._bars,
                 active=self._active,
                 wheel=self.Wheel,
+                window=(self._window[0], self._window[1]) if len(self._window) == 2 else None,
             )
             script = chart_script(view["payload"], self.Tool)
         except (sim.SimError, ci.IndicatorError) as exc:
@@ -164,11 +169,11 @@ class Sim_State(rx.State):
 
     def _goto(self, number: int):
         """Pindah ke trade `number`. Bila chart gagal disusun, nomor kembali ke trade yang sedang tampil."""
-        before = self.Trade_No
-        self.Trade_No = number
+        before = (self.Trade_No, list(self._window))
+        self.Trade_No, self._window = number, []
         event = self._draw()
         if self.Error:
-            self.Trade_No = before
+            self.Trade_No, self._window = before
         return event
 
     def _read(self) -> bool:
@@ -211,7 +216,7 @@ class Sim_State(rx.State):
         """Ganti catatan. Garis strategi diganti milik catatan baru; indikator lain dan setting-nya tetap."""
         if label not in self._ids or label == self.Run:
             return None
-        self.Run, self.Trade_No = label, 1
+        self.Run, self.Trade_No, self._window = label, 1, []
         kept = [item for item in self._active if item["key"] not in ("strategy", RANGE_KEY)]
         fresh = [item for item in sim.default_active(self._strategies[label]) if item["key"] == "strategy"]
         self._active = [*fresh, *kept]
@@ -242,11 +247,33 @@ class Sim_State(rx.State):
         except sim.SimError as exc:
             self.Error = str(exc)
             return None
-        before = (self.Trade_No, self._bars)
-        self.Trade_No, self._bars = number, bars
+        before = (self.Trade_No, self._bars, list(self._window))
+        self.Trade_No, self._bars, self._window = number, bars, []
         event = self._draw()
         if self.Error:  # isian ditolak: kembali ke pilihan yang sedang tampil
-            self.Trade_No, self._bars = before
+            self.Trade_No, self._bars, self._window = before
+        return event
+
+    @rx.event
+    async def open_days(self):
+        """Navigator tanggal (drawer kaca dari Research): buka chart dari tanggal pertama sampai terakhir yang dipilih.
+
+        Pilihan tanggalnya milik `Chart_State` halaman Research, jadi tanggal yang sama juga terpilih di sana.
+        """
+        chart = await self.get_state(Chart_State)
+        days = list(chart.Selected_Days)
+        if not days:  # semua tanggal dilepas: chart yang sedang tampil dibiarkan
+            return None
+        try:
+            window = sim.days_window(days)
+        except sim.SimError as exc:
+            self.Error = str(exc)
+            return None
+        before = list(self._window)
+        self._window = [int(window[0]), int(window[1])]
+        event = self._draw()
+        if self.Error:
+            self._window = before
         return event
 
     @rx.event

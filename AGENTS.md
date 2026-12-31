@@ -219,6 +219,13 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
+- Navigator tanggal kaca (tahun, bulan, chart bulanan Plotly, kisi tanggal) ada di SATU tempat:
+  `research_cmp/date_navigator.py`, dipakai tab Research dan sub-tab Simulasi. Jangan disalin; nilai gaya kacanya
+  jangan diubah. Halaman lain memakainya dengan `date_navigator(on_pick=<kejadian>)`: `on_pick` dijalankan sesudah
+  `Chart_State.Selected_Days` berubah (Simulasi: `Sim_State.open_days` -> `sim_view.build(window=...)`). Halaman
+  yang tidak menampilkan chart session Research wajib memanggil `Chart_State.pause_figures` saat dipasang
+  (`Session_Figures`, `Hour_Figures`, `Minute_Figures` berat: belasan detik per klik); halaman Research memanggil
+  `resume_figures` dan `CalendarViewState.restore_view` di `on_load`.
 - Sub-tab Simulasi (halaman Strategy) juga PENAMPIL: `sim_view.py` menggambar trade ARSIP di atas candle store;
   strategi tidak dijalankan ulang, tracker tidak ditulis, hitungan pengujian tidak bertambah, dan catatan atau
   candle di holdout tidak dibaca. Indikatornya dari katalog `_2_strategy/chart_indicators.py` (satu-satunya

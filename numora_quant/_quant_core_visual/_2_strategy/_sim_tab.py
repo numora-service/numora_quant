@@ -11,6 +11,8 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.date_navigator import date_navigator
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State
 
 from ._parts import BORDER, _card, _note, _row, _section, _table
 from ._sim_states import CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
@@ -504,6 +506,12 @@ def _usage_card() -> rx.Component:
             "chart membuat Volume Profile dan TPO untuk rentang itu; seret tepinya untuk mengubah, seret batang di "
             "dasar kotaknya untuk memindahkan."
         ),
+        _note(
+            "Pindah tanggal: klik tab tanggal di tepi bawah layar. Pilih tahun dan bulan di kiri, lalu klik tanggal "
+            "di kanan atau candle di chart bulanan. Chart membuka session tanggal itu (08.00 sampai 08.00 WITA); "
+            "beberapa tanggal yang dicentang dibuka sebagai satu rentang dari yang pertama sampai yang terakhir. "
+            "Pilihan tanggal ini sama dengan yang di tab Research."
+        ),
         _section("Batasan"),
         _note(
             "Garis strategi pada walk-forward memakai parameter lipatan yang jendela ujinya memuat candle itu, jadi "
@@ -531,8 +539,12 @@ def sim_tab() -> rx.Component:
         ),
         _usage_card(),
         _picker(),
+        # Navigator tanggal kaca milik Research (tahun, bulan, chart bulanan, tanggal). Chartnya Plotly; chart
+        # Simulasi tetap lightweight. Memilih tanggal membuka chart Simulasi di tanggal itu.
+        date_navigator(on_pick=S.open_days),
         spacing="3",
         width="100%",
         align="stretch",
-        on_mount=S.open,
+        # Chart session Research tidak tampil di sini: dijeda agar klik tanggal tidak menunggu hitungannya.
+        on_mount=[Chart_State.pause_figures, S.open],
     )

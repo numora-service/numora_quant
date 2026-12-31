@@ -621,3 +621,69 @@ def test_a_broken_script_says_why_and_the_chart_survives(runs, store):
         SCRIPTS.update(before)
         for key in ("skrip_uji_rusak", "skrip_uji_gaya"):
             ci.CATALOG.pop(key, None)
+
+
+# ---------------------------------------------------------------------- navigator tanggal
+def test_days_window_spans_first_to_last_picked_day():
+    one = sv.days_window(["2024-01-05T08:00:00+08:00"])  # awal session WITA = 00.00 UTC
+    assert one == (T0 + 4 * DAY, T0 + 5 * DAY)
+    assert sv.days_window(["2024-01-05"]) == one  # tanpa zona waktu: hari mulai 08.00 WITA
+    assert sv.days_window(["2024-01-05T00:00:00+00:00"]) == one
+    # urutan klik bebas, tanggal tidak berurutan menjadi satu rentang
+    assert sv.days_window(["2024-01-09T08:00:00+08:00", "2024-01-05T08:00:00+08:00"]) == (T0 + 4 * DAY, T0 + 9 * DAY)
+    with pytest.raises(sv.SimError, match="Belum ada tanggal"):
+        sv.days_window([])
+    with pytest.raises(sv.SimError, match="tidak dikenal"):
+        sv.days_window(["kemarin"])
+
+
+def test_date_window_shows_that_day_and_picks_its_first_trade(runs, store):
+    window = sv.days_window(["2024-01-05"])
+    out = view(runs, store, trade_no=4, window=window)
+    times = [row["time"] * 1000 for row in out["payload"]["candles"]]
+    assert times == [T0 + 4 * DAY + hour * HOUR for hour in range(24)]  # tepat satu session, tidak lebih
+    assert out["trade_no"] == 2 and out["payload"]["focus"] == 2  # trade jam ke-100 ada di hari itu
+    assert out["bars"] == 24 and out["head"]["candles"] == "24"
+    assert out["head"]["window"] == "2024-01-05 08:00 sampai 2024-01-06 08:00 WITA"
+    assert [row["no"] for row in out["rows"]] == ["2"]
+    assert any("navigator tanggal" in note for note in out["notes"])
+    assert not any("Tidak ada trade" in note for note in out["notes"])
+    # jumlah candle isian tidak dipakai di mode tanggal
+    assert view(runs, store, bars=sv.MAX_BARS, window=window)["payload"]["candles"] == out["payload"]["candles"]
+
+    several = view(runs, store, window=sv.days_window(["2024-01-07", "2024-01-05"]))
+    assert len(several["payload"]["candles"]) == 72 and several["trade_no"] == 2
+
+
+def test_date_window_without_trades_keeps_the_trade_card_and_says_so(runs, store):
+    out = view(runs, store, trade_no=3, window=sv.days_window(["2024-01-01"]))
+    assert out["trade_no"] == 3 and out["rows"] == []
+    assert any("Tidak ada trade di tanggal itu" in note and "#3" in note for note in out["notes"])
+
+
+def test_date_window_is_clipped_to_the_record_and_to_the_screen_limit(runs, store, monkeypatch):
+    with pytest.raises(sv.SimError, match="di luar data catatan"):
+        view(runs, store, window=sv.days_window(["2025-03-01"]))
+    with pytest.raises(sv.SimError, match="di luar data catatan"):
+        view(runs, store, window=sv.days_window(["2023-12-25"]))
+    for bad in ((1,), ("a", "b"), None.__class__):
+        with pytest.raises(sv.SimError, match="Jendela tanggal"):
+            view(runs, store, window=bad)
+    edge = view(runs, store, window=(T0 - 2 * DAY, T0 + DAY))  # sebagian di luar: dipotong ke awal data
+    assert edge["payload"]["candles"][0]["time"] * 1000 == T0 and len(edge["payload"]["candles"]) == 24
+
+    monkeypatch.setattr(sv, "MAX_BARS", 60)
+    cut = view(runs, store, window=sv.days_window(["2024-01-05", "2024-01-07"]))  # 72 candle diminta
+    assert len(cut["payload"]["candles"]) == 60
+    assert cut["payload"]["candles"][0]["time"] * 1000 == T0 + 4 * DAY  # yang dibuang adalah ujung belakang
+    assert any("dipotong menjadi 60 candle" in note for note in cut["notes"])
+
+
+def test_date_window_never_enters_the_holdout():
+    span = sv._span(record(data_end="2026-12-01 00:00"))  # catatan berakhir di dalam holdout: dipotong di awalnya
+    day = PROJECT_HOLDOUT.start_ms
+    for window in ((day, day + DAY), (day + 30 * DAY, day + 31 * DAY)):
+        with pytest.raises(sv.SimError, match="di luar data catatan"):
+            sv._date_window(window, HOUR, span)
+    # jendela yang melewati batas dipotong tepat di awal holdout
+    assert sv._date_window((day - DAY, day + DAY), HOUR, span) == (day - DAY, day, False)

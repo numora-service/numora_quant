@@ -1,7 +1,11 @@
 """Periksa state dan susunan sub-tab Simulasi tanpa server, jaringan, atau data pasar asli."""
 
+import asyncio
 import json
+from datetime import date
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 import reflex as rx
 
@@ -17,6 +21,9 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests._helper
     raw_klines,
 )
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests.test_sim_view import DAYS, PLAN, record, save
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_calendar_cmp import (
+    CalendarViewState,
+)
 from numora_quant._quant_core_visual._2_strategy import _sim_states as states
 from numora_quant._quant_core_visual._2_strategy._sim_states import Sim_State
 from numora_quant._quant_core_visual._2_strategy._sim_tab import sim_tab
@@ -112,6 +119,76 @@ def test_navigation_by_step_number_date_and_table_row(state):
     assert state.pick("3") is not None and state.Trade_No == 3
     assert state.pick("0") is None and state.pick("x") is None and state.pick("99") is None
     assert state.set_wheel(False) is not None and state.Wheel is False
+
+
+def test_date_navigator_opens_the_picked_days_and_trade_navigation_leaves_it(state, monkeypatch):
+    picked = SimpleNamespace(Selected_Days=[])
+
+    async def other_state(self, cls):
+        assert cls is states.Chart_State
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    assert asyncio.run(state.open_days()) is None and state._window == []  # belum ada tanggal: chart dibiarkan
+
+    picked.Selected_Days = ["2024-01-05T08:00:00+08:00"]
+    assert asyncio.run(state.open_days()) is not None and not state.Error
+    assert state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    assert state.Head["candles"] == "24" and state.Head["window"].startswith("2024-01-05 08:00")
+    assert state.Trade_No == 2 and state.Trade_Text == "2"  # trade pertama di tanggal itu
+    assert any("navigator tanggal" in note for note in state.Notes)
+
+    state.add("ema")  # memasang indikator tidak keluar dari tanggal yang dipilih
+    assert state.Head["candles"] == "24" and state._window
+
+    picked.Selected_Days = ["2030-01-01T08:00:00+08:00"]  # di luar data catatan: ditolak, chart lama tetap
+    assert asyncio.run(state.open_days()) is None
+    assert "di luar data catatan" in state.Error and state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    picked.Selected_Days = ["bukan tanggal"]
+    asyncio.run(state.open_days())
+    assert "tidak dikenal" in state.Error and state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+
+    assert state.step(1) is not None and state._window == [] and state.Head["candles"] == "60"  # kembali ke trade
+    picked.Selected_Days = ["2024-01-05T08:00:00+08:00", "2024-01-07T08:00:00+08:00"]
+    asyncio.run(state.open_days())
+    assert state.Head["candles"] == "72"
+    assert state.set_run(state.Runs[1]) is not None and state._window == []
+
+
+def test_navigator_outside_research_skips_the_heavy_research_charts(monkeypatch):
+    chart = states.Chart_State(_reflex_internal_init=True)
+    days = pd.DataFrame({"datetime": pd.date_range("2021-01-01 08:00", periods=3, freq="D", tz="Asia/Makassar")})
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("chart Research tidak boleh dihitung selama dijeda")
+
+    monkeypatch.setattr(states.Chart_State, "_selected_starts", touched)
+    monkeypatch.setattr(states.Chart_State, "_load_drill_window", touched)
+    assert chart.Figures_Paused is False
+    chart.pause_figures()
+    chart.Monthly_Dataframe = days
+    chart.Selected_Days = [days["datetime"][1].isoformat()]
+    chart.Drill_Hours = [3]
+    for figure in (chart.Session_Figures, chart.Hour_Figures, chart.Minute_Figures):
+        assert not figure.data  # hanya gambar tunggu, tanpa membaca data
+
+    chart.Selected_Days = []
+    chart.resume_figures()  # kembali ke Research tanpa tanggal terpilih: hari pertama bulan itu, seperti semula
+    assert chart.Figures_Paused is False
+    assert chart.Selected_Days == [days["datetime"][0].isoformat()] and chart.Session_PointIndex == [0]
+    chart.Selected_Days = [days["datetime"][2].isoformat()]
+    chart.resume_figures()  # tanggal yang dipilih di Simulasi dipertahankan
+    assert chart.Selected_Days == [days["datetime"][2].isoformat()]
+
+
+def test_research_reopens_on_the_month_last_shown_in_the_navigator():
+    view = CalendarViewState(_reflex_internal_init=True)
+    untouched = view.restore_view()
+    assert "set_date" in str(untouched.handler.fn.__qualname__) and "2021" not in str(untouched.args)
+    view.view_date = date(2021, 2, 1)
+    moved = view.restore_view()
+    assert "2021-02-01" in str(moved.args)
 
 
 def test_add_edit_hide_and_remove_an_indicator(state):

@@ -33,6 +33,12 @@ indikator yang dipilih muncul di chart, dan angkanya (mis. periode) diubah di pa
    tata letaknya dijelaskan di bagian "Profil rentang" di bawah.
 7. Saklar "Zoom roda mouse" mengatur apakah roda mouse men-zoom chart. Tombol perbesar, perkecil, tampilkan semua
    candle, dan muat ulang selalu ada.
+8. **Navigator tanggal** (sama dengan yang di tab Research): klik tab kaca kecil di tepi bawah layar
+   (`BTCUSDT - tanggal`). Pilih tahun dan bulan di kiri, lalu klik tanggal di kisi kanan atau klik candle di chart
+   bulanan di tengah. Chart Simulasi langsung pindah ke hari itu (08.00 WITA sampai 08.00 WITA besoknya). Klik
+   tanggal kedua = chart memuat dari tanggal paling awal sampai paling akhir yang dicentang; klik tanggal yang
+   sudah dicentang = lepas. Tekan Esc atau klik di luar untuk menutup. Bagian "Navigator tanggal" di bawah
+   menjelaskan aturannya.
 
 ## Cara membaca chart
 
@@ -88,6 +94,25 @@ Hal yang perlu diketahui:
 - Rentang panjang dihitung sekali per potong 24 jam lalu disimpan di memori: 3 bulan pertama kali sekitar 12
   detik, sesudah itu seketika selama aplikasi tidak dimulai ulang.
 
+## Navigator tanggal
+
+Navigator ini komponen yang SAMA dengan milik tab Research (`research_cmp/date_navigator.py`), bukan salinan.
+Chart bulanannya Plotly; chart Simulasi tetap lightweight.
+
+- Yang dibuka adalah candle catatan yang sedang dipilih, di timeframe catatan itu, dari 08.00 WITA tanggal paling
+  awal sampai 08.00 WITA sesudah tanggal paling akhir. Semua trade arsip di rentang itu ikut digambar, dan kartu
+  trade pindah ke trade pertama di rentang itu. Bila tidak ada trade di sana, catatan di bawah chart mengatakannya.
+- Kotak "Jumlah candle" tidak dipakai selama chart dibuka dari navigator; jumlahnya mengikuti tanggal. Rentang
+  yang lebih panjang dari 2000 candle dipotong ke 2000 candle pertama, dan itu ditulis di catatan bawah chart.
+- Tanggal di luar data catatan (termasuk masa holdout) ditolak dengan pesan merah di atas chart; chart yang sedang
+  tampil dibiarkan. Chart bulanan di navigator sendiri menampilkan candle harian apa adanya, seperti di Research.
+- Tombol **Tampilkan**, panah trade, **Cari**, klik baris tabel, atau ganti catatan mengembalikan chart ke satu
+  trade. Memasang, mengubah, dan menghapus indikator atau profil rentang TIDAK keluar dari tanggal yang dipilih.
+- Tanggal yang dicentang dipakai bersama dengan tab Research: buka Research sesudah itu, dan chart session di sana
+  sudah menunjuk tanggal yang sama. Selama navigator dipakai di Simulasi, chart session Research tidak dihitung
+  (hitungannya berat dan tidak tampil di sini), jadi klik tanggal di Simulasi sekitar 1 sampai 3 detik.
+- Bukan pengujian: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
+
 ## Indikator yang tersedia
 
 | Kelompok | Indikator | Letak |
@@ -118,6 +143,9 @@ garis memanggil fungsi batch M2 (yang sama dengan yang dipakai strategi), dan TP
   dijumlahkan, lalu POC dan value area dihitung dari jumlah itu). Legenda menulis "gabungan N potong 24 jam".
 - Profil harian digambar untuk paling banyak 31 hari terakhir di layar.
 - Alat gambar (garis, kotak, teks) belum ada.
+- Timeframe chart masih mengikuti catatan (mis. 60 menit); belum bisa diisi bebas dalam menit seperti di Research.
+  Panel setting enam kartu, footprint per candle dari transaksi, CVD, dan chart per jam atau per menit milik
+  Research belum ada di sini (lihat `docs/PROGRESS.md`, "Simulasi setara Research").
 - Candle dibaca dari store 1 menit lalu digabung ke timeframe catatan. Candle gabungan yang menitnya tidak lengkap
   tidak digambar, dan jumlahnya ditulis di catatan bawah chart.
 
@@ -240,7 +268,9 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Garis strategi | `plots` di `numora_quant/_quant_core_calculation/_2_strategy/strategies/` |
 | Profil rentang dan footprintnya (murni) | `range_profile`, `fit_ticks`, `footprint_rows`, `range_footprints` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |
-| State | `numora_quant/_quant_core_visual/_2_strategy/_sim_states.py` |
+| Jendela tanggal (murni) | `days_window`, `_date_window`, `build(window=)` di `sim_view.py` |
+| Navigator tanggal (dipakai Research dan Simulasi) | `numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/date_navigator.py` |
+| State | `numora_quant/_quant_core_visual/_2_strategy/_sim_states.py` (`open_days`) |
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/_sim_tab.py` |
 | Chart di browser | `assets/numora_live_chart.js` (dipakai juga oleh chart Execution) |
 | Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_live_profile.py`, `test_strategy_sim.py` |
