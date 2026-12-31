@@ -2166,7 +2166,51 @@ simulasi namun chart tampilan simulasi menggunakan light weigh".
 
 - Pesan tolak muncul di atas chart, jadi bisa tertutup drawer selama drawer terbuka.
 - Navigator awalnya menunjuk bulan berjalan, yang di luar data catatan; pemilik memilih tahun dan bulan dulu.
-- Timeframe chart Simulasi masih milik catatan, belum bebas dalam menit.
+- Timeframe chart Simulasi masih milik catatan, belum bebas dalam menit (dikerjakan di bagian berikutnya).
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
+
+## Simulasi: timeframe bebas dan profil session (31 Des 2026 siang)
+
+Cabang `feat/sim-free-timeframe`, ditumpuk di atas `feat/sim-date-navigator` (PR #49). Langkah 1 dari daftar
+"Simulasi setara Research"; pemilik menjawab "setuju" pukul 10.01 WITA.
+
+### Yang selesai
+
+- `sim_view.build(timeframe=...)`: timeframe chart bebas 1 sampai 1440 menit (`MAX_TIMEFRAME`). Candle, indikator,
+  skrip kit, kotak trade, dan profil mengikuti timeframe chart. Trade arsip tidak dihitung ulang.
+- Garis strategi tetap dihitung di timeframe catatan. Bila timeframe chart membagi habis timeframe catatan,
+  nilainya direntang ke candle chart (`_spread`); bila tidak, tidak digambar dan legenda menulis sebabnya. Jam
+  yang belum selesai di tepi kanan layar tidak diberi nilai.
+- `bars_limit(minutes)`: batas candle mengikuti timeframe, karena yang dibatasi candle 1 menit yang dibaca
+  (`MAX_SPAN_MINUTES` = 2000 x 60 menit, sekitar 83 hari). Isian di atas batas dikecilkan dan dicatat.
+- Indikator baru `session` (`KIND_SESSION`, "Profil session (tata letak Research)"): profil tiap session di layar
+  dengan hitungan profil rentang (`_profile_body`, dipakai bersama `_range_profile`): volume kanan, delta kiri,
+  TPO, garis level, footprint segment dan session. Paling banyak 31 session terakhir; session di tepi kanan
+  layar berhenti di candle terakhir yang terlihat. Menjadi indikator bawaan menggantikan "Volume Profile harian"
+  (yang lama tetap ada di daftar).
+- `numora_live_chart.js`: entri `ranges` bertanda `fixed` tidak punya latar, pegangan, atau batang judul, dan
+  tidak bisa diseret; cukup garis putus-putus di awal session.
+- `Sim_State`: kotak "Timeframe (menit)" (`Timeframe_Text`, `_tf`; 0 = ikut catatan), label batas jumlah candle
+  (`Bars_Max`). Mengganti timeframe saja saat chart dibuka dari navigator tanggal tetap di tanggal itu.
+
+### Yang diukur dan dicek di browser
+
+- Sandbox, catatan T000023, 300 candle: timeframe 15, 45, 1 menit sekitar 3 detik dari tombol sampai chart
+  berganti; 240 menit sekitar 11 detik dan 1440 menit sekitar 14 detik pada pembukaan pertama (31 session dan 50
+  sampai 83 hari candle 1 menit; hitungan ulang di Python 0,35 detik sesudah tersimpan sementara).
+- Dicek: timeframe 15, 45, 1, 240, 1440; isian 0 ditolak dengan pesan; navigator tanggal (15 Maret 2024) lalu
+  timeframe 5 menit tetap di tanggal itu (288 candle); TPO, footprint segment, dan footprint session dinyalakan
+  dari setting profil session; profil rentang diseret bersamaan dengan profil session; halaman Execution tetap
+  menggambar profil hariannya.
+
+### Batasan
+
+- Delta dan footprint dari arah candle 1 menit, bukan dari transaksi (aggTrades); layar dan dokumen menyebutnya.
+- Garis strategi tidak ada di timeframe yang tidak membagi habis timeframe catatan (45, 7, 240 untuk catatan 60).
+- Profil session sangat sempit di timeframe besar (240 menit = 6 candle per session; 1440 menit = 1 candle).
+- Teks bantuan di panel setting profil session masih memakai kata "rentang" (isiannya dipakai bersama profil
+  rentang).
+- Profil rentang yang diseret di satu timeframe bisa bergeser kurang dari satu candle saat timeframe diganti.
 - Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
 
 ### Simulasi setara Research: yang belum
@@ -2174,8 +2218,7 @@ simulasi namun chart tampilan simulasi menggunakan light weigh".
 Arah dari pemilik: semua yang bisa dilakukan di Research harus bisa di Simulasi, dengan chart lightweight. Selisih
 yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan menunggu persetujuan pemilik:
 
-1. Timeframe bebas dalam menit untuk chart Simulasi (sekarang mengikuti catatan), plus profil per session (TPO,
-   Volume Profile, Delta VP) otomatis untuk tanggal yang dipilih, dengan `Segmented_TPO` yang sama.
+1. SELESAI (PR timeframe bebas dan profil session, lihat bagian di atas).
 2. Panel setting gaya Research (maks 6 kartu: Footprint, TPO, Volume Profile, Delta, CVD, Umum) dan setting
    bernama. TPO, VP, Delta VP, dan Footprint memakai setting Research apa adanya.
 3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
@@ -2627,3 +2670,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    lama tetap: (a) seret stop/TP di chart Execution benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi
    sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint. Masih terbuka: (au), (an), (af), hasil akhir
    `tn2`.
+35. Timeframe bebas dan profil session di Simulasi (31 Des 2026 siang): pemilik me-merge PR #46, #47, #48, #49,
+   lalu PR ini, menarik `main`, dan mencoba di Strategy > Simulasi: isi "Timeframe (menit)" (mis. 15) lalu
+   Tampilkan; buka setting "Profil session" untuk menyalakan TPO dan footprint. Pertanyaan ke pemilik: apakah
+   "Volume Profile harian" dan "TPO harian" yang lama dibuang dari daftar indikator Simulasi. Berikutnya di daftar
+   "Simulasi setara Research": nomor 2 (panel setting enam kartu dan setting bernama), menunggu persetujuan.

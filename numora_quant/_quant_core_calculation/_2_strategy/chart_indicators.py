@@ -41,6 +41,7 @@ KIND_LINES = "lines"  # garis biasa dari `function`
 KIND_PROFILE = "profile"  # Volume Profile atau TPO harian (dihitung `sim_view` lewat `Segmented_TPO`)
 KIND_SERIES = "series"  # batang bawaan chart (volume, delta); tidak punya `function`
 KIND_RANGE = "range"  # profil rentang: dipilih dari daftar lalu ditarik dengan mouse di chart
+KIND_SESSION = "session"  # profil tiap session di layar, tata letak tab Research (hitungan = profil rentang)
 KIND_STRATEGY = "strategy"  # garis milik strategi yang diuji (`StrategySpec.plots`), dengan parameter catatannya
 KIND_SCRIPT = "script"  # skrip kit indikator (`features/kit`): plot dan gambar, lihat docs/INDICATOR_MANUAL.md
 SCRIPT_PREFIX = "skrip_"  # kunci katalog skrip = awalan ini + key skrip, supaya tidak bertabrakan dengan bawaan
@@ -101,7 +102,8 @@ class ChartIndicator:
         read: Cara membaca.
         limits: Batasan.
         pane: `PANE_PRICE` atau `PANE_OWN`.
-        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_STRATEGY`, atau `KIND_SCRIPT`.
+        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_SESSION`, `KIND_STRATEGY`, atau
+            `KIND_SCRIPT`.
         params: Angka yang bisa diubah.
         function: `(bars, params) -> {nama garis: deret}` untuk `KIND_LINES`.
         warmup: `(params) -> jumlah candle` sebelum layar yang perlu ikut dihitung supaya nilai di candle
@@ -725,6 +727,29 @@ register(
 )
 register(
     ChartIndicator(
+        key="session",
+        name="Profil session (tata letak Research)",
+        group="Profil",
+        use="Volume Profile, delta, TPO, dan footprint untuk TIAP session di layar (session = 08.00 WITA sampai 08.00 "
+        "WITA esok hari), otomatis, dengan tata letak tab Research: delta di kiri, volume total di kanan. Tidak "
+        "perlu menyeret rentang satu per satu.",
+        read="Dari garis tegak di awal tiap session: batang ke kanan = volume total (kuning = POC, hijau tua = value "
+        "area), batang ke kiri = delta (hijau = sisi Bull lebih besar, merah = sisi Bear lebih besar). TPO di sisi "
+        "kanan session. Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, tepi terang atau bintang = "
+        "imbalance.",
+        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
+        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
+        "perkiraan. Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung sampai candle "
+        "terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session yang berisi "
+        "sampai 300 candle chart.",
+        kind=KIND_SESSION,
+        params=_RANGE_PARAMS,
+        single=True,
+        short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
+    )
+)
+register(
+    ChartIndicator(
         key="session_levels",
         name="Level session kemarin",
         group="Level",
@@ -758,6 +783,7 @@ __all__ = [
     "KIND_PROFILE",
     "KIND_RANGE",
     "KIND_SERIES",
+    "KIND_SESSION",
     "KIND_STRATEGY",
     "PANE_OWN",
     "PANE_PRICE",

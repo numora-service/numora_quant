@@ -68,13 +68,14 @@ def test_open_lists_archived_results_and_draws_the_latest(state):
     assert event is not None and not state.Error and not state.Busy
     assert len(state.Runs) == 2 and state.Run == state.Runs[0] and "T000002" in state.Run
     assert state.Total == len(PLAN) and state.Trade_No == 1 and state.Trade_Text == "1"
-    assert keys(state) == ["volume", "vp"]  # masuk acak tidak punya garis strategi
+    assert keys(state) == ["volume", "session"]  # masuk acak tidak punya garis strategi
+    assert state.Timeframe_Text == "60" and state.Bars_Max == sim.MAX_BARS and state._tf == 0
     assert state.Head["verdict"] == "BELUM LAYAK" and state.Head["trade"] == "#1 LONG"
     assert [row["no"] for row in state.Rows] == ["1"] and state.Rows[0]["selected"] == "1"
     assert [row["visible"] for row in state.Legend] == ["1", "1"]
-    assert {row["key"] for row in state.Listing} >= {"ema", "vp", "tpo", "range", "strategy"}
+    assert {row["key"] for row in state.Listing} >= {"ema", "vp", "tpo", "range", "session", "strategy"}
     taken = {row["key"] for row in state.Listing if row["taken"] == "1"}
-    assert {"volume", "vp"} <= taken and "ema" not in taken
+    assert {"volume", "session"} <= taken and "ema" not in taken and "vp" not in taken
     assert [row["first"] for row in state.Listing].count("1") == len({row["group"] for row in state.Listing})
 
 
@@ -82,13 +83,13 @@ def test_switching_record_swaps_strategy_lines_and_keeps_other_indicators(state)
     state.open()
     state.add("ema")
     state.range_taken(json.dumps({"from": (T0 + 2 * HOUR) // 1000, "to": (T0 + 9 * HOUR) // 1000}))
-    assert keys(state) == ["volume", "vp", "ema", "range"]
+    assert keys(state) == ["volume", "session", "ema", "range"]
     assert state.set_run("tidak ada") is None and state.set_run(state.Run) is None
     state.step(1)
     assert state.Trade_No == 2
     assert state.set_run(state.Runs[1]) is not None
     assert "T000001" in state.Run and state.Trade_No == 1 and not state.Edit_Id
-    assert keys(state) == ["strategy", "volume", "vp", "ema"]  # rentang milik catatan lama dibuang
+    assert keys(state) == ["strategy", "volume", "session", "ema"]  # rentang milik catatan lama dibuang
     assert state.Legend[0]["title"] == "Garis strategi donchian_breakout" and state.Legend[0]["settings"] == "0"
 
 
@@ -154,6 +155,64 @@ def test_date_navigator_opens_the_picked_days_and_trade_navigation_leaves_it(sta
     asyncio.run(state.open_days())
     assert state.Head["candles"] == "72"
     assert state.set_run(state.Runs[1]) is not None and state._window == []
+
+
+def test_free_timeframe_in_minutes_is_typed_and_applied_by_the_show_button(state, monkeypatch):
+    state.open()
+    state.set_run(state.Runs[1])  # Donchian: punya garis strategi
+    assert state.Head["timeframe"] == stv.timeframe_text(record()) and state.Timeframe_Text == "60"
+
+    state.set_text("Timeframe_Text", "15")
+    assert state.go() is not None and not state.Error
+    assert state._tf == 15 and state.Timeframe_Text == "15" and state.Head["timeframe"] == "15 menit (catatan 60 menit)"
+    assert state.Head["candles"] == "60" and any("timeframe 15 menit" in note for note in state.Notes)
+    assert "dihitung di timeframe catatan (60 menit)" in state.Legend[0]["detail"]
+
+    state.set_text("Timeframe_Text", "45")  # bebas, tetapi tidak membagi habis 60: garis strategi tidak digambar
+    assert state.go() is not None and state._tf == 45 and "tidak membagi habis" in state.Legend[0]["detail"]
+
+    for text, message in (("0", "1 sampai 1440"), ("1441", "1 sampai 1440"), ("7,5", "bulat"), ("x", "bulat")):
+        state.set_text("Timeframe_Text", text)
+        assert state.go() is None and message in state.Error and state._tf == 45
+    assert state.Head["timeframe"].startswith("45 menit")  # chart lama tetap
+
+    state.set_text("Timeframe_Text", "")  # dikosongkan = kembali ke timeframe catatan
+    assert state.go() is not None and state._tf == 0 and state.Timeframe_Text == "60"
+    state.set_text("Timeframe_Text", "60")  # sama dengan timeframe catatan = tetap ikut catatan
+    state.go()
+    assert state._tf == 0 and not state.Error
+
+    monkeypatch.setattr(sim, "MAX_SPAN_MINUTES", 50 * 240)  # batas jumlah candle mengikuti timeframe
+    state.set_text("Timeframe_Text", "240")
+    assert state.go() is not None and state.Bars_Max == 50
+    assert (
+        state._bars == 50 and state.Bars_Text == "50" and any("dikecilkan dari 60 menjadi 50" in n for n in state.Notes)
+    )
+    assert state.set_run(state.Runs[0]) is not None and state._tf == 240  # timeframe pilihan ikut ke catatan lain
+
+
+def test_changing_only_the_timeframe_keeps_the_picked_date(state, monkeypatch):
+    picked = SimpleNamespace(Selected_Days=["2024-01-05T08:00:00+08:00"])
+
+    async def other_state(self, cls):
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    asyncio.run(state.open_days())
+    window = [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    assert state._window == window and state.Head["candles"] == "24" and state.Bars_Text == "60"
+
+    state.set_text("Timeframe_Text", "30")
+    assert state.go() is not None and state._window == window  # tetap di tanggal itu
+    assert state.Head["candles"] == "48" and state._tf == 30 and state._bars == 60 and state.Bars_Text == "60"
+    state.set_text("Timeframe_Text", "2000")  # ditolak: tanggal dan timeframe yang tampil tetap
+    assert state.go() is None and state._window == window and state._tf == 30
+
+    assert state.go() is None  # isian masih salah
+    state.set_text("Timeframe_Text", "30")
+    assert state.go() is not None and state._window == []  # Tampilkan tanpa mengganti timeframe: kembali ke trade
+    assert state.Head["candles"] == "60" and state._tf == 30
 
 
 def test_navigator_outside_research_skips_the_heavy_research_charts(monkeypatch):
@@ -230,8 +289,8 @@ def test_add_edit_hide_and_remove_an_indicator(state):
     state.remove(item["id"])
     assert "rsi" not in keys(state) and state.Edit_Id == "" and len(state.Legend) == 2
 
-    state.add("vp")
-    assert "sudah terpasang" in state.Error and keys(state).count("vp") == 1
+    state.add("session")
+    assert "sudah terpasang" in state.Error and keys(state).count("session") == 1
     state.add("tidak_ada")
     assert "tidak ada di katalog" in state.Error
     assert state.add("volume") is None  # sekali pasang

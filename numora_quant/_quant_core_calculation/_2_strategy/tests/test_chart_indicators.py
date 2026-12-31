@@ -39,7 +39,12 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
         assert (indicator.function is not None) == (indicator.kind == ci.KIND_LINES), key
         indicator.clean()  # angka bawaan lolos batasnya sendiri
         assert indicator.label(indicator.defaults()).startswith(indicator.name)
-    assert {"vp", "tpo", "range", "delta", "volume", "aggression", "strategy"} <= set(ci.CATALOG)
+    assert {"vp", "tpo", "range", "session", "delta", "volume", "aggression", "strategy"} <= set(ci.CATALOG)
+    session, dragged = ci.get("session"), ci.get("range")
+    assert session.kind == ci.KIND_SESSION and session.single and session.group == "Profil"
+    assert session.defaults() == dragged.defaults()  # angka yang sama dengan profil rentang
+    assert "08.00 WITA" in session.use and "arah candle 1 menit" in session.limits
+    assert session.label(session.defaults()) == "Profil session (tata letak Research) 200 tick · VA 70%"
 
 
 def test_listing_is_grouped_and_searchable():
@@ -48,7 +53,7 @@ def test_listing_is_grouped_and_searchable():
         row["key"] for row in sorted(rows, key=lambda r: ci.GROUPS.index(r["group"]))
     ]
     assert len(rows) == len(ci.CATALOG)
-    assert {row["key"] for row in ci.listing("profil")} >= {"vp", "tpo", "range"}
+    assert {row["key"] for row in ci.listing("profil")} >= {"vp", "tpo", "range", "session"}
     assert [row["key"] for row in ci.listing("  BOLLINGER ")] == ["bollinger"]
     assert ci.listing("tidak-ada-indikator-ini") == []
     assert {row["where"] for row in rows} == {"di atas candle", "panel sendiri"}

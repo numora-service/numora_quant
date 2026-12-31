@@ -238,7 +238,12 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   sama dengan Execution. Footprint aggTrades tidak ada di Simulasi (aggTrades hanya beberapa hari); yang ada
   adalah footprint profil rentang (segment dan session) dari candle 1 menit lewat `Segmented_TPO`
   (`live_profile.range_footprints`, `footprint_rows`), jadi Bull/Bear = arah candle 1 menit, bukan sisi
-  agresor, dan teks di layar harus tetap menyebut itu. Isian indikator boleh diberi `ParamSpec.group` supaya
+  agresor, dan teks di layar harus tetap menyebut itu. Timeframe chart Simulasi bebas dalam menit
+  (`build(timeframe=...)`, 1 sampai 1440; batas candle lewat `bars_limit`): trade arsip TIDAK dihitung ulang,
+  garis strategi tetap dihitung di timeframe catatan dan hanya direntang (`_spread`) bila timeframe chart membagi
+  habis timeframe catatan; jangan menghitung garis strategi di timeframe lain. Profil session (`KIND_SESSION`,
+  `_session_profiles`) memakai `_profile_body` yang sama dengan profil rentang dan mengirim entri `ranges`
+  bertanda `fixed` (tidak bisa diseret); tiap session berhenti di tepi kanan layar (`end_ms`). Isian indikator boleh diberi `ParamSpec.group` supaya
   panel setting terkelompok. Potongan tampilan bersama halaman Strategy ada di `_2_strategy/_parts.py`.
   Panduan: `docs/SIMULATION_CHART.md`.
 - Kit skrip indikator (`_1_data_n_research/features/kit/`, gaya Pine Script): `@indicator` mendaftarkan skrip,

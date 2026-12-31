@@ -70,6 +70,8 @@ class Sim_State(rx.State):
     Trade_Text: str = "1"
     Date_Text: str = ""
     Bars_Text: str = str(sim.DEFAULT_BARS)
+    Bars_Max: int = sim.MAX_BARS  # batas jumlah candle untuk timeframe yang sedang tampil
+    Timeframe_Text: str = ""  # timeframe chart dalam menit (bebas); diisi timeframe yang sedang tampil
     Wheel: bool = True
     Tool: str = ""
 
@@ -92,6 +94,8 @@ class Sim_State(rx.State):
     _strategies: dict[str, str] = {}  # teks pilihan -> nama strategi
     _active: list[dict[str, Any]] = []  # indikator terpasang (`sim_view.new_item`)
     _bars: int = sim.DEFAULT_BARS
+    _tf: int = 0  # timeframe chart pilihan pemilik (menit); 0 = ikut timeframe catatan
+    _own_tf: int = 0  # timeframe catatan yang sedang tampil
     _window: list[int] = []  # [awal, akhir) ms dari navigator tanggal; kosong = jendela di sekitar trade
     _started: bool = False
 
@@ -140,6 +144,7 @@ class Sim_State(rx.State):
                 active=self._active,
                 wheel=self.Wheel,
                 window=(self._window[0], self._window[1]) if len(self._window) == 2 else None,
+                timeframe=self._tf or None,
             )
             script = chart_script(view["payload"], self.Tool)
         except (sim.SimError, ci.IndicatorError) as exc:
@@ -151,6 +156,11 @@ class Sim_State(rx.State):
         self.Error = ""
         self.Total, self.Trade_No = int(view["total"]), int(view["trade_no"])
         self.Trade_Text = str(self.Trade_No)
+        self._own_tf, self.Bars_Max = int(view["own_timeframe"]), int(view["bars_limit"])
+        self.Timeframe_Text = str(view["timeframe"])
+        if not self._window:  # jumlah candle bisa dikecilkan `sim_view` ke batas timeframe itu
+            self._bars = int(view["bars"])
+            self.Bars_Text = str(self._bars)
         self.Head = dict(view["head"])
         self.Rows = list(view["rows"])
         self.Notes = list(view["notes"])
@@ -234,24 +244,36 @@ class Sim_State(rx.State):
 
     @rx.event
     def set_text(self, name: str, value: str):
-        """Isian bebas: nomor trade, tanggal, jumlah candle. Baru dipakai saat tombolnya ditekan."""
-        if name in ("Trade_Text", "Date_Text", "Bars_Text"):
+        """Isian bebas: nomor trade, tanggal, jumlah candle, timeframe. Baru dipakai saat tombolnya ditekan."""
+        if name in ("Trade_Text", "Date_Text", "Bars_Text", "Timeframe_Text"):
             setattr(self, name, value)
 
     @rx.event
     def go(self):
-        """Tombol Tampilkan: pakai nomor trade dan jumlah candle yang diisi."""
+        """Tombol Tampilkan: pakai nomor trade, jumlah candle, dan timeframe (menit) yang diisi.
+
+        Timeframe kosong = timeframe catatan. Bila chart sedang dibuka dari navigator tanggal dan hanya timeframe
+        yang diganti, chart tetap di tanggal itu; selain itu chart kembali ke satu trade.
+        """
         try:
             number = _whole(self.Trade_Text, "Nomor trade")
             bars = _whole(self.Bars_Text, "Jumlah candle")
+            minutes = _whole(self.Timeframe_Text, "Timeframe (menit)") if self.Timeframe_Text.strip() else 0
         except sim.SimError as exc:
             self.Error = str(exc)
             return None
-        before = (self.Trade_No, self._bars, list(self._window))
-        self.Trade_No, self._bars, self._window = number, bars, []
+        if self.Timeframe_Text.strip() and not 1 <= minutes <= sim.MAX_TIMEFRAME:
+            self.Error = f"Timeframe diisi bilangan bulat 1 sampai {sim.MAX_TIMEFRAME} menit."
+            return None
+        minutes = 0 if minutes == self._own_tf else minutes
+        before = (self.Trade_No, self._bars, list(self._window), self._tf)
+        only_timeframe = minutes != self._tf and number == self.Trade_No and bars == self._bars
+        self.Trade_No, self._bars, self._tf = number, bars, minutes
+        if not only_timeframe:
+            self._window = []
         event = self._draw()
         if self.Error:  # isian ditolak: kembali ke pilihan yang sedang tampil
-            self.Trade_No, self._bars, self._window = before
+            self.Trade_No, self._bars, self._window, self._tf = before
         return event
 
     @rx.event

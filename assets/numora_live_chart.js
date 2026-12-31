@@ -1446,6 +1446,7 @@
     var live = dragSpan(held);
     ctx.save();
     held.ranges.forEach(function (range) {
+      if (range.fixed) return; // profil session: tanpa latar, hanya garis batas (lihat drawRangeFrames)
       if (live && live.id === range.id) return; // sedang diseret: digambar sebagai pratinjau di bawah
       var at = rangeEdges(held, range.from, range.to);
       if (!at) return;
@@ -1503,6 +1504,18 @@
       if (live && live.id === range.id) return;
       var at = rangeEdges(held, range.from, range.to);
       if (!at) return;
+      if (range.fixed) {
+        // Profil session: tidak bisa diseret, jadi tanpa pegangan dan batang judul. Cukup garis awal session.
+        ctx.strokeStyle = "rgba(" + RANGE_RGB + ",0.35)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(at.left) + 0.5, 0);
+        ctx.lineTo(Math.round(at.left) + 0.5, size.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        return;
+      }
       var why = range.reason ? "  tidak digambar: " + range.reason : "  tidak ada data";
       var title = "Profil rentang" + (range.prices ? "" : range.stale ? "  menghitung..." : why);
       rangeFrame(ctx, size, at, title + "   seret untuk pindah", false);
@@ -1696,6 +1709,7 @@
       if (held.tool === "range") return { mode: "new", range: null };
       for (var i = held.ranges.length - 1; i >= 0; i--) {
         var range = held.ranges[i];
+        if (range.fixed) continue; // profil session mengikuti hari, tidak bisa diseret
         var at = rangeEdges(held, range.from, range.to);
         if (!at) continue;
         if (Math.abs(point.x - at.left) <= RANGE_GRIP) return { mode: "left", range: range };
@@ -2498,6 +2512,7 @@
         var at = rangeEdges(held, range.from, range.to);
         return {
           id: range.id,
+          fixed: !!range.fixed,
           from: range.from - held.tzOffset,
           to: range.to - held.tzOffset,
           rows: range.prices ? range.prices.length : 0,
