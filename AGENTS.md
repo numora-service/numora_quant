@@ -255,7 +255,11 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   `io/metrics_store.read_metrics` (folder `futures/metrics/`, satu parquet per hari UTC; rentang yang menyentuh
   holdout ditolak) dan dipasangkan ke candle lewat `metrics_store.align` (potret terakhir SEBELUM candle tutup,
   lubang tidak ditambal); indikator yang butuh kolom itu didaftarkan di `chart_indicators.METRICS_KEYS`. Empat
-  kolom rasio di arsip itu belum punya kamus resmi: jangan digambar atau dipakai sebelum pemilik setuju. Zona
+  kolom rasio di arsip itu belum punya kamus resmi: jangan digambar atau dipakai sebelum pemilik setuju. Gamma
+  exposure hanya dihitung di `io/option_store.gex_table` dan dibaca lewat `io/option_store.read_gex` (folder
+  `option/gex_1h/`; tabel kontrak mentah di `option/eoh/`); arsipnya hanya 18 Mei sampai 23 Okt 2023, tanda net
+  GEX adalah konvensi, dan `gamma_exposure` tetap BLOCKED: jangan memakainya sebagai sinyal atau menyebutnya GEX
+  pasar. Indikator yang butuh kolom itu didaftarkan di `chart_indicators.GEX_KEYS`. Zona
   imbalance dihitung `features/footprint.imbalance_zones`
   (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
   `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan

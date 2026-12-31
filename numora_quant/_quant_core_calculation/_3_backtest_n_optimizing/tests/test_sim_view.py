@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from numora_quant._quant_core_calculation._1_data_n_research.io import metrics_store as ms
+from numora_quant._quant_core_calculation._1_data_n_research.io import option_store as ops
 from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
 from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
@@ -1112,3 +1113,50 @@ def test_open_interest_comes_from_the_archive_and_breaks_at_holes(runs, store, m
     out = view(runs, store, trade_no=2, active=active)
     assert not [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
     assert all("sync_open_interest.py" in row["detail"] for row in out["legend"])
+
+
+def test_gamma_exposure_comes_from_the_option_archive_and_never_uses_a_later_snapshot(
+    runs, store, minute_bars, tmp_path_factory
+):
+    root = tmp_path_factory.mktemp("gex_store")
+    write_klines(root, rows_to_frame(raw_klines(minute_bars)), "BTCUSDT", "1m")
+    stamps = np.arange(T0 + HOUR, T0 + DAYS * DAY + HOUR, HOUR)
+    order = (stamps - T0) // HOUR  # potret bercap jam ke-k membawa angka k
+    table = pd.DataFrame({ms.TIME: stamps, "spot": 100.0})
+    table = table.assign(call_gex=order * 2e6, put_gex=order * 1e6, net_gex=order * 1e6, total_gex=order * 3e6)
+    table = table.assign(call_wall=30_000.0 + order, put_wall=20_000.0 + order, call_oi=1.0, put_oi=1.0, contracts=2)
+    table = table[list(ops.GEX_COLUMNS)]
+    table = table[table[ms.TIME] != T0 + 101 * HOUR]  # satu jam tanpa potret
+    folder = ops.option_folder(root, "BTCUSDT", "gex_1h")
+    folder.mkdir(parents=True)
+    for day, part in table.groupby((table[ms.TIME] - HOUR) // DAY):  # potret 00.00 disimpan di berkas hari sebelumnya
+        part.to_parquet(folder / f"{pd.Timestamp(int(day) * DAY, unit='ms'):%Y-%m-%d}.parquet", index=False)
+
+    active = [sv.new_item("gex", [])]
+    active.append(sv.new_item("gex_walls", active))
+    out = view(runs, root, trade_no=2, active=active)  # 60 candle 60 menit di sekitar jam ke-100
+    lines, walls = ([row for row in out["payload"]["overlays"] if row["group"] == item["id"]] for item in active)
+    assert [row["name"] for row in lines] == ["Net GEX (juta USDT per 1%)", "Total GEX"]
+    assert [row["name"] for row in walls] == ["Call wall", "Put wall"]
+    assert lines[0]["pane"] >= 1 and lines[0]["pane"] == lines[1]["pane"] and walls[0]["pane"] == 0
+    assert lines[0]["levels"] == [{"price": 0.0, "title": "0"}]
+    net = {point["time"] * 1000: point.get("value") for point in lines[0]["data"]}
+    call = {point["time"] * 1000: point.get("value") for point in walls[0]["data"]}
+    assert len(net) == 60 and (T0 + 101 * HOUR) in net
+    for open_ms, value in net.items():
+        hour = (open_ms - T0) // HOUR
+        if hour == 101:
+            assert value is None and call[open_ms] is None  # jam tanpa potret: garis terputus
+        else:  # candle yang buka di jam k memakai potret bercap jam k, bukan potret jam k+1 saat candle tutup
+            assert value == pytest.approx(hour) and call[open_ms] == 30_000.0 + hour
+
+    only_net = sv.with_params(active, active[0]["id"], {"total": False})
+    out = view(runs, root, trade_no=2, active=only_net)
+    assert [row["name"] for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]] == [
+        "Net GEX (juta USDT per 1%)"
+    ]
+
+    # Store tanpa arsip opsi: chart tetap terbuka dan legenda mengatakan apa yang harus diunduh.
+    out = view(runs, store, trade_no=2, active=active)
+    assert not [row for row in out["payload"]["overlays"] if row["group"] in {item["id"] for item in active}]
+    assert all("sync_option_gex.py" in row["detail"] for row in out["legend"])

@@ -622,7 +622,10 @@ METHODS: tuple[MethodSpec, ...] = (
         reading="Belum ada keluaran.",
         limits="Posisi dealer yang sebenarnya tidak terlihat; angkanya selalu taksiran dari data opsi.",
         data="Data opsi (open interest dan greeks per strike).",
-        blocker="Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada.",
+        blocker=(
+            "Data opsi yang ada hanya arsip Binance 18 Mei sampai 23 Okt 2023 (sekitar 5 bulan, sebagian kecil pasar "
+            "opsi BTC), dipakai untuk dilihat di chart Simulasi. Terlalu pendek untuk diuji; tetap BLOCKED."
+        ),
         references=(
             Reference(
                 "Baltussen, Da, Lammers, Martens (2021), Hedging Demand and Market Intraday Momentum, "

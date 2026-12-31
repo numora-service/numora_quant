@@ -351,3 +351,21 @@ Profile membacanya tanpa perubahan.
   count_toptrader_long_short_ratio, sum_toptrader_long_short_ratio, count_long_short_ratio,
   sum_taker_long_short_vol_ratio`. Tidak ada kamus kolom resmi untuk arsip ini. Dapat diakses dari sandbox.
   Lihat [panduan open interest](DATA_OPEN_INTEREST.md).
+
+## Arsip opsi untuk gamma exposure (diperiksa 31 Desember 2026)
+
+- [Arsip resmi harian "EOHSummary"](https://data.binance.vision/?prefix=data/option/daily/EOHSummary/BTCUSDT/):
+  satu ZIP per hari UTC dengan `.CHECKSUM`, satu baris per kontrak per jam. HANYA 147 berkas, 2023-05-18 sampai
+  2023-10-23; tanpa berkas untuk 8 sampai 18 Sep dan 25 Sep 2023. Underlying lain yang ada: BNB, DOGE, ETH, XRP.
+  Kolom CSV: `date, hour, symbol, underlying, type, strike, open, high, low, close, volume_contracts, volume_usdt,
+  best_bid_price, best_ask_price, best_bid_qty, best_ask_qty, best_buy_iv, best_sell_iv, mark_price, mark_iv, delta,
+  gamma, vega, theta, openinterest_contracts, openinterest_usdt`. Kolom `strike` berisi `YYMMDD-STRIKE`. Tidak ada
+  kamus kolom resmi; baris jam `h` terukur sebagai potret akhir jam itu. Dapat diakses dari sandbox.
+- [Spesifikasi kontrak opsi](https://www.binance.com/en-AE/support/faq/detail/cdee5d43b70d4d2386980d41786a8533):
+  satu kontrak BTC = 1 BTC, gaya Eropa, penyelesaian tunai USDT.
+  [Aturan pencatatan](https://www.binance.com/en-AE/support/faq/detail/28b922eef0ce41189583dc184cdbd48f): kontrak
+  berakhir 08.00 UTC pada tanggal kedaluwarsa.
+- [REST opsi (`eapi`)](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/rest-api/market-data):
+  hanya keadaan saat ini (mark, greeks, open interest per kedaluwarsa), tanpa riwayat. Dari sandbox ditolak
+  (HTTP 451), jadi belum dipakai dan belum diuji.
+- Lihat [panduan gamma exposure](DATA_GAMMA_EXPOSURE.md).

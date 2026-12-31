@@ -53,6 +53,12 @@ MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untu
 OI_COLUMN = "sum_open_interest"  # kolom arsip metrics (`io/metrics_store.py`) yang ditempel `sim_view` ke candle
 OI_VALUE_COLUMN = "sum_open_interest_value"
 METRICS_KEYS = frozenset({"open_interest", "oi_change"})  # indikator yang butuh kolom arsip metrics di `bars`
+GEX_KEYS = frozenset({"gex", "gex_walls"})  # indikator yang butuh kolom `io/option_store.py` di `bars`
+GEX_NET, GEX_TOTAL, GEX_CALL_WALL, GEX_PUT_WALL = "net_gex", "total_gex", "call_wall", "put_wall"
+GEX_MISSING = (
+    "arsip opsi tidak ada untuk tanggal ini (Binance hanya menerbitkan 18 Mei sampai 23 Okt 2023); unduh dengan "
+    "`python scripts/sync_option_gex.py`"
+)
 OI_MISSING = (
     "arsip open interest belum ada untuk tanggal ini; unduh dengan `python scripts/sync_open_interest.py` "
     "(hanya futures)"
@@ -394,6 +400,29 @@ def _oi_change(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"Perubahan OI (%)": (series / series.shift(int(params["period"])) - 1.0) * 100.0}
 
 
+def _gex_series(bars: pd.DataFrame, column: str) -> pd.Series:
+    """Kolom GEX yang ditempel `sim_view`; galat yang bisa dibaca bila arsip opsi tanggal itu tidak ada."""
+    if column not in bars.columns:
+        raise IndicatorError(GEX_MISSING)
+    series = pd.to_numeric(bars[column], errors="coerce")
+    if not series.notna().any():
+        raise IndicatorError(GEX_MISSING)
+    return series
+
+
+def _gex(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Net GEX (call dikurangi put) dan, bila diminta, total GEX, dalam juta USDT per gerak harga 1%."""
+    lines = {"Net GEX (juta USDT per 1%)": _gex_series(bars, GEX_NET) / 1e6}
+    if params["total"]:
+        lines["Total GEX"] = _gex_series(bars, GEX_TOTAL) / 1e6
+    return lines
+
+
+def _gex_walls(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Strike dengan GEX call terbesar dan strike dengan GEX put terbesar pada potret terakhir."""
+    return {"Call wall": _gex_series(bars, GEX_CALL_WALL), "Put wall": _gex_series(bars, GEX_PUT_WALL)}
+
+
 def _session_levels(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     out = batch.session_stats(bars)
     lines = {
@@ -711,6 +740,55 @@ register(
         function=_oi_change,
         warmup=lambda p: int(p["period"]),
         levels=(Level(0.0, "0"),),
+        single=True,
+    )
+)
+register(
+    ChartIndicator(
+        key="gex",
+        name="Gamma exposure (opsi Binance, 2023)",
+        group="Order flow",
+        use="Taksiran gamma exposure dari opsi BTC di Binance, per jam, di panel sendiri. Untuk mempelajari apakah "
+        "gerak harga berbeda saat net GEX positif dan saat negatif.",
+        read="Net GEX = GEX call dikurangi GEX put, dalam juta USDT per gerak harga 1%. Menurut teorinya, net "
+        "positif berarti lindung nilai dealer cenderung meredam gerak, net negatif cenderung memperbesar gerak. "
+        "Total GEX (garis putus-putus) = call ditambah put: besar posisi opsi tanpa anggapan arah.",
+        limits="Riwayat HANYA 18 Mei sampai 23 Okt 2023 (itu saja yang diterbitkan Binance), dengan 12 hari "
+        "tanpa berkas. Tanda net GEX adalah KONVENSI (anggapan dealer memegang call dan menjual put), bukan "
+        "posisi dealer yang teramati; untuk kripto anggapan itu belum terbukti. Binance hanya sebagian kecil "
+        "pasar opsi BTC. Angka melonjak menjelang kedaluwarsa 16.00 WITA bila ada strike di dekat harga. Belum "
+        "pernah diuji sebagai sinyal; `gamma_exposure` di Method Library tetap BLOCKED.",
+        pane=PANE_OWN,
+        params=(
+            ParamSpec(
+                "total",
+                "Tampilkan total GEX",
+                True,
+                BOOL,
+                hint="Nyala: garis kedua (call ditambah put), yang tidak bergantung pada anggapan arah dealer.",
+            ),
+        ),
+        function=_gex,
+        levels=(Level(0.0, "0"),),
+        dashed=("Total GEX",),
+        single=True,
+        short=lambda p: "net dan total" if p["total"] else "net",
+    )
+)
+register(
+    ChartIndicator(
+        key="gex_walls",
+        name="Gamma walls (opsi Binance, 2023)",
+        group="Order flow",
+        use="Dua garis di atas candle: strike dengan GEX call terbesar (call wall) dan strike dengan GEX put "
+        "terbesar (put wall). Untuk mempelajari apakah harga bereaksi di strike yang posisinya paling besar.",
+        read="Call wall di atas harga sering dibaca sebagai calon penahan naik, put wall di bawah harga sebagai "
+        "calon penahan turun. Garis berpindah saat strike terbesar berganti, biasanya sesudah kedaluwarsa.",
+        limits="Riwayat HANYA 18 Mei sampai 23 Okt 2023. Dihitung dari opsi Binance saja, yang hanya sebagian kecil "
+        "pasar opsi BTC, jadi strike terbesar di sini belum tentu strike terbesar di pasar. Menjelang kedaluwarsa "
+        "kedua garis sering menempel di strike terdekat dengan harga. Belum pernah diuji sebagai sinyal.",
+        function=_gex_walls,
+        dashed=("Put wall",),
         single=True,
     )
 )
