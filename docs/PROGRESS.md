@@ -2222,8 +2222,8 @@ yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan me
 2. SELESAI di PR #51 (panel Setting enam kartu, CVD, setting bernama; lihat bagian di bawah).
 3. SELESAI di PR #52 (sumber transaksi, zona imbalance, garis developing dan median; lihat bagian
    "Simulasi: sumber transaksi, zona imbalance, garis developing").
-4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
-   bersama pemilik apakah masih perlu panel terpisah.
+4. Chart per jam dan per menit Research. KEPUTUSAN PEMILIK (31 Des 18.53 WITA): "panel terpisah saja". Belum
+   dikerjakan; rencananya diajukan dulu ke pemilik.
 
 ## Simulasi: panel Setting enam kartu, CVD, setting bernama (31 Des 2026 sore)
 
@@ -2335,6 +2335,123 @@ dalam session-nya (sebelum perbaikan `xOf` hanya 17 dan melebar ke tepi kiri); 2
 - Belum ada: bentuk kotak TPO, warna dan gaya garis kustom, developing terpisah sisi Bull dan Bear.
 - Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca (`TradeDays` dibatasi rentang candle yang lolos cek
   holdout), tracker tidak ditulis.
+
+## Ringkasan aggTrades disimpan ke parquet (31 Des 2026 malam)
+
+PR #53, cabang `feat/trade-summary-parquet`, dari `main` sesudah PR #52 di-merge. Gerbang: 3.317 tes lulus, 1
+dilewati, cakupan 91,80% (Python 3.14) dan 3.317 lulus (Python 3.12). Pemilik menjawab "2 boleh diringkas"
+pukul 18.53 WITA atas tawaran menyimpan ringkasan aggTrades ke parquet.
+
+### Yang selesai
+
+- `io/trade_store.py`: `compact_day` menyimpan ringkasan per (menit, harga, sisi) ke folder tetangga
+  `aggtrades_1m/YYYY-MM-DD.parquet` dan membacanya lagi selama cap sumbernya cocok (versi ringkasan, ukuran, dan
+  waktu ubah berkas mentah, disimpan di `attrs` parquet). Ditulis lewat berkas sementara lalu ganti nama.
+  Ringkasan rusak, versi lain, atau folder yang tidak bisa ditulis tidak menghentikan apa pun: berkas mentah
+  dibaca seperti biasa.
+- `summarize_all` dan `python -m ...io.trade_store`: meringkas semua hari sekaligus dan melaporkan jumlahnya.
+- Kolom sisi dibangun lewat `Categorical.from_codes` (lebih cepat dari larik teks).
+
+### Terukur di sandbox (17 Mar 2026, 2,3 juta transaksi, berkas mentah 50 MB)
+
+- Ringkasan 4 MB. Baca berkas mentah lalu ringkas: 0,6 detik (berkas masih di ingatan sistem) sampai 3 detik;
+  baca ringkasan: 0,03 sampai 0,06 detik.
+- Satu session bersumber transaksi, digambar pertama kali: VP dan delta 1,19 detik menjadi 0,60 detik; semua
+  bagian menyala 2,12 detik menjadi 1,47 detik. Sisanya adalah hitungan `Segmented_TPO` atas 1,25 juta baris, yang
+  tidak diubah.
+- Dicoba dan DIBUANG: meringkas lebih kasar per blok 30 menit (384 ribu baris). Hanya 0,58 menjadi 0,38 detik dan
+  hasil VP serta volume per blok tidak sama persis, jadi tidak dipakai.
+
+### Batasan
+
+- Hitungan profil per hari tetap 0,6 sampai 1,5 detik saat pertama digambar; 31 session ber-aggTrades sekitar 20
+  sampai 45 detik (perkiraan dari angka satu hari, belum diukur dengan 31 berkas). Bila masih terasa lambat,
+  langkah berikutnya adalah menyimpan HASIL profil per hari ke parquet (belum dikerjakan).
+- Angka di atas dari sandbox dengan dua berkas; di Mac pemilik belum diukur.
+- Folder `aggtrades_1m` menambah sekitar 8% dari ukuran folder `aggtrades`.
+- Bukan pengujian: hitungan tetap 2.646, tidak ada strategi yang dihitung, tracker tidak ditulis. Perintah
+  `summarize_all` hanya mengubah format berkas mentah yang sudah diunduh.
+
+## Squeeze Momentum dan temuan data OI (31 Des 2026 malam)
+
+PR #54, cabang `feat/squeeze-momentum`, DITUMPUK di atas `feat/trade-summary-parquet` (PR #53): merge #53 dulu.
+Gerbang: 3.325 tes lulus, 1 dilewati, cakupan 91,82% (Python 3.14) dan 3.325 lulus (Python 3.12).
+Pemilik pukul 19.56 WITA: "lalu kamu bisa ambil data OI di binance ngga? sepertinya itu penting untuk indikator
+gamma eksposure" dan "tambahkan juga indikator squeze momentum yang terkenal di trading view".
+
+### Yang selesai
+
+- `kit/ta.py`: `ta.linreg(source, length, offset)` (regresi linear kuadrat terkecil, sama dengan Pine), dengan
+  entri manual dan tes tanpa look-ahead.
+- `kit/library.py` (baru, "skrip siap pakai"): `squeeze_momentum`, Squeeze Momentum Indicator LazyBear, kelompok
+  Momentum, panel sendiri. Batang momentum empat warna dan titik squeeze di garis nol. Isian: Periode BB 20,
+  Pengali BB 1,5, Periode KC 20, Pengali KC 1,5, Pakai true range.
+- Tes: hitungan dibandingkan dengan tulisan ulang rumus Pine memakai pandas biasa (empat set isian), warna batang
+  dan titik, pendaftaran, dan tanpa look-ahead. Dicek di browser (Simulasi, T000023, 60 menit, 300 candle): batang
+  dan titik tergambar di panel sendiri.
+
+### Keputusan dan asumsi
+
+- Pengali BB bawaan 1,5, BUKAN 2,0. Halaman skrip LazyBear di TradingView menulis bahwa kodenya punya salah ketik
+  ("BB multiplier was stuck at 1.5") dan sumber perbaikannya ada di luar TradingView; jadi yang tergambar di
+  TradingView memakai 1,5. Bawaan di sini mengikuti yang tergambar di TradingView. ASUMSI yang belum dikonfirmasi
+  pemilik; isi 2,0 untuk versi perbaikan. Sumber perbaikan (pastebin) tidak bisa dibuka dari sandbox, jadi rumus
+  ditulis dari skrip yang dikenal luas dan dicek lewat tes pembanding, bukan dibandingkan angka demi angka dengan
+  TradingView.
+- Titik squeeze PUTIH, bukan hitam seperti aslinya, karena latar chart gelap.
+- Candle pertama data: true range memakai high - low (Pine mengosongkannya). Tertutup oleh warmup 41 candle.
+
+### Temuan data OI (dicek 31 Des 2026, belum ada kode)
+
+- OI FUTURES ada dan publik tanpa key: arsip `data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/`
+  (berkas harian, baris per 5 menit, kolom `sum_open_interest`, `sum_open_interest_value`, dan rasio long/short).
+  Berkas pertama 2020-09-01; berkas 2026-12-29 ada. Arsip ini bisa dibuka dari sandbox. Baris bisa bolong (berkas
+  29 Des 2026 melompat dari 00.00 ke 02.35). API `GET /futures/data/openInterestHist` hanya menyimpan 1 bulan
+  terakhir (dokumentasi resmi), jadi riwayat panjang harus dari arsip.
+- Gamma exposure TIDAK bisa dihitung dari OI futures. Yang dibutuhkan OI OPSI per strike dan gamma tiap kontrak.
+  Binance punya `GET /eapi/v1/openInterest` (per underlying dan tanggal jatuh tempo, mengembalikan OI per simbol
+  opsi) dan `GET /eapi/v1/mark` (memuat `gamma`, `delta`, `markIV`), tetapi keduanya hanya keadaan SAAT INI.
+  Arsip opsi `data/option/daily/EOHSummary/BTCUSDT/` (per jam, memuat `gamma` dan `openinterest_contracts`)
+  berhenti di 2023-10-23; berkas 2026-12-29 tidak ada (404).
+- Akibatnya: GEX dari Binance hanya bisa dibangun MAJU (potret dikumpulkan dari Mac pemilik mulai sekarang), tidak
+  ada riwayat 2024 sampai 2026 untuk diuji. `gamma_exposure` di Method Library tetap BLOCKED.
+
+### Batasan
+
+- Squeeze Momentum hanya untuk DILIHAT di chart Simulasi; belum pernah diuji sebagai sinyal, bukan pengujian
+  (hitungan tetap 2.646), dan bukan dasar klaim profit.
+- Belum ada unduhan OI, belum ada indikator OI, belum ada GEX.
+
+## Simulasi setara Research, langkah 4: panel per jam dan per menit (31 Des 2026 malam)
+
+Permintaan pemilik: "Lanjut langkah 4". Keputusan pemilik sebelumnya: panel terpisah, session lewat navigator
+tanggal kaca, setting digabung ke panel Setting yang ada (tetap enam kartu).
+
+### Yang selesai
+
+- `sim_view.build(spans=...)`: hanya candle di dalam rentang yang digambar (boleh tidak berurutan) dan profil
+  session dihitung per rentang. `sim_view.block_spans` mengubah nomor blok menjadi rentang; blok berurutan digabung.
+- Kartu "Per jam dan per menit (satu session)" di bawah chart utama: dua chart lightweight, pemilih blok bernomor
+  dengan Semua dan Hapus, tombol "Session trade ini". Session juga dibuka dari navigator tanggal (tanggal pertama
+  yang diklik). Timeframe kedua panel diisi di kartu Umum panel Setting (bawaan 60 dan 1 menit).
+- Tes: rentang blok, candle dan profil per rentang, tanpa membaca ke depan, state panel (blok, timeframe,
+  navigator, tidak dihitung ulang bila pilihan sama). Dicek di browser (T000023, session 31 Des 2020): panel per
+  jam 24 candle lalu 48 candle di 30 menit dengan footprint tiap candle; panel per menit 180 candle untuk blok
+  0, 1, 5 (dua profil), lalu 12 candle di 5 menit; isian "abc" ditolak dan kotaknya kembali ke nilai lama.
+
+### Keputusan dan asumsi
+
+- Kedua panel memakai setting profil dan indikator yang SAMA dengan chart utama (tidak ada setting per panel
+  seperti `Hr_` dan `Mn_` di Research). Alasannya batas enam kartu. ASUMSI; bila pemilik mau setting terpisah per
+  panel, itu pekerjaan lanjutan.
+- Garis strategi dan profil rentang seretan tidak digambar di panel.
+- Blok tidak berurutan: satu profil per deret blok berurutan (bukan satu profil gabungan seperti Research).
+
+### Batasan
+
+- Klik candle di panel per jam belum memilih blok. Footprint tiap candle paling banyak 300 candle per profil.
+- Kecepatan dengan data transaksi belum diukur untuk panel (di sandbox hanya dua hari aggTrades).
+- Bukan pengujian; hitungan tetap 2.646.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -2792,3 +2909,18 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    terpisah, atau cukup zoom dan ganti timeframe; (b) apakah ringkasan aggTrades perlu disimpan ke parquet supaya
    banyak hari terbuka cepat. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah stop
    sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+37. Ringkasan aggTrades ke parquet (31 Des 2026 malam): pemilik me-merge PR ini, menarik `main`, lalu (tidak wajib)
+   menjalankan `python -m numora_quant._quant_core_calculation._1_data_n_research.io.trade_store` sekali.
+   Berikutnya: langkah 4 "Simulasi setara Research" (chart per jam dan per menit sebagai PANEL TERPISAH, keputusan
+   pemilik); rencananya diajukan dulu. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah
+   stop sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+38. Squeeze Momentum dan OI (31 Des 2026 malam): pemilik me-merge PR #53 lalu PR #54. Jawaban pemilik untuk langkah
+   4: session dipilih lewat navigator tanggal kaca ("1 navigator kaca sesuai usulan"), dan setting digabung ke
+   panel yang ada supaya tetap enam kartu ("2 tetap aksimalkan 6"); kata mulai ("lanjut langkah 4") BELUM ada.
+   Pertanyaan ke pemilik soal OI: (a) mau unduhan OI futures dari arsip (sejak Sep 2020) beserta indikator OI di
+   panel sendiri; (b) untuk gamma exposure, mau pengumpul potret opsi yang dijalankan di Mac (Binance `eapi`,
+   maju saja), atau sumber lain. Jangan menulis kode OI sebelum dijawab.
+39. Panel per jam dan per menit (31 Des 2026 malam): pemilik me-merge PR #53, #54, lalu PR panel ini, dan mencoba
+   kartu "Per jam dan per menit" di Simulasi. Pertanyaan: (a) cukup satu setting untuk tiga chart, atau mau setting
+   terpisah per panel; (b) perlu klik candle di panel per jam untuk memilih blok. Berikutnya di sesi yang sama:
+   arsip OI futures, lalu riwayat gamma exposure.

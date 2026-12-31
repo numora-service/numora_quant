@@ -400,9 +400,15 @@ def test_tab_builds_with_at_most_six_cards_and_the_hidden_range_button():
         "Trade di layar",
         "numora-sim-settings-dock",
         "Setting",
+        states.HOUR_CHART_ID,
+        states.MINUTE_CHART_ID,
+        "Session trade ini",
+        "data-numora-sim-block",
+        "Timeframe panel Per jam (menit)",
+        "Timeframe panel Per menit (menit)",
     ):
         assert needle in text, needle
-    for title in ("Chart simulasi", "Trade terpilih dan layar"):
+    for title in ("Chart simulasi", "Per jam dan per menit (satu session)", "Trade terpilih dan layar"):
         assert title in text, title
     assert sim.NO_FOOTPRINT[:30] in text
 
@@ -574,3 +580,94 @@ def test_a_broken_set_file_is_reported_and_the_chart_still_opens(state):
     assert "tidak terbaca" in state.Set_Error and state.Sets == []
     state.delete_set("x")
     assert "tidak terbaca" in state.Set_Error
+
+
+# ---------------------------------------------------------------------- panel per jam dan per menit
+def scripts(events):
+    """Teks JavaScript tiap kejadian `rx.call_script` yang dikembalikan sebuah kejadian state."""
+    return [str(event) for event in (events or [])]
+
+
+def test_drill_panels_open_from_the_trade_session_and_follow_blocks_and_timeframes(state):
+    state.open()
+    assert state.Drill_Day == "" and state._drill_day == 0  # belum ada session: panel tidak dihitung
+    state._goto(2)  # trade jam ke-100: session 2024-01-05
+    sent = scripts(state.drill_trade())
+    assert len(sent) == 1 and states.HOUR_CHART_ID in sent[0]  # belum ada blok: hanya panel per jam
+    assert state.Drill_Day == "2024-01-05 (mulai 08.00 WITA)" and not state.Hour_Error
+    assert (
+        state.Hour_Notes[0].startswith("2024-01-05 08:00 sampai 2024-01-06 08:00 WITA")
+        and "24 candle 60" in (state.Hour_Notes[0])
+    )
+    assert state.Block_Label == "Jam:" and len(state.Block_Buttons) == 24
+    assert state.Block_Buttons[1] == {"i": "1", "title": "09:00 - 10:00", "on": "0"}
+    assert state.Minute_Notes == []
+
+    sent = scripts(state.toggle_block("1"))  # panel per jam tidak dihitung ulang
+    assert len(sent) == 1 and states.MINUTE_CHART_ID in sent[0] and state.Blocks == [1]
+    assert "60 candle 1 menit" in state.Minute_Notes[0] and state.Block_Buttons[1]["on"] == "1"
+    state.toggle_block("5")
+    assert state.Blocks == [1, 5] and "120 candle 1 menit" in state.Minute_Notes[0]
+    assert any("2 rentang blok" in note for note in state.Minute_Notes)  # blok tidak berurutan: dua profil
+    assert state.toggle_block("99") is None and state.toggle_block("x") is None and state.Blocks == [1, 5]
+    assert state.step(1) is not None and state._drill_day and state.Blocks == [1, 5]  # pindah trade: panel tetap
+
+    # Timeframe panel bebas dalam menit; pilihan blok pindah ke ukuran baru tanpa mengubah rentang waktunya.
+    sent = scripts(state.set_drill_tf("hour", "30"))
+    assert len(sent) == 2 and state.Hour_TF_Text == "30" and "48 candle 30" in state.Hour_Notes[0]
+    assert state.Blocks == [2, 3, 10, 11] and state.Block_Label == "Blok 30 menit:" and len(state.Block_Buttons) == 48
+    state.set_drill_tf("minute", "5")
+    assert state.Minute_TF_Text == "5" and "24 candle 5 menit" in state.Minute_Notes[0]
+    rev = state.Profile_Rev
+    assert state.set_drill_tf("minute", "abc") is None and "bilangan bulat" in state.Profile_Error
+    assert state.set_drill_tf("hour", "0") is None and "1 sampai 1440" in state.Profile_Error
+    assert state.Profile_Rev == rev + 2 and (state.Hour_TF_Text, state.Minute_TF_Text) == ("30", "5")
+
+    state.all_blocks()
+    assert state.Blocks == list(range(48)) and "288 candle 5 menit" in state.Minute_Notes[0]
+    assert state.clear_blocks() is None and state.Blocks == [] and state.Minute_Notes == []
+    state.close_drill()
+    assert state.Drill_Day == "" and state._drill_day == 0 and state.Hour_Notes == []
+
+
+def test_drill_panels_follow_the_navigator_and_skip_strategy_lines_and_dragged_ranges(state, monkeypatch):
+    picked = SimpleNamespace(Selected_Days=["2024-01-07T08:00:00+08:00", "2024-01-05T08:00:00+08:00"])
+
+    async def other_state(self, cls):
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    state.set_run(state.Runs[1])  # catatan Donchian: punya garis strategi
+    state._active = sim.place_range(state._active, "", T0 + 150 * HOUR, T0 + 155 * HOUR)
+    assert "strategy" in keys(state) and "range" in keys(state)
+    seen = []
+    build = sim.build
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(sim, "build", spy)
+    sent = scripts(asyncio.run(state.open_days()))
+    assert len(sent) == 2 and states.CHART_ID in sent[0] and states.HOUR_CHART_ID in sent[1]
+    assert state.Drill_Day.startswith("2024-01-07")  # tanggal PERTAMA yang diklik, seperti chart drill Research
+    panel = seen[-1]
+    assert panel["spans"] == [(T0 + 144 * HOUR, T0 + 168 * HOUR)] and panel["timeframe"] == 60
+    assert all(item["key"] not in ("strategy", "range") for item in panel["active"])
+    assert [item["key"] for item in panel["active"]] == [k for k in keys(state) if k not in ("strategy", "range")]
+
+    state.toggle_block("3")
+    picked.Selected_Days = ["2024-01-05T08:00:00+08:00"]  # session lain: pilihan blok dikosongkan
+    asyncio.run(state.open_days())
+    assert state.Drill_Day.startswith("2024-01-05") and state.Blocks == []
+    picked.Selected_Days = ["2030-01-01T08:00:00+08:00"]  # ditolak: panel tetap di session yang sedang tampil
+    assert asyncio.run(state.open_days()) is None and state.Drill_Day.startswith("2024-01-05")
+
+    # Setting profil di dock berlaku juga di panel; pilihan yang sama tidak dihitung ulang.
+    count = len(seen)
+    assert state.step(1) is not None and len(seen) == count + 1  # hanya chart utama
+    state.set_profile_switch("fp_segment", True)
+    assert len(seen) == count + 3 and any("footprint segment" in note for note in state.Hour_Notes)
+    state.open()  # sub-tab dibuka lagi: kotak chart baru, panel dikirim ulang
+    assert len(seen) == count + 5

@@ -209,9 +209,16 @@ rentang.
   ARAH candle 1 menit (naik atau turun), bukan sisi agresor.
 - Legenda profil selalu menulis sumbernya, mis. "sumber volume: transaksi (aggTrades) untuk 1 session, candle 1
   menit untuk session lain". Profil rentang yang lebih panjang dari 24 jam bisa bersumber campuran.
-- Hari transaksi pertama kali dibuka butuh sekitar 2 sampai 4 detik (jutaan baris diringkas per menit dan harga);
-  sesudah itu dari ingatan. Hanya 3 hari terakhir yang disimpan di ingatan, jadi layar berisi banyak hari
-  ber-aggTrades terasa lambat saat pertama dibuka.
+- Berkas transaksi mentah (jutaan baris, sekitar 50 MB sehari) diringkas per menit, harga, dan sisi, lalu
+  ringkasannya DISIMPAN ke `_offline_data/<SIMBOL>/<pasar>/aggtrades_1m/YYYY-MM-DD.parquet` (sekitar 4 MB sehari).
+  Berkas mentah hanya dibaca sekali; sesudah itu chart membaca ringkasannya (terukur 0,03 sampai 0,06 detik
+  sehari, dibanding 0,6 sampai 3 detik dari berkas mentah). Bila berkas mentah diunduh ulang, ringkasannya dibuat
+  lagi sendiri. Folder `aggtrades_1m` boleh dihapus kapan saja.
+- Meringkas semua hari sekaligus (tidak wajib, cukup sekali):
+  `python -m numora_quant._quant_core_calculation._1_data_n_research.io.trade_store`
+- Yang TIDAK ikut dipercepat adalah hitungan profilnya sendiri: tiap hari bersumber transaksi butuh sekitar 0,6
+  detik (VP dan delta saja) sampai 1,5 detik (semua bagian menyala) saat pertama digambar, lalu diingat selama
+  aplikasi berjalan. Layar berisi 31 session ber-aggTrades jadi sekitar 20 sampai 45 detik pada pembukaan pertama.
 - CVD tidak berubah oleh saklar ini. Kolom taker buy di candle sudah berisi jumlah transaksi pembeli agresif
   (dicek pada 17 Mar 2026: taker buy candle 112.058,066 = jumlah beli agresif aggTrades 112.058,066), jadi CVD
   dari aggTrades pada resolusi satu candle chart memberi angka yang sama.
@@ -261,6 +268,46 @@ Chart bulanannya Plotly; chart Simulasi tetap lightweight.
   (hitungannya berat dan tidak tampil di sini), jadi klik tanggal di Simulasi sekitar 1 sampai 3 detik.
 - Bukan pengujian: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
 
+## Panel per jam dan per menit
+
+Di bawah chart utama ada kartu **Per jam dan per menit (satu session)**. Isinya meniru chart per jam dan per menit
+tab Research (`Drill_Charts`), tetapi chartnya lightweight seperti chart Simulasi.
+
+Cara pakai:
+
+1. Pilih session: centang satu tanggal di navigator tanggal (bila beberapa tanggal dicentang, tanggal PERTAMA yang
+   diklik yang dipakai, sama dengan Research), atau tekan **Session trade ini** untuk session yang memuat trade
+   yang sedang tampil.
+2. Panel **Per jam** menggambar session itu dari 08.00 WITA sampai 08.00 WITA berikutnya, satu candle per timeframe
+   panel (bawaan 60 menit).
+3. Klik nomor blok untuk membukanya di panel **Per menit** (bawaan candle 1 menit). Boleh banyak dan boleh tidak
+   berurutan; **Semua** memilih seluruh session, **Hapus** mengosongkan. Ukuran satu blok = timeframe panel per jam,
+   paling kecil 15 menit (aturan yang sama dengan Research).
+4. Timeframe kedua panel diisi bebas dalam menit (1 sampai 1440) di panel **Setting**, kartu **Umum**, bagian
+   "Panel per jam dan per menit". Diterapkan saat kotaknya ditinggalkan. Bila timeframe per jam diganti, blok
+   terpilih dipindahkan ke ukuran baru tanpa mengubah rentang waktunya.
+
+Cara baca:
+
+- Indikator dan setting profil sama dengan chart utama: yang dinyalakan di panel Setting (Footprint, TPO, Volume
+  Profile, Volume Delta, CVD) dan indikator dari tombol Indikator ikut tergambar di kedua panel. Nyalakan
+  **Footprint > Show Segment** untuk melihat volume beli dan jual per harga di tiap candle panel.
+- Panel per jam: satu profil untuk seluruh session. Panel per menit: satu profil untuk tiap deret blok yang
+  berurutan. Contoh: blok 0, 1, dan 5 menghasilkan dua profil (08.00-10.00 dan 13.00-14.00 WITA); menit di antara
+  keduanya tidak ikut dihitung.
+- Trade arsip yang ada di session itu tetap digambar sebagai kotak.
+- Baris di bawah tiap panel menulis rentang waktu, jumlah candle, dan sumber volume yang dipakai.
+
+Batasan:
+
+- Garis strategi dan profil rentang seretan TIDAK digambar di kedua panel (hanya di chart utama). Garis strategi
+  bisa jauh dari harga session itu sehingga candle panel menjadi gepeng.
+- Klik candle di panel per jam belum memilih blok (di Research bisa); pakai tombol nomor.
+- Footprint tiap candle paling banyak 300 candle per profil. Bila lebih (mis. Semua blok dengan candle 1 menit),
+  baris keterangan menulis "footprint segment tidak digambar"; kecilkan pilihan blok atau besarkan timeframe.
+- Session di luar data catatan (termasuk masa holdout) ditolak dengan pesan di atas panel.
+- Bukan pengujian: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
+
 ## Indikator yang tersedia
 
 | Kelompok | Indikator | Letak |
@@ -268,7 +315,7 @@ Chart bulanannya Plotly; chart Simulasi tetap lightweight.
 | Strategi | Garis strategi | di atas candle |
 | Tren | EMA, SMA, VWAP harian | di atas candle |
 | Volatilitas | Bollinger Bands, Donchian Channel, ATR, Realized volatility | Bollinger dan Donchian di atas candle; ATR dan volatilitas di panel sendiri |
-| Momentum | RSI, Momentum | panel sendiri |
+| Momentum | RSI, Momentum, Squeeze Momentum (LazyBear) | panel sendiri |
 | Order flow | Aggression z-score, CVD (delta kumulatif), Volume delta, Volume | panel sendiri |
 | Profil | Profil session (tata letak Research), Profil rentang, Volume Profile harian, TPO harian | di atas candle |
 | Level | Level session (high, low, close kemarin, median berjalan) | di atas candle |
@@ -324,6 +371,13 @@ def sma_ku(s):
 Jalankan ulang aplikasi; "SMA ku" muncul di daftar Indikator, kelompok **Skrip**. Bila skripnya salah, chart tetap
 tampil dan baris indikator itu menulis sebabnya ("tidak bisa dihitung: ..."). Lima contoh yang bisa disalin ada di
 `features/kit/examples.py` (kotak hari, kanal, zigzag, MACD, RSI berpita).
+
+Skrip siap pakai (bukan contoh) ada di `features/kit/library.py`. Saat ini satu: **Squeeze Momentum (LazyBear)**,
+kelompok Momentum. Titik di garis nol: putih = sedang squeeze (Bollinger Bands di dalam Keltner Channel), abu-abu =
+squeeze lepas, biru = bukan keduanya (di TradingView titik squeeze hitam; di sini putih karena latar gelap). Batang
+= momentum, empat warna: hijau terang (di atas nol dan naik), hijau tua (di atas nol, turun), merah (di bawah nol
+dan turun), merah tua (di bawah nol, naik). Pengali BB bawaan 1,5 mengikuti hitungan skrip yang tampil di
+TradingView; 2,0 adalah versi perbaikan pembuatnya.
 
 Cara kedua (lama, hanya garis) tetap berlaku dan dijelaskan di bawah.
 
@@ -414,7 +468,7 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Manual skrip indikator | `docs/INDICATOR_MANUAL.md` (dibangkitkan dari docstring kit, jangan diedit tangan) |
 | Garis strategi | `plots` di `numora_quant/_quant_core_calculation/_2_strategy/strategies/` |
 | Profil rentang dan footprintnya (murni) | `range_profile`, `fit_ticks`, `footprint_rows`, `range_footprints`, `range_zones`, `window_trades` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
-| Pembaca berkas transaksi (murni) | `TradeDays`, `compact_day` di `numora_quant/_quant_core_calculation/_1_data_n_research/io/trade_store.py` |
+| Pembaca berkas transaksi dan ringkasannya (murni) | `TradeDays`, `compact_day`, `summary_path`, `summarize_all` di `numora_quant/_quant_core_calculation/_1_data_n_research/io/trade_store.py` |
 | Zona imbalance (murni) | `imbalance_zones` di `numora_quant/_quant_core_calculation/_1_data_n_research/features/footprint.py` |
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |
 | Jendela tanggal (murni) | `days_window`, `_date_window`, `build(window=)` di `sim_view.py` |

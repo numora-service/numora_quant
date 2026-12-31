@@ -219,6 +219,12 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
+- Panel per jam dan per menit di Simulasi (`_sim_tab._drill_card`, chart `numora-sim-hour-chart` dan
+  `numora-sim-minute-chart`) TIDAK punya penyusun sendiri: keduanya memanggil `sim_view.build(spans=...)` dengan
+  rentang dari `sim_view.block_spans`. Ukuran blok dan pemindahan pilihan blok memakai fungsi Research
+  (`drill_block_minutes`, `drill_blocks`, `remap_blocks` di `research_chart_opt.py`); jangan ditulis ulang.
+  Timeframe kedua panel ada di kartu Umum panel Setting (tetap enam kartu). Panel hanya dihitung ulang bila
+  pilihannya berubah (`_hour_sig`, `_minute_sig`).
 - Navigator tanggal kaca (tahun, bulan, chart bulanan Plotly, kisi tanggal) ada di SATU tempat:
   `research_cmp/date_navigator.py`, dipakai tab Research dan sub-tab Simulasi. Jangan disalin; nilai gaya kacanya
   jangan diubah. Halaman lain memakainya dengan `date_navigator(on_pick=<kejadian>)`: `on_pick` dijalankan sesudah
@@ -242,7 +248,10 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   arah candle 1 menit, bukan sisi agresor. Hasilnya membawa `source` (`trades`, `candle`, `mixed`) dan legenda
   WAJIB menuliskannya. Berkas transaksi hanya dibaca lewat `io/trade_store.TradeDays` (dibatasi rentang candle
   yang sudah lolos cek holdout; paling banyak 3 hari diringkas di memori); jangan membaca parquet aggTrades
-  langsung dari `sim_view.py` atau kode UI. Zona imbalance dihitung `features/footprint.imbalance_zones`
+  langsung dari `sim_view.py` atau kode UI. Ringkasan per (menit, harga, sisi) disimpan di folder tetangga
+  `aggtrades_1m/` dan hanya dipakai bila cap sumbernya (versi, ukuran, waktu ubah berkas mentah) cocok; jangan
+  menaruh berkas lain di folder `aggtrades/` (folder itu di-glob `*.parquet` oleh kode lain), dan naikkan
+  `SUMMARY_VERSION` bila isi ringkasan berubah. Zona imbalance dihitung `features/footprint.imbalance_zones`
   (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
   `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan
   menulis rumus kedua. Timeframe chart Simulasi bebas dalam menit
@@ -273,7 +282,10 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bila manual tidak sinkron, bila fungsi publik tidak punya entri, atau bila contoh di manual tidak bisa
   dijalankan; (5) skrip masuk katalog chart sebagai `skrip_<key>` lewat `chart_indicators.sync_scripts()` dan
   hanya untuk DILIHAT di chart Simulasi: backtest, engine live, dan test tracker tidak membacanya; (6) skrip
-  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`.
+  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`. Skrip siap
+  pakai bawaan aplikasi (mis. Squeeze Momentum) ditaruh di `kit/library.py`, bukan di `examples.py` (bahan
+  salinan) dan bukan di katalog `chart_indicators.py`; tiap skrip di sana wajib punya tes pembanding terhadap
+  rumus rujukannya dan ikut `test_example_scripts_never_use_later_candles`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
   Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
   data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog

@@ -1012,3 +1012,58 @@ def test_session_developing_lines_median_and_zones(runs, store, minute_bars):
     assert set(letters["dev"]) == {"times", "tpo_poc", "tpo_vah", "tpo_val"}
     assert "median" in main and not {"median", "zones"} & set(letters)
     assert letters["dev"]["tpo_poc"][-1] == pytest.approx(letters["tpo_poc"])
+
+
+# ---------------------------------------------------------------------- panel per jam dan per menit (blok)
+def test_block_spans_merge_neighbours_and_refuse_bad_input():
+    day = T0 + 4 * DAY
+    assert sv.block_spans(day, 60) == [(day, day + DAY)]  # None = seluruh session
+    assert sv.block_spans(day, 60, [5, 0, 1, 1]) == [(day, day + 2 * HOUR), (day + 5 * HOUR, day + 6 * HOUR)]
+    assert sv.block_spans(day, 60, range(24)) == [(day, day + DAY)]
+    assert sv.block_spans(day, 60, [24, -1]) == []  # nomor di luar session dibuang
+    # blok terakhir tidak melewati akhir session (1440 tidak habis dibagi 100)
+    assert sv.block_spans(day, 100, [14]) == [(day + 1400 * MINUTE, day + DAY)]
+    with pytest.raises(sv.SimError, match="08.00 WITA"):
+        sv.block_spans(day + HOUR, 60)
+    with pytest.raises(sv.SimError, match="1 sampai 1440"):
+        sv.block_spans(day, 0)
+
+
+def test_spans_draw_only_the_picked_blocks_and_one_profile_per_run_of_blocks(runs, store):
+    day = T0 + 4 * DAY
+    active = [sv.new_item("session", [], {"fp_segment": "1"})]
+    whole = view(runs, store, active=active, timeframe=60, spans=sv.block_spans(day, 60))
+    times = [row["time"] * 1000 for row in whole["payload"]["candles"]]
+    assert times == [day + hour * HOUR for hour in range(24)] and whole["bars"] == 24
+    assert whole["trade_no"] == 2 and whole["trade_day_ms"] == day  # trade jam ke-100 ada di session itu
+    assert not any("navigator tanggal" in note for note in whole["notes"])
+    # Seluruh session lewat blok = chart yang dibuka dari navigator untuk hari yang sama.
+    same = view(runs, store, active=active, timeframe=60, window=(day, day + DAY))
+    assert whole["payload"]["candles"] == same["payload"]["candles"]
+    assert whole["payload"]["ranges"][0]["vp"] == same["payload"]["ranges"][0]["vp"]
+    assert whole["legend"][0]["detail"].startswith("1 rentang blok")
+
+    # Blok 0, 1, dan 5 (tidak berurutan), candle 1 menit: dua profil, masing-masing hanya dari menitnya sendiri.
+    spans = sv.block_spans(day, 60, [0, 1, 5])
+    out = view(runs, store, active=active, timeframe=1, spans=spans)
+    minutes = [row["time"] * 1000 for row in out["payload"]["candles"]]
+    wanted = [day + m * MINUTE for m in range(120)] + [day + 5 * HOUR + m * MINUTE for m in range(60)]
+    assert minutes == wanted
+    first, second = out["payload"]["ranges"]
+    assert (first["id"], second["id"]) == (f"i1@{day // 1000}", f"i1@{(day + 5 * HOUR) // 1000}")
+    assert sum(first["vp"]) == pytest.approx(120) and sum(second["vp"]) == pytest.approx(60)
+    assert (first["from"] * 1000, first["to"] * 1000) == (day, day + 119 * MINUTE)
+    assert (second["from"] * 1000, second["to"] * 1000) == (day + 5 * HOUR, day + 5 * HOUR + 59 * MINUTE)
+    # Footprint tiap candle hanya untuk candle di dalam rentangnya sendiri.
+    assert 100 < len(first["prints"]) <= 120 and 50 < len(second["prints"]) <= 60
+    assert all(day <= row["time"] * 1000 < day + 2 * HOUR for row in first["prints"])
+    assert all(day + 5 * HOUR <= row["time"] * 1000 < day + 6 * HOUR for row in second["prints"])
+    assert out["legend"][0]["detail"].startswith("2 rentang blok")
+    # Profil rentang kedua tidak berubah bila blok sesudahnya ikut dipilih (tidak membaca ke depan).
+    more = view(runs, store, active=active, timeframe=1, spans=sv.block_spans(day, 60, [0, 1, 5, 9]))
+    assert more["payload"]["ranges"][1]["vp"] == second["vp"]
+
+    with pytest.raises(sv.SimError, match="Belum ada blok"):
+        view(runs, store, active=active, timeframe=1, spans=[])
+    with pytest.raises(sv.SimError, match="di luar data catatan"):
+        view(runs, store, active=active, timeframe=1, spans=sv.block_spans(T0 - 30 * DAY, 60))

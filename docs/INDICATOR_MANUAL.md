@@ -49,7 +49,8 @@ print(len(hasil.shapes), hasil.notes)
 ```
 
 Lima skrip contoh yang siap disalin ada di `features/kit/examples.py` dan muncul di daftar indikator dengan nama
-berawalan "Contoh:".
+berawalan "Contoh:". Skrip siap pakai (mis. Squeeze Momentum LazyBear, kelompok Momentum) ada di
+`features/kit/library.py`; itu juga contoh skrip lengkap yang memakai `ta.linreg` dan warna per candle.
 
 ## Beda dengan Pine yang perlu diingat
 
@@ -109,7 +110,7 @@ candle nomor 0 belum tentu candle pertama yang terlihat.
 
 - Deklarasi dan isian: `indicator`, `inputs.int`, `inputs.float`, `inputs.bool`, `run`
 - Gambar: `s.plot`, `s.hline`, `s.fill`, `s.bgcolor`, `s.plotshape`, `s.box`, `s.line`, `s.label`, `s.polyline`
-- ta: `ta.atr`, `ta.barssince`, `ta.change`, `ta.cross`, `ta.crossover`, `ta.crossunder`, `ta.cum`, `ta.ema`, `ta.highest`, `ta.lowest`, `ta.na`, `ta.nz`, `ta.pivothigh`, `ta.pivotlow`, `ta.rma`, `ta.roc`, `ta.rsi`, `ta.sma`, `ta.stdev`, `ta.tr`, `ta.valuewhen`, `ta.wma`
+- ta: `ta.atr`, `ta.barssince`, `ta.change`, `ta.cross`, `ta.crossover`, `ta.crossunder`, `ta.cum`, `ta.ema`, `ta.highest`, `ta.linreg`, `ta.lowest`, `ta.na`, `ta.nz`, `ta.pivothigh`, `ta.pivotlow`, `ta.rma`, `ta.roc`, `ta.rsi`, `ta.sma`, `ta.stdev`, `ta.tr`, `ta.valuewhen`, `ta.wma`
 - barstate: `barstate.isconfirmed`, `barstate.isfirst`, `barstate.ishistory`, `barstate.islast`, `barstate.islastconfirmedhistory`, `barstate.isnew`, `barstate.isrealtime`
 - timeframe: `timeframe.change`, `timeframe.dayofweek`, `timeframe.hour`, `timeframe.htf`, `timeframe.in_minutes`, `timeframe.minute`, `timeframe.of`, `timeframe.period_id`, `timeframe.time`, `timeframe.time_close`
 - color: `color.new`, `color.rgb`, `color.where`
@@ -880,6 +881,38 @@ Catatan:
 - Hasilnya sudah memuat candle ini sendiri, jadi harga tidak pernah bisa di atasnya. Untuk breakout, geser dulu dengan `.shift(1)`.
 
 Padanan Pine: `ta.highest(source, length)`
+
+### ta.linreg()
+
+Nilai garis regresi linear `length` candle terakhir, dibaca di ujung kanannya (candle ini).
+
+Sintaks:
+
+```python
+ta.linreg(source, length, offset=0)
+```
+
+Argumen:
+
+- `source`: Deret angka, mis. `df["close"]`.
+- `length`: Jumlah candle yang dicocokkan dengan garis lurus (minimal 2).
+- `offset`: Mundur berapa candle dari ujung kanan garis. 0 (bawaan) = nilai garis di candle ini.
+
+Hasil: Deret nilai garis. Kosong (NaN) sampai ada `length` nilai.
+
+Contoh:
+
+```python
+garis = ta.linreg(df["close"], 20)
+miring_naik = garis > ta.linreg(df["close"], 20, 1)
+```
+
+Catatan:
+
+- Rumusnya kuadrat terkecil biasa: titik potong + kemiringan x (`length` - 1 - `offset`), sama dengan Pine.
+- Tiap jendela dihitung sendiri, jadi nilai di candle t tidak berubah saat candle baru masuk.
+
+Padanan Pine: `ta.linreg(source, length, offset)`
 
 ### ta.lowest()
 
@@ -1833,6 +1866,7 @@ force_overlay)` | `s.polyline` |
 | `ta.cum(source)` | `ta.cum` |
 | `ta.ema(source, length)` | `ta.ema` |
 | `ta.highest(source, length)` | `ta.highest` |
+| `ta.linreg(source, length, offset)` | `ta.linreg` |
 | `ta.lowest(source, length)` | `ta.lowest` |
 | `na(x)` | `ta.na` |
 | `nz(source, replacement)` | `ta.nz` |

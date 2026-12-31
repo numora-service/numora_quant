@@ -100,6 +100,22 @@ def _number(text: str, key: str, hint: str = "") -> rx.Component:
     )
 
 
+def _drill_number(text: str, name: str, value, hint: str = "") -> rx.Component:
+    """Timeframe panel per jam atau per menit: angka bebas, diterapkan saat kotaknya ditinggalkan."""
+    return _line(
+        text,
+        rx.input(
+            default_value=value,
+            key="drill_" + name + "_" + value + "_" + S.Profile_Rev.to_string(),
+            aria_label=f"Timeframe panel {text}",
+            size="1",
+            width="84px",
+            on_blur=lambda v: S.set_drill_tf(name, v),
+        ),
+        hint,
+    )
+
+
 def _plain_switch(text: str, checked, on_change, hint: str = "") -> rx.Component:
     return _line(text, rx.switch(checked=checked, size="1", aria_label=text, on_change=on_change), hint)
 
@@ -253,6 +269,10 @@ def _general() -> rx.Component:
         _number("Value area (%)", "va_percent", "Bawaan 70"),
         _section("Sumber volume"),
         _switch("Data transaksi", "trades", "aggTrades, bila berkasnya ada"),
+        _section("Panel per jam dan per menit"),
+        _drill_number("Per jam (menit)", "hour", S.Hour_TF_Text, "Bebas 1-1440; bawaan 60"),
+        _drill_number("Per menit (menit)", "minute", S.Minute_TF_Text, "Bebas 1-1440; bawaan 1"),
+        _note("Timeframe dua panel di bawah chart utama. Semua setting profil di dock ini berlaku juga di sana."),
         _section("Simpan setting profil"),
         _plain_switch("Simpan otomatis", S.Auto_Save == "True", lambda v: S.set_auto_save(v)),
         rx.flex(

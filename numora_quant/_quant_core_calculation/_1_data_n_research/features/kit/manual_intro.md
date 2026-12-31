@@ -49,7 +49,8 @@ print(len(hasil.shapes), hasil.notes)
 ```
 
 Lima skrip contoh yang siap disalin ada di `features/kit/examples.py` dan muncul di daftar indikator dengan nama
-berawalan "Contoh:".
+berawalan "Contoh:". Skrip siap pakai (mis. Squeeze Momentum LazyBear, kelompok Momentum) ada di
+`features/kit/library.py`; itu juga contoh skrip lengkap yang memakai `ta.linreg` dan warna per candle.
 
 ## Beda dengan Pine yang perlu diingat
 

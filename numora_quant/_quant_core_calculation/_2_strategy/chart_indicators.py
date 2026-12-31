@@ -33,6 +33,7 @@ from .._1_data_n_research.features._examples.ema import ema as _ema_frame
 from .._1_data_n_research.features._examples.vwap import vwap as _vwap_frame
 from .._1_data_n_research.features.incremental import batch
 from .._1_data_n_research.features.kit import examples as _script_examples  # noqa: F401  (mendaftarkan skrip contoh)
+from .._1_data_n_research.features.kit import library as _script_library  # noqa: F401  (skrip siap pakai)
 from .._1_data_n_research.features.kit import script as kit_script
 
 PANE_PRICE = "price"  # digambar di atas candle
