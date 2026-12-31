@@ -2372,6 +2372,56 @@ pukul 18.53 WITA atas tawaran menyimpan ringkasan aggTrades ke parquet.
 - Bukan pengujian: hitungan tetap 2.646, tidak ada strategi yang dihitung, tracker tidak ditulis. Perintah
   `summarize_all` hanya mengubah format berkas mentah yang sudah diunduh.
 
+## Squeeze Momentum dan temuan data OI (31 Des 2026 malam)
+
+PR #54, cabang `feat/squeeze-momentum`, DITUMPUK di atas `feat/trade-summary-parquet` (PR #53): merge #53 dulu.
+Gerbang: 3.325 tes lulus, 1 dilewati, cakupan 91,82% (Python 3.14) dan 3.325 lulus (Python 3.12).
+Pemilik pukul 19.56 WITA: "lalu kamu bisa ambil data OI di binance ngga? sepertinya itu penting untuk indikator
+gamma eksposure" dan "tambahkan juga indikator squeze momentum yang terkenal di trading view".
+
+### Yang selesai
+
+- `kit/ta.py`: `ta.linreg(source, length, offset)` (regresi linear kuadrat terkecil, sama dengan Pine), dengan
+  entri manual dan tes tanpa look-ahead.
+- `kit/library.py` (baru, "skrip siap pakai"): `squeeze_momentum`, Squeeze Momentum Indicator LazyBear, kelompok
+  Momentum, panel sendiri. Batang momentum empat warna dan titik squeeze di garis nol. Isian: Periode BB 20,
+  Pengali BB 1,5, Periode KC 20, Pengali KC 1,5, Pakai true range.
+- Tes: hitungan dibandingkan dengan tulisan ulang rumus Pine memakai pandas biasa (empat set isian), warna batang
+  dan titik, pendaftaran, dan tanpa look-ahead. Dicek di browser (Simulasi, T000023, 60 menit, 300 candle): batang
+  dan titik tergambar di panel sendiri.
+
+### Keputusan dan asumsi
+
+- Pengali BB bawaan 1,5, BUKAN 2,0. Halaman skrip LazyBear di TradingView menulis bahwa kodenya punya salah ketik
+  ("BB multiplier was stuck at 1.5") dan sumber perbaikannya ada di luar TradingView; jadi yang tergambar di
+  TradingView memakai 1,5. Bawaan di sini mengikuti yang tergambar di TradingView. ASUMSI yang belum dikonfirmasi
+  pemilik; isi 2,0 untuk versi perbaikan. Sumber perbaikan (pastebin) tidak bisa dibuka dari sandbox, jadi rumus
+  ditulis dari skrip yang dikenal luas dan dicek lewat tes pembanding, bukan dibandingkan angka demi angka dengan
+  TradingView.
+- Titik squeeze PUTIH, bukan hitam seperti aslinya, karena latar chart gelap.
+- Candle pertama data: true range memakai high - low (Pine mengosongkannya). Tertutup oleh warmup 41 candle.
+
+### Temuan data OI (dicek 31 Des 2026, belum ada kode)
+
+- OI FUTURES ada dan publik tanpa key: arsip `data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/`
+  (berkas harian, baris per 5 menit, kolom `sum_open_interest`, `sum_open_interest_value`, dan rasio long/short).
+  Berkas pertama 2020-09-01; berkas 2026-12-29 ada. Arsip ini bisa dibuka dari sandbox. Baris bisa bolong (berkas
+  29 Des 2026 melompat dari 00.00 ke 02.35). API `GET /futures/data/openInterestHist` hanya menyimpan 1 bulan
+  terakhir (dokumentasi resmi), jadi riwayat panjang harus dari arsip.
+- Gamma exposure TIDAK bisa dihitung dari OI futures. Yang dibutuhkan OI OPSI per strike dan gamma tiap kontrak.
+  Binance punya `GET /eapi/v1/openInterest` (per underlying dan tanggal jatuh tempo, mengembalikan OI per simbol
+  opsi) dan `GET /eapi/v1/mark` (memuat `gamma`, `delta`, `markIV`), tetapi keduanya hanya keadaan SAAT INI.
+  Arsip opsi `data/option/daily/EOHSummary/BTCUSDT/` (per jam, memuat `gamma` dan `openinterest_contracts`)
+  berhenti di 2023-10-23; berkas 2026-12-29 tidak ada (404).
+- Akibatnya: GEX dari Binance hanya bisa dibangun MAJU (potret dikumpulkan dari Mac pemilik mulai sekarang), tidak
+  ada riwayat 2024 sampai 2026 untuk diuji. `gamma_exposure` di Method Library tetap BLOCKED.
+
+### Batasan
+
+- Squeeze Momentum hanya untuk DILIHAT di chart Simulasi; belum pernah diuji sebagai sinyal, bukan pengujian
+  (hitungan tetap 2.646), dan bukan dasar klaim profit.
+- Belum ada unduhan OI, belum ada indikator OI, belum ada GEX.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2833,3 +2883,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    Berikutnya: langkah 4 "Simulasi setara Research" (chart per jam dan per menit sebagai PANEL TERPISAH, keputusan
    pemilik); rencananya diajukan dulu. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah
    stop sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+38. Squeeze Momentum dan OI (31 Des 2026 malam): pemilik me-merge PR #53 lalu PR #54. Jawaban pemilik untuk langkah
+   4: session dipilih lewat navigator tanggal kaca ("1 navigator kaca sesuai usulan"), dan setting digabung ke
+   panel yang ada supaya tetap enam kartu ("2 tetap aksimalkan 6"); kata mulai ("lanjut langkah 4") BELUM ada.
+   Pertanyaan ke pemilik soal OI: (a) mau unduhan OI futures dari arsip (sejak Sep 2020) beserta indikator OI di
+   panel sendiri; (b) untuk gamma exposure, mau pengumpul potret opsi yang dijalankan di Mac (Binance `eapi`,
+   maju saja), atau sumber lain. Jangan menulis kode OI sebelum dijawab.

@@ -17,6 +17,7 @@ from numora_quant._quant_core_calculation._1_data_n_research.features.kit import
     examples,
     indicator,
     inputs,
+    library,
     manual,
     run,
     ta,
@@ -29,6 +30,7 @@ HOUR = 3_600_000
 DAY = 24 * HOUR
 T0 = 1_704_067_200_000  # Senin 2024-01-01 00:00 UTC = awal hari aplikasi (08.00 WITA)
 EXAMPLES = tuple(examples.__all__)
+LIBRARY = tuple(library.__all__)
 
 
 def bars(n: int = 600, seed: int = 3, start: int = T0, step: int = HOUR) -> pd.DataFrame:
@@ -129,6 +131,7 @@ TA_SERIES = {
     "stdev": lambda d: ta.stdev(d["close"], 10),
     "highest": lambda d: ta.highest(d["high"], 10),
     "lowest": lambda d: ta.lowest(d["low"], 10),
+    "linreg": lambda d: ta.linreg(d["close"], 10, 2),
     "change": lambda d: ta.change(d["close"], 3),
     "roc": lambda d: ta.roc(d["close"], 3),
     "tr": lambda d: ta.tr(d),
@@ -522,7 +525,7 @@ def _same(left, right):
     return np.array_equal(left, right, equal_nan=True)
 
 
-@pytest.mark.parametrize("key", [key for key in EXAMPLES])
+@pytest.mark.parametrize("key", [*EXAMPLES, *LIBRARY])
 def test_example_scripts_never_use_later_candles(key):
     """Keluaran per candle di candle t tidak berubah saat candle sesudah t ditambahkan."""
     df = bars(24 * 20, start=T0 - 5 * HOUR)
@@ -565,6 +568,98 @@ def test_example_drawings():
     rsi = run("contoh_rsi", df)
     assert np.allclose(rsi.plots[0]["values"], batch.rsi(df, period=14)["rsi"], equal_nan=True)
     assert [line["price"] for line in rsi.hlines] == [70.0, 30.0, 50.0] and rsi.fills[0]["kind"] == "hline"
+
+
+# ---------------------------------------------------------------------- skrip siap pakai
+def test_linreg_equals_an_ordinary_least_squares_line():
+    close = bars(120)["close"]
+    line, earlier = ta.linreg(close, 20), ta.linreg(close, 20, 3)
+    assert line.iloc[:19].isna().all() and line.iloc[19:].notna().all()
+    for end in (19, 60, 119):
+        slope, intercept = np.polyfit(np.arange(20), close.iloc[end - 19 : end + 1].to_numpy(), 1)
+        assert line.iloc[end] == pytest.approx(intercept + slope * 19, rel=1e-12)
+        assert earlier.iloc[end] == pytest.approx(intercept + slope * 16, rel=1e-12)
+    assert ta.linreg(pd.Series(np.arange(50.0) * 3 + 7), 10).iloc[-1] == pytest.approx(49 * 3 + 7)  # garis lurus
+    for bad in (lambda: ta.linreg(close, 1), lambda: ta.linreg(close, 20, -1), lambda: ta.linreg(close, 20, True)):
+        with pytest.raises(ta.TaError):
+            bad()
+
+
+def _squeeze_reference(df, bb_length=20, bb_mult=1.5, kc_length=20, kc_mult=1.5, true_range=True):
+    """Squeeze Momentum LazyBear ditulis ulang dengan pandas biasa, baris demi baris dari skrip Pine-nya."""
+    close, high, low = df["close"], df["high"], df["low"]
+    basis = close.rolling(bb_length).mean()
+    dev = bb_mult * close.rolling(bb_length).std(ddof=0)
+    upper_bb, lower_bb = basis + dev, basis - dev
+    ma = close.rolling(kc_length).mean()
+    before = close.shift(1)
+    tr = pd.concat([high - low, (high - before).abs(), (low - before).abs()], axis=1).max(axis=1)
+    rangema = (tr if true_range else high - low).rolling(kc_length).mean()
+    upper_kc, lower_kc = ma + rangema * kc_mult, ma - rangema * kc_mult
+    on = (lower_bb > lower_kc) & (upper_bb < upper_kc)
+    off = (lower_bb < lower_kc) & (upper_bb > upper_kc)
+    middle = ((high.rolling(kc_length).max() + low.rolling(kc_length).min()) / 2 + ma) / 2
+    steps = np.arange(kc_length)
+
+    def last_fit(window):
+        slope, intercept = np.polyfit(steps, window, 1)
+        return intercept + slope * (kc_length - 1)
+
+    return (close - middle).rolling(kc_length).apply(last_fit, raw=True), on, off
+
+
+def test_library_scripts_are_registered_with_explanations():
+    assert LIBRARY == ("squeeze_momentum",)
+    for key in LIBRARY:
+        spec = SCRIPTS[key]
+        assert spec.use and spec.read and spec.limits and not spec.repaints, key
+        assert not spec.name.startswith("Contoh:") and spec.clean() == spec.defaults()
+    squeeze = SCRIPTS["squeeze_momentum"]
+    assert squeeze.group == "Momentum" and not squeeze.overlay
+    assert squeeze.defaults() == {
+        "bb_length": 20,
+        "bb_mult": 1.5,
+        "kc_length": 20,
+        "kc_mult": 1.5,
+        "true_range": True,
+    }
+    assert squeeze.warmup_bars(squeeze.defaults()) == 41
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"bb_mult": 2.0}, {"bb_length": 14, "kc_length": 30, "kc_mult": 1.2}, {"true_range": False}],
+)
+def test_squeeze_momentum_matches_the_lazybear_formula(params):
+    df = bars(500, seed=11)
+    quiet = (np.arange(len(df)) % 160) < 80  # separuh waktu candle dibuat sempit supaya squeeze benar-benar terjadi
+    centre = df["close"].rolling(5, min_periods=1).mean()
+    for column in ("open", "high", "low", "close"):
+        df[column] = np.where(quiet, centre + (df[column] - centre) * 0.15, df[column])
+    momentum, on, off = _squeeze_reference(df, **params)
+    result = run("squeeze_momentum", df, params)
+    bars_plot, dots = result.plots
+    assert (bars_plot["title"], bars_plot["style"], bars_plot["overlay"]) == ("Momentum", "columns", False)
+    assert (dots["title"], dots["style"]) == ("Squeeze", "circles")
+    values = np.asarray(bars_plot["values"], dtype=float)
+    assert np.allclose(values, momentum.to_numpy(), rtol=1e-9, atol=1e-6, equal_nan=True)
+
+    ready = int(np.flatnonzero(~np.isnan(values))[0])
+    zero = np.asarray(dots["values"], dtype=float)
+    assert np.isnan(zero[:ready]).all() and (zero[ready:] == 0.0).all()
+    state = np.where(on, library.SQUEEZE_ON, np.where(off, library.SQUEEZE_OFF, library.SQUEEZE_NONE))
+    assert list(dots["color"][ready:]) == list(state[ready:])
+    assert on.iloc[ready:].any() and off.iloc[ready:].any()  # dua keadaan sama-sama teruji
+
+    before = np.r_[0.0, np.nan_to_num(values[:-1])]
+    rising, falling = values > before, values < before
+    expected = np.where(
+        values > 0,
+        np.where(rising, color.lime, color.green),
+        np.where(falling, color.red, color.maroon),
+    )
+    assert list(bars_plot["color"][ready:]) == list(expected[ready:])
+    assert {color.lime, color.green, color.red, color.maroon} <= set(bars_plot["color"][ready:])
 
 
 # ---------------------------------------------------------------------- kiriman chart

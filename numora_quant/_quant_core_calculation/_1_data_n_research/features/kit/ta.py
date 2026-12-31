@@ -173,6 +173,41 @@ def stdev(source: Any, length: int, biased: bool = True) -> pd.Series:
     return sample * float(np.sqrt((size - 1) / size)) if biased else sample
 
 
+def linreg(source: Any, length: int, offset: int = 0) -> pd.Series:
+    """Nilai garis regresi linear `length` candle terakhir, dibaca di ujung kanannya (candle ini).
+
+    Pine: `ta.linreg(source, length, offset)`
+
+    Args:
+        source: Deret angka, mis. `df["close"]`.
+        length: Jumlah candle yang dicocokkan dengan garis lurus (minimal 2).
+        offset: Mundur berapa candle dari ujung kanan garis. 0 (bawaan) = nilai garis di candle ini.
+
+    Returns:
+        Deret nilai garis. Kosong (NaN) sampai ada `length` nilai.
+
+    Contoh:
+        garis = ta.linreg(df["close"], 20)
+        miring_naik = garis > ta.linreg(df["close"], 20, 1)
+
+    Catatan:
+        - Rumusnya kuadrat terkecil biasa: titik potong + kemiringan x (`length` - 1 - `offset`), sama dengan Pine.
+        - Tiap jendela dihitung sendiri, jadi nilai di candle t tidak berubah saat candle baru masuk.
+    """
+    series, size = _series(source), _length(length, minimum=2)
+    if isinstance(offset, bool) or not isinstance(offset, (int, np.integer)) or offset < 0:
+        raise TaError(f"offset diisi bilangan bulat minimal 0, dapat {offset!r}.")
+    out = np.full(len(series), np.nan)
+    if len(series) >= size:
+        steps = np.arange(size, dtype="float64")
+        centred = steps - steps.mean()
+        windows = sliding_window_view(series.to_numpy(), size)
+        slope = windows @ centred / float(centred @ centred)
+        intercept = windows.mean(axis=1) - slope * steps.mean()
+        out[size - 1 :] = intercept + slope * (size - 1 - int(offset))
+    return pd.Series(out, index=series.index)
+
+
 def highest(source: Any, length: int) -> pd.Series:
     """Nilai tertinggi `length` candle terakhir, termasuk candle ini.
 
@@ -562,6 +597,7 @@ __all__ = [
     "cum",
     "ema",
     "highest",
+    "linreg",
     "lowest",
     "na",
     "nz",

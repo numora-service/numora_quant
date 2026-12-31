@@ -276,7 +276,10 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bila manual tidak sinkron, bila fungsi publik tidak punya entri, atau bila contoh di manual tidak bisa
   dijalankan; (5) skrip masuk katalog chart sebagai `skrip_<key>` lewat `chart_indicators.sync_scripts()` dan
   hanya untuk DILIHAT di chart Simulasi: backtest, engine live, dan test tracker tidak membacanya; (6) skrip
-  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`.
+  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`. Skrip siap
+  pakai bawaan aplikasi (mis. Squeeze Momentum) ditaruh di `kit/library.py`, bukan di `examples.py` (bahan
+  salinan) dan bukan di katalog `chart_indicators.py`; tiap skrip di sana wajib punya tes pembanding terhadap
+  rumus rujukannya dan ikut `test_example_scripts_never_use_later_candles`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
   Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
   data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog

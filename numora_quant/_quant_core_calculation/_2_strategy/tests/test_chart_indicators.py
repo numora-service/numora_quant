@@ -61,7 +61,8 @@ def test_listing_is_grouped_and_searchable():
     ]
     assert len(rows) == len(ci.CATALOG)
     assert {row["key"] for row in ci.listing("profil")} >= {"vp", "tpo", "range", "session"}
-    assert [row["key"] for row in ci.listing("  BOLLINGER ")] == ["bollinger"]
+    # Squeeze Momentum ikut ketemu: kegunaannya menyebut Bollinger Bands.
+    assert [row["key"] for row in ci.listing("  BOLLINGER ")] == ["bollinger", "skrip_squeeze_momentum"]
     assert ci.listing("tidak-ada-indikator-ini") == []
     assert {row["where"] for row in rows} == {"di atas candle", "panel sendiri"}
 

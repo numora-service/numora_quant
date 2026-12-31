@@ -275,7 +275,7 @@ Chart bulanannya Plotly; chart Simulasi tetap lightweight.
 | Strategi | Garis strategi | di atas candle |
 | Tren | EMA, SMA, VWAP harian | di atas candle |
 | Volatilitas | Bollinger Bands, Donchian Channel, ATR, Realized volatility | Bollinger dan Donchian di atas candle; ATR dan volatilitas di panel sendiri |
-| Momentum | RSI, Momentum | panel sendiri |
+| Momentum | RSI, Momentum, Squeeze Momentum (LazyBear) | panel sendiri |
 | Order flow | Aggression z-score, CVD (delta kumulatif), Volume delta, Volume | panel sendiri |
 | Profil | Profil session (tata letak Research), Profil rentang, Volume Profile harian, TPO harian | di atas candle |
 | Level | Level session (high, low, close kemarin, median berjalan) | di atas candle |
@@ -331,6 +331,13 @@ def sma_ku(s):
 Jalankan ulang aplikasi; "SMA ku" muncul di daftar Indikator, kelompok **Skrip**. Bila skripnya salah, chart tetap
 tampil dan baris indikator itu menulis sebabnya ("tidak bisa dihitung: ..."). Lima contoh yang bisa disalin ada di
 `features/kit/examples.py` (kotak hari, kanal, zigzag, MACD, RSI berpita).
+
+Skrip siap pakai (bukan contoh) ada di `features/kit/library.py`. Saat ini satu: **Squeeze Momentum (LazyBear)**,
+kelompok Momentum. Titik di garis nol: putih = sedang squeeze (Bollinger Bands di dalam Keltner Channel), abu-abu =
+squeeze lepas, biru = bukan keduanya (di TradingView titik squeeze hitam; di sini putih karena latar gelap). Batang
+= momentum, empat warna: hijau terang (di atas nol dan naik), hijau tua (di atas nol, turun), merah (di bawah nol
+dan turun), merah tua (di bawah nol, naik). Pengali BB bawaan 1,5 mengikuti hitungan skrip yang tampil di
+TradingView; 2,0 adalah versi perbaikan pembuatnya.
 
 Cara kedua (lama, hanya garis) tetap berlaku dan dijelaskan di bawah.
 
