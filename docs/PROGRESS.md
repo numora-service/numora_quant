@@ -2218,7 +2218,7 @@ Cabang `feat/sim-free-timeframe`, ditumpuk di atas `feat/sim-date-navigator` (PR
 Arah dari pemilik: semua yang bisa dilakukan di Research harus bisa di Simulasi, dengan chart lightweight. Selisih
 yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan menunggu persetujuan pemilik:
 
-1. SELESAI (PR timeframe bebas dan profil session, lihat bagian di atas).
+1. SELESAI di PR #50 (timeframe bebas dan profil session, lihat bagian di atas).
 2. Panel setting gaya Research (maks 6 kartu: Footprint, TPO, Volume Profile, Delta, CVD, Umum) dan setting
    bernama. TPO, VP, Delta VP, dan Footprint memakai setting Research apa adanya.
 3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
