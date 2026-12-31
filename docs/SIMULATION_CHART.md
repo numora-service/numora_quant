@@ -209,9 +209,16 @@ rentang.
   ARAH candle 1 menit (naik atau turun), bukan sisi agresor.
 - Legenda profil selalu menulis sumbernya, mis. "sumber volume: transaksi (aggTrades) untuk 1 session, candle 1
   menit untuk session lain". Profil rentang yang lebih panjang dari 24 jam bisa bersumber campuran.
-- Hari transaksi pertama kali dibuka butuh sekitar 2 sampai 4 detik (jutaan baris diringkas per menit dan harga);
-  sesudah itu dari ingatan. Hanya 3 hari terakhir yang disimpan di ingatan, jadi layar berisi banyak hari
-  ber-aggTrades terasa lambat saat pertama dibuka.
+- Berkas transaksi mentah (jutaan baris, sekitar 50 MB sehari) diringkas per menit, harga, dan sisi, lalu
+  ringkasannya DISIMPAN ke `_offline_data/<SIMBOL>/<pasar>/aggtrades_1m/YYYY-MM-DD.parquet` (sekitar 4 MB sehari).
+  Berkas mentah hanya dibaca sekali; sesudah itu chart membaca ringkasannya (terukur 0,03 sampai 0,06 detik
+  sehari, dibanding 0,6 sampai 3 detik dari berkas mentah). Bila berkas mentah diunduh ulang, ringkasannya dibuat
+  lagi sendiri. Folder `aggtrades_1m` boleh dihapus kapan saja.
+- Meringkas semua hari sekaligus (tidak wajib, cukup sekali):
+  `python -m numora_quant._quant_core_calculation._1_data_n_research.io.trade_store`
+- Yang TIDAK ikut dipercepat adalah hitungan profilnya sendiri: tiap hari bersumber transaksi butuh sekitar 0,6
+  detik (VP dan delta saja) sampai 1,5 detik (semua bagian menyala) saat pertama digambar, lalu diingat selama
+  aplikasi berjalan. Layar berisi 31 session ber-aggTrades jadi sekitar 20 sampai 45 detik pada pembukaan pertama.
 - CVD tidak berubah oleh saklar ini. Kolom taker buy di candle sudah berisi jumlah transaksi pembeli agresif
   (dicek pada 17 Mar 2026: taker buy candle 112.058,066 = jumlah beli agresif aggTrades 112.058,066), jadi CVD
   dari aggTrades pada resolusi satu candle chart memberi angka yang sama.
@@ -414,7 +421,7 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Manual skrip indikator | `docs/INDICATOR_MANUAL.md` (dibangkitkan dari docstring kit, jangan diedit tangan) |
 | Garis strategi | `plots` di `numora_quant/_quant_core_calculation/_2_strategy/strategies/` |
 | Profil rentang dan footprintnya (murni) | `range_profile`, `fit_ticks`, `footprint_rows`, `range_footprints`, `range_zones`, `window_trades` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
-| Pembaca berkas transaksi (murni) | `TradeDays`, `compact_day` di `numora_quant/_quant_core_calculation/_1_data_n_research/io/trade_store.py` |
+| Pembaca berkas transaksi dan ringkasannya (murni) | `TradeDays`, `compact_day`, `summary_path`, `summarize_all` di `numora_quant/_quant_core_calculation/_1_data_n_research/io/trade_store.py` |
 | Zona imbalance (murni) | `imbalance_zones` di `numora_quant/_quant_core_calculation/_1_data_n_research/features/footprint.py` |
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |
 | Jendela tanggal (murni) | `days_window`, `_date_window`, `build(window=)` di `sim_view.py` |

@@ -242,7 +242,10 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   arah candle 1 menit, bukan sisi agresor. Hasilnya membawa `source` (`trades`, `candle`, `mixed`) dan legenda
   WAJIB menuliskannya. Berkas transaksi hanya dibaca lewat `io/trade_store.TradeDays` (dibatasi rentang candle
   yang sudah lolos cek holdout; paling banyak 3 hari diringkas di memori); jangan membaca parquet aggTrades
-  langsung dari `sim_view.py` atau kode UI. Zona imbalance dihitung `features/footprint.imbalance_zones`
+  langsung dari `sim_view.py` atau kode UI. Ringkasan per (menit, harga, sisi) disimpan di folder tetangga
+  `aggtrades_1m/` dan hanya dipakai bila cap sumbernya (versi, ukuran, waktu ubah berkas mentah) cocok; jangan
+  menaruh berkas lain di folder `aggtrades/` (folder itu di-glob `*.parquet` oleh kode lain), dan naikkan
+  `SUMMARY_VERSION` bila isi ringkasan berubah. Zona imbalance dihitung `features/footprint.imbalance_zones`
   (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
   `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan
   menulis rumus kedua. Timeframe chart Simulasi bebas dalam menit

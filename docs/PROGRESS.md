@@ -2222,8 +2222,8 @@ yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan me
 2. SELESAI di PR #51 (panel Setting enam kartu, CVD, setting bernama; lihat bagian di bawah).
 3. SELESAI di PR #52 (sumber transaksi, zona imbalance, garis developing dan median; lihat bagian
    "Simulasi: sumber transaksi, zona imbalance, garis developing").
-4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
-   bersama pemilik apakah masih perlu panel terpisah.
+4. Chart per jam dan per menit Research. KEPUTUSAN PEMILIK (31 Des 18.53 WITA): "panel terpisah saja". Belum
+   dikerjakan; rencananya diajukan dulu ke pemilik.
 
 ## Simulasi: panel Setting enam kartu, CVD, setting bernama (31 Des 2026 sore)
 
@@ -2335,6 +2335,42 @@ dalam session-nya (sebelum perbaikan `xOf` hanya 17 dan melebar ke tepi kiri); 2
 - Belum ada: bentuk kotak TPO, warna dan gaya garis kustom, developing terpisah sisi Bull dan Bear.
 - Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca (`TradeDays` dibatasi rentang candle yang lolos cek
   holdout), tracker tidak ditulis.
+
+## Ringkasan aggTrades disimpan ke parquet (31 Des 2026 malam)
+
+PR #53, cabang `feat/trade-summary-parquet`, dari `main` sesudah PR #52 di-merge. Gerbang: 3.317 tes lulus, 1
+dilewati, cakupan 91,80% (Python 3.14) dan 3.317 lulus (Python 3.12). Pemilik menjawab "2 boleh diringkas"
+pukul 18.53 WITA atas tawaran menyimpan ringkasan aggTrades ke parquet.
+
+### Yang selesai
+
+- `io/trade_store.py`: `compact_day` menyimpan ringkasan per (menit, harga, sisi) ke folder tetangga
+  `aggtrades_1m/YYYY-MM-DD.parquet` dan membacanya lagi selama cap sumbernya cocok (versi ringkasan, ukuran, dan
+  waktu ubah berkas mentah, disimpan di `attrs` parquet). Ditulis lewat berkas sementara lalu ganti nama.
+  Ringkasan rusak, versi lain, atau folder yang tidak bisa ditulis tidak menghentikan apa pun: berkas mentah
+  dibaca seperti biasa.
+- `summarize_all` dan `python -m ...io.trade_store`: meringkas semua hari sekaligus dan melaporkan jumlahnya.
+- Kolom sisi dibangun lewat `Categorical.from_codes` (lebih cepat dari larik teks).
+
+### Terukur di sandbox (17 Mar 2026, 2,3 juta transaksi, berkas mentah 50 MB)
+
+- Ringkasan 4 MB. Baca berkas mentah lalu ringkas: 0,6 detik (berkas masih di ingatan sistem) sampai 3 detik;
+  baca ringkasan: 0,03 sampai 0,06 detik.
+- Satu session bersumber transaksi, digambar pertama kali: VP dan delta 1,19 detik menjadi 0,60 detik; semua
+  bagian menyala 2,12 detik menjadi 1,47 detik. Sisanya adalah hitungan `Segmented_TPO` atas 1,25 juta baris, yang
+  tidak diubah.
+- Dicoba dan DIBUANG: meringkas lebih kasar per blok 30 menit (384 ribu baris). Hanya 0,58 menjadi 0,38 detik dan
+  hasil VP serta volume per blok tidak sama persis, jadi tidak dipakai.
+
+### Batasan
+
+- Hitungan profil per hari tetap 0,6 sampai 1,5 detik saat pertama digambar; 31 session ber-aggTrades sekitar 20
+  sampai 45 detik (perkiraan dari angka satu hari, belum diukur dengan 31 berkas). Bila masih terasa lambat,
+  langkah berikutnya adalah menyimpan HASIL profil per hari ke parquet (belum dikerjakan).
+- Angka di atas dari sandbox dengan dua berkas; di Mac pemilik belum diukur.
+- Folder `aggtrades_1m` menambah sekitar 8% dari ukuran folder `aggtrades`.
+- Bukan pengujian: hitungan tetap 2.646, tidak ada strategi yang dihitung, tracker tidak ditulis. Perintah
+  `summarize_all` hanya mengubah format berkas mentah yang sudah diunduh.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -2792,3 +2828,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    terpisah, atau cukup zoom dan ganti timeframe; (b) apakah ringkasan aggTrades perlu disimpan ke parquet supaya
    banyak hari terbuka cepat. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah stop
    sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+37. Ringkasan aggTrades ke parquet (31 Des 2026 malam): pemilik me-merge PR ini, menarik `main`, lalu (tidak wajib)
+   menjalankan `python -m numora_quant._quant_core_calculation._1_data_n_research.io.trade_store` sekali.
+   Berikutnya: langkah 4 "Simulasi setara Research" (chart per jam dan per menit sebagai PANEL TERPISAH, keputusan
+   pemilik); rencananya diajukan dulu. Antrean lama tetap: seret stop/TP di chart Execution benar-benar mengubah
+   stop sesi. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
