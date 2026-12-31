@@ -2220,7 +2220,7 @@ yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan me
 
 1. SELESAI di PR #50 (timeframe bebas dan profil session, lihat bagian di atas).
 2. SELESAI di PR #51 (panel Setting enam kartu, CVD, setting bernama; lihat bagian di bawah).
-3. SELESAI di PR langkah 3 (sumber transaksi, zona imbalance, garis developing dan median; lihat bagian
+3. SELESAI di PR #52 (sumber transaksi, zona imbalance, garis developing dan median; lihat bagian
    "Simulasi: sumber transaksi, zona imbalance, garis developing").
 4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
    bersama pemilik apakah masih perlu panel terpisah.
@@ -2282,7 +2282,7 @@ profil hariannya.
 
 ## Simulasi: sumber transaksi, zona imbalance, garis developing (31 Des 2026 malam)
 
-Cabang `feat/sim-aggtrades-footprint`, dari `main` sesudah PR #51 di-merge. Langkah 3 dari daftar "Simulasi setara
+Cabang `feat/sim-aggtrades-footprint` (PR #52), dari `main` sesudah PR #51 di-merge. Langkah 3 dari daftar "Simulasi setara
 Research"; pemilik menulis "tolong lanjut kan ke langkah 3" pukul 17.08 WITA.
 
 ### Yang selesai
