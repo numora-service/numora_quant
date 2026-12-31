@@ -37,6 +37,7 @@ import pandas as pd
 from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
+from .._1_data_n_research.io import metrics_store
 from .._1_data_n_research.io.kline_store import read_klines
 from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
@@ -1155,6 +1156,12 @@ def build(
     trade_days = TradeDays(data_dir or DEFAULT_DATA_DIR, symbol, market, load_start, load_end)
     seen = minute_frame[minute_frame["open_time"] < end_ms]
     frame, dropped = resample_minutes(seen, minutes)
+    if market == "futures" and any(item["key"] in ci.METRICS_KEYS and item.get("visible", True) for item in items):
+        # Rentang yang sama dengan candle di atas, jadi sudah lolos pemeriksaan holdout (dan diperiksa lagi di sana).
+        metrics = metrics_store.read_metrics(data_dir or DEFAULT_DATA_DIR, symbol, load_start, load_end)
+        if not metrics.empty:
+            matched = metrics_store.align(metrics, frame["open_time"], tf_ms)
+            frame = frame.assign(**{name: matched[name].to_numpy() for name in matched.columns})
     open_ms = frame["open_time"].to_numpy(dtype="int64")
     keep = (open_ms >= start_ms) & (open_ms < end_ms)
     if spans is not None:
