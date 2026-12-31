@@ -20,7 +20,7 @@ import hashlib
 import io
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -110,15 +110,15 @@ def parse_metrics(content: bytes, symbol: str, day_ms: int) -> pd.DataFrame:
     return frame
 
 
-def fetch_day(symbol: str, day_ms: int, session: Any = None, sleep: Callable[[float], None] = time.sleep) -> Any:
-    """Unduh dan periksa satu hari. Mengembalikan tabel, atau None bila arsip hari itu tidak ada (HTTP 404).
+def fetch_csv(url: str, session: Any = None, sleep: Callable[[float], None] = time.sleep) -> bytes | None:
+    """Unduh satu ZIP Binance Vision, cocokkan SHA-256, dan kembalikan isi CSV-nya. None bila HTTP 404.
+
+    Dipakai juga oleh `io/option_store.py`. Nama CSV di dalam ZIP = nama ZIP dengan akhiran `.csv`.
 
     Raises:
-        DataSourceError: Jawaban selain 200 dan 404, atau isi arsip rusak.
+        DataSourceError: Jawaban selain 200 dan 404, atau ZIP rusak.
         ChecksumError: Berkas `.CHECKSUM` hilang atau tidak cocok.
     """
-    name = f"{symbol.upper()}-metrics-{_stem(day_ms)}"
-    url = f"{VISION_BASE}/futures/um/daily/metrics/{symbol.upper()}/{name}.zip"
     sleep(0.05)
     response = _get(session, url, 30.0)
     if response.status_code == 404:
@@ -128,13 +128,24 @@ def fetch_day(symbol: str, day_ms: int, session: Any = None, sleep: Callable[[fl
     check = _get(session, url + ".CHECKSUM", 30.0)
     digest = hashlib.sha256(response.content).hexdigest()
     if check.status_code != 200 or check.text.lower().split()[:1] != [digest]:
-        raise ChecksumError(f"Checksum metrics hilang atau tidak cocok: {url}")
+        raise ChecksumError(f"Checksum hilang atau tidak cocok: {url}")
     try:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            content = archive.read(f"{name}.csv")
+            return archive.read(url.rsplit("/", 1)[-1].removesuffix(".zip") + ".csv")
     except (zipfile.BadZipFile, KeyError) as exc:
-        raise DataSourceError(f"Arsip metrics rusak: {url}") from exc
-    return parse_metrics(content, symbol, day_ms)
+        raise DataSourceError(f"Arsip rusak: {url}") from exc
+
+
+def fetch_day(symbol: str, day_ms: int, session: Any = None, sleep: Callable[[float], None] = time.sleep) -> Any:
+    """Unduh dan periksa satu hari. Mengembalikan tabel, atau None bila arsip hari itu tidak ada (HTTP 404).
+
+    Raises:
+        DataSourceError: Jawaban selain 200 dan 404, atau isi arsip rusak.
+        ChecksumError: Berkas `.CHECKSUM` hilang atau tidak cocok.
+    """
+    name = f"{symbol.upper()}-metrics-{_stem(day_ms)}"
+    content = fetch_csv(f"{VISION_BASE}/futures/um/daily/metrics/{symbol.upper()}/{name}.zip", session, sleep)
+    return None if content is None else parse_metrics(content, symbol, day_ms)
 
 
 def sync_metrics(
@@ -210,28 +221,41 @@ def read_metrics(
     return frame
 
 
-def align(metrics: pd.DataFrame, open_ms: Any, step_ms: int) -> pd.DataFrame:
+def align(
+    metrics: pd.DataFrame,
+    open_ms: Any,
+    step_ms: int,
+    *,
+    columns: Sequence[str] = VALUES,
+    spacing_ms: int = STEP_MS,
+) -> pd.DataFrame:
     """Pasangkan potret ke candle: tiap candle mendapat potret TERAKHIR yang waktunya sebelum candle itu tutup.
 
-    Potret hanya dipakai bila umurnya saat candle tutup tidak lebih dari satu candle (atau 5 menit untuk candle
-    yang lebih pendek dari 5 menit). Bila tidak ada, nilainya kosong (NaN): lubang arsip tidak ditambal.
-    Potret yang waktunya sama dengan atau sesudah candle tutup tidak pernah dipakai (tanpa look-ahead).
+    Potret hanya dipakai bila umurnya saat candle tutup tidak lebih dari satu candle (atau satu jarak potret,
+    `spacing_ms`, untuk candle yang lebih pendek dari itu). Bila tidak ada, nilainya kosong (NaN): lubang arsip
+    tidak ditambal. Potret yang waktunya sama dengan atau sesudah candle tutup tidak pernah dipakai (tanpa
+    look-ahead).
+
+    Args:
+        metrics: Tabel dengan kolom `time` (ms UTC, naik) dan `columns`.
+        columns: Kolom yang dipasangkan. Bawaan: kolom arsip open interest.
+        spacing_ms: Jarak lazim antarpotret. Bawaan 5 menit (arsip open interest); arsip opsi memakai 1 jam.
 
     Returns:
-        Tabel `VALUES` sepanjang `open_ms`, urutannya sama.
+        Tabel `columns` sepanjang `open_ms`, urutannya sama.
     """
     opens = np.asarray(open_ms, dtype="int64")
-    if step_ms <= 0:
-        raise ValueError("Panjang candle harus positif.")
+    if step_ms <= 0 or spacing_ms <= 0:
+        raise ValueError("Panjang candle dan jarak potret harus positif.")
     stamps = metrics[TIME].to_numpy(dtype="int64")
     close = opens + step_ms
     index = np.searchsorted(stamps, close, side="left") - 1
     safe = np.clip(index, 0, max(len(stamps) - 1, 0))
     valid = index >= 0
     if len(stamps):
-        valid &= stamps[safe] >= close - max(step_ms, STEP_MS)
+        valid &= stamps[safe] >= close - max(step_ms, spacing_ms)
     out = {}
-    for name in VALUES:
+    for name in columns:
         values = metrics[name].to_numpy(dtype=float)
         out[name] = np.where(valid, values[safe], np.nan) if len(values) else np.full(len(opens), np.nan)
     return pd.DataFrame(out)

@@ -2501,6 +2501,48 @@ katalog yang lama kini ikut mencakup dua indikator OI. Dicek di browser pada cat
 - Data sesudah holdout (26 Des 2026 ke atas) bisa diunduh dengan `--start 2026-12-26`, tetapi chart Simulasi hanya
   menggambar rentang catatan pengujian.
 
+## Riwayat gamma exposure dari arsip opsi (31 Des 2026 malam)
+
+Permintaan pemilik: "buat kan riwayat gamma exposure". Ditumpuk di atas PR #56.
+
+### Yang selesai
+
+- `io/option_store.py` (baru): unduh arsip publik Binance Vision `option/daily/EOHSummary` (satu ZIP per hari UTC,
+  satu baris per kontrak per jam), cocokkan SHA-256, simpan tabel kontrak di `option/eoh/` dan GEX per jam di
+  `option/gex_1h/`. Rumus: gamma x open interest x 1 BTC x harga^2 x 0,01; call positif, put negatif (konvensi).
+- `io/metrics_store.py`: `fetch_csv` (unduh dan cek satu ZIP) dipakai bersama; `align` menerima kolom dan jarak
+  potret, jadi aturan "potret terakhir sebelum candle tutup" sama untuk OI dan GEX.
+- `scripts/sync_option_gex.py` (baru): bawaan seluruh arsip (18 Mei sampai 23 Okt 2023), `--refresh`, pola holdout
+  yang sama.
+- Dua indikator baru di chart Simulasi (kelompok Order flow, `use/read/limits` terisi): "Gamma exposure (opsi
+  Binance, 2023)" di panel sendiri dan "Gamma walls (opsi Binance, 2023)" di atas candle.
+- Dokumen: `docs/DATA_GAMMA_EXPOSURE.md` (baru), `docs/SIMULATION_CHART.md`, `docs/BINANCE.md`, `AGENTS.md`,
+  teks `blocker` metode `gamma_exposure` (status tetap BLOCKED).
+
+### Hasil unduhan nyata dari sandbox (deskripsi data, bukan hasil strategi)
+
+147 hari terunduh, 12 hari tanpa berkas, 3.489 potret per jam, 327 jam tanpa potret di tengah. Net GEX median
++0,37 juta USDT per gerak 1% (persentil 1 sampai 99: -1,53 sampai +3,27 juta), positif di 67,9% jam; total GEX
+median 4,96 juta. Open interest futures pada masa yang sama bernilai median 2,84 miliar USDT, jadi angka opsi
+Binance kecil.
+
+### Yang gagal atau ditemukan
+
+- Hitungan pertama memberi lonjakan palsu: total GEX sampai 120 juta dan net sampai -77 juta USDT di 21 potret.
+  Penyebabnya 42 baris kontrak yang masih dicatat arsip pada atau sesudah jam kedaluwarsanya (08.00 UTC) dengan
+  gamma sangat besar. Kontrak yang sudah berakhir sekarang dibuang, dan ada tesnya.
+- Pada 53,8% potret call wall dan put wall jatuh di strike yang sama (strike terdekat dengan harga pada kedaluwarsa
+  terdekat). Wall menurut GEX lebih sering mengikuti harga daripada menjadi batas yang jauh. Dicatat di dokumen;
+  definisinya tidak diubah.
+- Tidak ada riwayat sesudah 23 Okt 2023. Pengumpul potret maju lewat REST `eapi` BELUM ditulis: dari sandbox
+  ditolak (HTTP 451), jadi tidak bisa diuji di sini.
+
+### Keputusan dan asumsi
+
+- Baris jam `h` = potret akhir jam (terukur terhadap harga futures, tidak tertulis di dokumentasi Binance).
+- Tanda net GEX mengikuti konvensi pasar saham; untuk kripto belum terbukti. Total GEX tidak memakai anggapan itu.
+- Bukan pengujian: hitungan pengujian tetap 2.646, holdout tidak dibuka.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2977,3 +3019,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    "Open interest (futures)" dari tombol Indikator di Simulasi. Pertanyaan: (a) apakah empat kolom rasio long/short
    mau digambar juga (artinya belum punya kamus resmi); (b) apakah empat potret pemulihan 22 Mei 2021 mau
    dikosongkan. Berikutnya di sesi yang sama: riwayat gamma exposure dari arsip opsi.
+41. Riwayat gamma exposure (31 Des 2026 malam): pemilik me-merge PR #53 sampai #56 lalu PR riwayat GEX, menarik
+   `main`, menjalankan `python scripts/sync_option_gex.py` sekali (147 hari, sekitar 33 MB, 3 menit), lalu di
+   Simulasi melompat ke tanggal antara 18 Mei dan 23 Okt 2023 dan memasang "Gamma exposure" dan "Gamma walls" dari
+   tombol Indikator. Pertanyaan: (a) mau pengumpul potret opsi maju (REST `eapi`, dijalankan di Mac, tidak bisa
+   diuji dari sandbox) supaya riwayat GEX bertambah mulai sekarang; (b) mau wall menurut open interest terbesar
+   sebagai ganti atau tambahan wall menurut GEX; (c) tanda net GEX tetap konvensi call positif, put negatif.
+   Jangan memakai GEX sebagai sinyal: datanya 5 bulan dan `gamma_exposure` tetap BLOCKED.

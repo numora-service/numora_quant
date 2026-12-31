@@ -30,6 +30,10 @@ def bars(n: int = 400, seed: int = 5) -> pd.DataFrame:
             # Kolom arsip open interest, seperti yang ditempel `sim_view` ke candle.
             ci.OI_COLUMN: 50_000.0 + np.cumsum(rng.normal(0, 100, n)),
             ci.OI_VALUE_COLUMN: 1.5e9 + np.cumsum(rng.normal(0, 1e6, n)),
+            ci.GEX_NET: np.cumsum(rng.normal(0, 1e5, n)),
+            ci.GEX_TOTAL: 5e6 + np.abs(np.cumsum(rng.normal(0, 1e5, n))),
+            ci.GEX_CALL_WALL: 110.0,
+            ci.GEX_PUT_WALL: 90.0,
         }
     )
 
@@ -283,6 +287,39 @@ def test_session_profile_has_its_own_tpo_tick_and_profile_keys_name_every_profil
     assert "tpo_ticks" not in ci.get("range").defaults()  # profil rentang tetap satu tick
     assert ci.PROFILE_KEYS == ("vp", "tpo", "range", "session")
     assert all(ci.get(key).kind != ci.KIND_LINES for key in ci.PROFILE_KEYS)
+
+
+def test_gamma_exposure_reads_the_attached_archive_columns_and_says_what_to_download():
+    names = (ci.GEX_NET, ci.GEX_TOTAL, ci.GEX_CALL_WALL, ci.GEX_PUT_WALL)
+    frame = pd.DataFrame(
+        {
+            "close": [10.0, 11.0, 12.0],
+            ci.GEX_NET: [2_000_000.0, float("nan"), -500_000.0],
+            ci.GEX_TOTAL: [6_000_000.0, float("nan"), 4_000_000.0],
+            ci.GEX_CALL_WALL: [30_000.0, float("nan"), 31_000.0],
+            ci.GEX_PUT_WALL: [26_000.0, float("nan"), 27_000.0],
+        }
+    )
+    assert ci.GEX_KEYS == {"gex", "gex_walls"}
+    spec = ci.get("gex")
+    lines = ci.compute("gex", frame, spec.defaults())
+    assert list(lines) == ["Net GEX (juta USDT per 1%)", "Total GEX"]  # satuan: juta USDT
+    assert lines["Net GEX (juta USDT per 1%)"].iloc[[0, 2]].tolist() == [2.0, -0.5] and lines["Total GEX"].iloc[0] == 6
+    assert np.isnan(lines["Net GEX (juta USDT per 1%)"].iloc[1])  # jam tanpa potret tidak ditambal
+    assert list(ci.compute("gex", frame, {"total": False})) == ["Net GEX (juta USDT per 1%)"]
+    assert spec.pane == ci.PANE_OWN and spec.single and spec.dashed == ("Total GEX",)
+    assert [(level.value, level.title) for level in spec.levels] == [(0.0, "0")]
+    assert spec.label({"total": False}).endswith("net") and spec.label({"total": True}).endswith("net dan total")
+    walls = ci.compute("gex_walls", frame, ci.get("gex_walls").defaults())
+    assert walls["Call wall"].iloc[2] == 31_000.0 and walls["Put wall"].iloc[0] == 26_000.0
+    assert ci.get("gex_walls").pane == ci.PANE_PRICE and ci.get("gex_walls").dashed == ("Put wall",)
+    for key in ci.GEX_KEYS:
+        text = ci.get(key).limits
+        assert "18 Mei sampai 23 Okt 2023" in text and "Belum pernah diuji sebagai sinyal" in text
+        with pytest.raises(ci.IndicatorError, match="sync_option_gex.py"):
+            ci.compute(key, frame.drop(columns=list(names)), ci.get(key).defaults())
+        with pytest.raises(ci.IndicatorError, match="18 Mei sampai 23 Okt 2023"):
+            ci.compute(key, frame.assign(**dict.fromkeys(names, float("nan"))), ci.get(key).defaults())
 
 
 def test_open_interest_reads_the_attached_archive_columns_and_says_what_to_download():

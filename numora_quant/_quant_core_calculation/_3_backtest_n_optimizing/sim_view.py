@@ -37,7 +37,7 @@ import pandas as pd
 from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
-from .._1_data_n_research.io import metrics_store
+from .._1_data_n_research.io import metrics_store, option_store
 from .._1_data_n_research.io.kline_store import read_klines
 from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
@@ -1162,6 +1162,14 @@ def build(
         if not metrics.empty:
             matched = metrics_store.align(metrics, frame["open_time"], tf_ms)
             frame = frame.assign(**{name: matched[name].to_numpy() for name in matched.columns})
+    if any(item["key"] in ci.GEX_KEYS and item.get("visible", True) for item in items):
+        gex = option_store.read_gex(data_dir or DEFAULT_DATA_DIR, symbol, load_start, load_end)
+        if not gex.empty:
+            names = (ci.GEX_NET, ci.GEX_TOTAL, ci.GEX_CALL_WALL, ci.GEX_PUT_WALL)
+            matched = metrics_store.align(
+                gex, frame["open_time"], tf_ms, columns=names, spacing_ms=option_store.HOUR_MS
+            )
+            frame = frame.assign(**{name: matched[name].to_numpy() for name in names})
     open_ms = frame["open_time"].to_numpy(dtype="int64")
     keep = (open_ms >= start_ms) & (open_ms < end_ms)
     if spans is not None:

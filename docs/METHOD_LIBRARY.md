@@ -58,7 +58,7 @@ Cara baca: satu baris = satu metode, urut tier. Status menyatakan keadaan kode, 
 | 4 | HRP dan Markowitz (bobot portofolio) (`hrp_markowitz`) | Portofolio | TERSEDIA | - |
 | 5 | VPIN (toksisitas aliran order) (`vpin`) | Aliran order | BLOCKED | Store hanya punya aggTrades 2 hari. Tetap BLOCKED sampai riwayat tick tersedia. |
 | 5 | Order book imbalance (`order_book_imbalance`) | Aliran order | BLOCKED | Proyek tidak punya riwayat order book. Tetap BLOCKED sampai data ada. |
-| 5 | Gamma exposure (`gamma_exposure`) | Aliran order | BLOCKED | Proyek tidak punya data opsi. Tetap BLOCKED sampai data ada. |
+| 5 | Gamma exposure (`gamma_exposure`) | Aliran order | BLOCKED | Data opsi yang ada hanya arsip Binance 18 Mei sampai 23 Okt 2023 (sekitar 5 bulan, sebagian kecil pasar opsi BTC), dipakai untuk dilihat di chart Simulasi. Terlalu pendek untuk diuji; tetap BLOCKED. |
 
 ## Rincian tiap metode
 
