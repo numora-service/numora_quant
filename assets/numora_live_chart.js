@@ -143,20 +143,44 @@
     return value.toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  function legendText(held, time) {
+  // Baris OHLC di kiri atas chart, dalam potongan: `tone` "up"/"down" = diwarnai mengikuti candle itu.
+  function legendParts(held, time) {
     var bar = null;
     if (time !== undefined && time !== null) bar = held.byTime[time];
     if (!bar && held.candles.length) bar = held.candles[held.candles.length - 1];
-    if (!bar) return "";
-    var text =
-      stamp(bar.time) + " WITA   O " + money(bar.open) + "   H " + money(bar.high) +
-      "   L " + money(bar.low) + "   C " + money(bar.close);
-    if (bar.volume !== undefined && bar.volume !== null) text += "   Vol " + money(bar.volume);
+    if (!bar) return [];
+    var tone = bar.close >= bar.open ? "up" : "down"; // aturan yang sama dengan warna candle
+    var parts = [
+      { text: stamp(bar.time) + " WITA" },
+      { text: "O " + money(bar.open), tone: tone },
+      { text: "H " + money(bar.high), tone: tone },
+      { text: "L " + money(bar.low), tone: tone },
+      { text: "C " + money(bar.close), tone: tone },
+    ];
+    if (bar.volume !== undefined && bar.volume !== null) parts.push({ text: "Vol " + money(bar.volume) });
     if (held.delta && bar.delta !== undefined && bar.delta !== null) {
-      text += "   Delta " + (bar.delta > 0 ? "+" : "") + money(bar.delta);
+      parts.push({ text: "Delta " + (bar.delta > 0 ? "+" : "") + money(bar.delta) });
     }
-    if (bar.equity !== undefined && bar.equity !== null) text += "   Ekuitas " + money(bar.equity);
-    return text;
+    if (bar.equity !== undefined && bar.equity !== null) parts.push({ text: "Ekuitas " + money(bar.equity) });
+    return parts;
+  }
+
+  // Menulis baris OHLC ke `node`: angka O H L C hijau bila candle naik, merah bila turun; sisanya warna teks biasa.
+  function fillLegend(node, held, time) {
+    var parts = legendParts(held, time);
+    while (node.firstChild) node.removeChild(node.firstChild);
+    parts.forEach(function (part, index) {
+      if (index) node.appendChild(document.createTextNode(" \u00a0"));
+      if (!part.tone) {
+        node.appendChild(document.createTextNode(part.text));
+        return;
+      }
+      var piece = document.createElement("span");
+      piece.style.color = "rgb(" + (part.tone === "up" ? UP_RGB : DOWN_RGB) + ")";
+      piece.setAttribute("data-tone", part.tone);
+      piece.textContent = part.text;
+      node.appendChild(piece);
+    });
   }
 
   function dayOf(held, time) {
@@ -248,7 +272,7 @@
 
   function paintLegend(held, time) {
     var node = document.getElementById(held.id + "-legend");
-    if (node) node.textContent = legendText(held, time);
+    if (node) fillLegend(node, held, time);
     var second = document.getElementById(held.id + "-profile");
     if (second) second.textContent = profileText(held, time);
     var third = document.getElementById(held.id + "-footprint");

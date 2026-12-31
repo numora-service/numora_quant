@@ -92,7 +92,14 @@ def test_switching_record_swaps_strategy_lines_and_keeps_other_indicators(state)
     assert state.set_run(state.Runs[1]) is not None
     assert "T000001" in state.Run and state.Trade_No == 1 and not state.Edit_Id
     assert keys(state) == ["strategy", "volume", "session", "ema"]  # rentang milik catatan lama dibuang
-    assert state.Legend[0]["title"] == "Garis strategi donchian_breakout" and state.Legend[0]["settings"] == "0"
+    assert (
+        state.Legend[0]["title"].startswith("Garis strategi donchian_breakout") and state.Legend[0]["settings"] == "0"
+    )
+    assert state.Legend[0]["problem"] == "0" and state.Legend_Open is True
+    state.toggle_legend()
+    assert state.Legend_Open is False and len(state.Legend) == 4  # melipat legenda tidak membuang indikator
+    state.toggle_legend()
+    assert state.Legend_Open is True
 
 
 def test_navigation_by_step_number_date_and_table_row(state):

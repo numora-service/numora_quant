@@ -62,9 +62,9 @@ RATIO_ALL_ACCOUNTS = "count_long_short_ratio"  # globalLongShortAccountRatio
 GEX_KEYS = frozenset({"gex", "gex_walls"})  # indikator yang butuh kolom `io/option_store.py` di `bars`
 GEX_NET, GEX_TOTAL, GEX_CALL_WALL, GEX_PUT_WALL = "net_gex", "total_gex", "call_oi_wall", "put_oi_wall"
 GEX_MISSING = (
-    "data opsi tidak ada untuk tanggal ini. Arsip Binance hanya 18 Mei sampai 23 Okt 2023 (unduh dengan "
-    "`python scripts/sync_option_gex.py`); sesudah itu hanya ada potret yang kamu kumpulkan sendiri dengan "
-    "`python scripts/collect_option_gex.py`"
+    "data opsi belum ada di komputer ini untuk tanggal ini. Jalankan `python scripts/sync_option_gex.py` sekali "
+    "(arsip Binance: 18 Mei 2023 pukul 09.00 WITA sampai 23 Okt 2023). Di luar rentang itu hanya ada potret yang "
+    "kamu kumpulkan sendiri dengan `python scripts/collect_option_gex.py`"
 )
 OI_MISSING = (
     "arsip open interest belum ada untuk tanggal ini; unduh dengan `python scripts/sync_open_interest.py` "

@@ -406,24 +406,34 @@ def _strategy_color(name: str) -> str:
     return UP if "LONG" in name else DOWN if "SHORT" in name else NEUTRAL
 
 
+def _short_params(params: Mapping[str, Any]) -> str:
+    """Angka setting saja, berurutan, untuk judul legenda (mis. "96 12 14"). Nilai bukan angka dilewati."""
+    numbers = [value for value in params.values() if isinstance(value, (int, float)) and not isinstance(value, bool)]
+    return " ".join(f"{value:g}".replace(".", ",") if isinstance(value, float) else str(value) for value in numbers)
+
+
 def _strategy_lines(
     record: Mapping[str, Any], frame: pd.DataFrame, keep: np.ndarray, times: np.ndarray, item_id: str
-) -> tuple[list[Row], str, str]:
-    """Garis strategi, disambung per lipatan. Mengembalikan `(garis, rincian, catatan)`."""
+) -> tuple[list[Row], str, str, str]:
+    """Garis strategi, disambung per lipatan. Mengembalikan `(garis, rincian, catatan, angka setting)`.
+
+    Angka setting adalah milik lipatan terakhir yang tampil di layar; rincian tetap memuat semua lipatan.
+    """
     name = str(record.get("strategy", ""))
     spec = STRATEGY_REGISTRY.get(name)
     if spec is None:
-        return [], "", f"Strategi {name} tidak terdaftar di kode sekarang, jadi garisnya tidak bisa dihitung."
+        return [], "", f"Strategi {name} tidak terdaftar di kode sekarang, jadi garisnya tidak bisa dihitung.", ""
     if spec.plots is None:
-        return [], "", f"Strategi {name} tidak punya garis di panel harga (mis. masuknya acak atau dari model)."
+        return [], "", f"Strategi {name} tidak punya garis di panel harga (mis. masuknya acak atau dari model).", ""
     folds = _fold_params(record, spec.defaults)
     if not folds:
-        return [], "", "Parameter yang dipakai pengujian ini tidak tercatat, jadi garis strategi tidak digambar."
+        return [], "", "Parameter yang dipakai pengujian ini tidak tercatat, jadi garis strategi tidak digambar.", ""
     open_ms = frame["open_time"].to_numpy(dtype="int64")
     shown = open_ms[keep]
     stitched: list[np.ndarray] = []
     titles: list[str] = []
     used: list[str] = []
+    short = ""
     cache: dict[str, dict[str, pd.Series]] = {}
     for start, end, number, params in folds:
         inside = (shown >= start) & (shown < end)
@@ -434,7 +444,7 @@ def _strategy_lines(
             try:
                 cache[token] = spec.chart_lines(frame, params)
             except (SignalError, KeyError, ValueError, TypeError) as exc:
-                return [], "", f"Garis strategi tidak bisa dihitung: {exc}"
+                return [], "", f"Garis strategi tidak bisa dihitung: {exc}", ""
         lines = cache[token]
         if not stitched:
             stitched = [np.full(len(shown), np.nan) for _ in lines]
@@ -443,9 +453,10 @@ def _strategy_lines(
             if index < len(stitched):
                 stitched[index][inside] = series.to_numpy(dtype=float)[keep][inside]
         label = stv.params_text(params)
+        short = _short_params(params)
         used.append(label if number < 0 else f"lipatan {number}: {label}")
     if not stitched:
-        return [], "", "Candle di layar ini di luar semua jendela uji, jadi garis strategi tidak digambar."
+        return [], "", "Candle di layar ini di luar semua jendela uji, jadi garis strategi tidak digambar.", ""
     overlays = [
         {
             "id": f"{item_id}-{index}",
@@ -461,7 +472,7 @@ def _strategy_lines(
         for index, (title, values) in enumerate(zip(titles, stitched, strict=True))
     ]
     note = "Parameter berganti di batas lipatan; garis bisa melompat di sana." if len(used) > 1 else ""
-    return overlays, "; ".join(used), note
+    return overlays, "; ".join(used), note, short
 
 
 def _spread(points: list[Row], times: list[int], own_ms: int) -> list[Row]:
@@ -1222,6 +1233,7 @@ def build(
             "color": "#b2b5be",
             "visible": visible,
             "settings": bool(indicator.params),
+            "problem": False,  # True = tidak digambar; `detail` memuat sebabnya
         }
         legend.append(entry)
         if indicator.kind == ci.KIND_SERIES:
@@ -1229,6 +1241,7 @@ def build(
                 options[item["key"]] = True
                 if item["key"] == "delta" and not has_taker:
                     entry["detail"] = "kolom taker buy tidak ada di candle store"
+                    entry["problem"] = True
                     options["delta"] = False
             continue
         if indicator.kind == ci.KIND_PROFILE:
@@ -1245,6 +1258,7 @@ def build(
                 body, detail = None, str(exc)
                 reason = detail
             entry["detail"] = detail
+            entry["problem"] = visible and body is None
             bounds = {"id": item["id"], "from": int(params["from_ms"]) // 1000, "to": int(params["to_ms"]) // 1000}
             if visible and body is not None:
                 ranges.append(body)
@@ -1262,6 +1276,7 @@ def build(
                     )
                 except lp.ProfileError as exc:
                     bodies, entry["detail"] = [], f"tidak digambar: {exc}"
+                    entry["problem"] = True
                 ranges.extend(bodies)
             continue
         if indicator.kind == ci.KIND_STRATEGY:
@@ -1272,14 +1287,15 @@ def build(
                     f"tidak digambar: timeframe chart {minutes} menit tidak membagi habis timeframe catatan {own} "
                     f"menit. Pakai timeframe yang membagi habis {own} (mis. {_divisor_hint(own)})."
                 )
+                entry["problem"] = True
             elif visible:
                 if minutes == own:
-                    lines, detail, note = _strategy_lines(record, frame, keep, times, item["id"])
+                    lines, detail, note, short = _strategy_lines(record, frame, keep, times, item["id"])
                 else:
                     own_frame, _ = resample_minutes(seen, own)
                     own_open = own_frame["open_time"].to_numpy(dtype="int64")
                     own_keep = (own_open >= start_ms // own_ms * own_ms) & (own_open < end_ms)
-                    lines, detail, note = _strategy_lines(
+                    lines, detail, note, short = _strategy_lines(
                         record, own_frame, own_keep, own_open[own_keep] // 1000, item["id"]
                     )
                     lines = [{**line, "data": _spread(line["data"], times_ms, own_ms)} for line in lines]
@@ -1287,6 +1303,8 @@ def build(
                         detail = f"dihitung di timeframe catatan ({own} menit) · {detail}"
                 overlays.extend(lines)
                 entry["detail"] = detail or note
+                entry["title"] = f"{entry['title']} {short}".strip()
+                entry["problem"] = not lines
                 if detail and note:
                     notes.append(note)
             continue
@@ -1301,6 +1319,7 @@ def build(
                 drawn = kit_render.to_chart(result, keep, fallback_color=color)
             except Exception as exc:  # skrip milik pemilik bisa gagal dengan cara apa pun; chart tidak boleh ikut mati
                 entry["detail"] = f"tidak bisa dihitung: {type(exc).__name__}: {exc}"
+                entry["problem"] = True
                 continue
             own_plots = [plot for plot in drawn["plots"] if not plot["overlay"]]
             if own_plots:
@@ -1343,6 +1362,7 @@ def build(
             computed = ci.compute(item["key"], frame, params)
         except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
             entry["detail"] = f"tidak bisa dihitung: {exc}"
+            entry["problem"] = True
             continue
         own_pane = indicator.pane == ci.PANE_OWN
         if own_pane:
@@ -1366,6 +1386,7 @@ def build(
             )
         if item["key"] == "aggression" and not has_taker:
             entry["detail"] = "kolom taker buy tidak ada di candle store"
+            entry["problem"] = True
 
     try:
         profiles, profile_notes = _day_profiles(minute_rows, symbol, times_ms, tf_ms, end_ms, profile_settings)
