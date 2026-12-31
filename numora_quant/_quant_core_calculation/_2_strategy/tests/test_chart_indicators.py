@@ -43,8 +43,14 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
     session, dragged = ci.get("session"), ci.get("range")
     assert session.kind == ci.KIND_SESSION and session.single and session.group == "Profil"
     # angka yang sama dengan profil rentang, ditambah tick TPO sendiri (bawaannya = tick Volume Profile)
-    assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"]}
+    lines = dict.fromkeys(("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median"), False)
+    assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"], **lines}
     assert "08.00 WITA" in session.use and "arah candle 1 menit" in session.limits
+    # Sumber volume: data transaksi dipakai bila ada (bawaan nyala), dan batasannya menyebut kedua sumber.
+    assert dragged.defaults()["trades"] is True and not set(lines) & set(dragged.defaults())
+    for profile in (session, dragged):
+        assert "aggTrades" in profile.limits and "pembeli agresif" in profile.limits
+    assert "tidak memakai data sesudahnya" in session.limits and "developing" in session.read
     assert session.label(session.defaults()) == "Profil session (tata letak Research) 200 tick · VA 70%"
 
 

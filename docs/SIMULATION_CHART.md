@@ -146,7 +146,10 @@ Aturannya:
   chart (mis. timeframe 5 menit ke atas untuk satu hari penuh).
 - Profil terbaca bila satu session berisi cukup banyak candle. Di timeframe 240 menit satu session hanya 6
   candle, dan di 1440 menit hanya 1 candle, jadi profilnya sangat sempit.
-- Delta dan footprint di sini dari ARAH candle 1 menit, bukan dari transaksi (lihat "Batasan").
+- Sumber volume (delta, footprint, Volume Profile) ditulis di legenda: transaksi (aggTrades) untuk session yang
+  berkas hariannya ada, candle 1 menit untuk session lain (lihat "Sumber volume: transaksi atau candle").
+- Garis developing, median, dan zona imbalance dinyalakan di panel Setting (lihat "Garis developing, median, dan
+  zona imbalance").
 - "Volume Profile harian" dan "TPO harian" yang lama masih ada di daftar indikator (profil ditempel di kanan tiap
   hari, gaya chart Execution), tetapi tidak lagi terpasang sejak awal.
 
@@ -159,12 +162,12 @@ luar batas ditolak dengan pesan oranye di kepala panel, dan kotaknya kembali ke 
 
 | Kartu | Isinya |
 | --- | --- |
-| Footprint | Show Segment (tiap candle), Show Session (tabel di kanan session), tick per baris masing-masing, threshold imbalance (%) |
-| TPO | Show Session, tick per baris TPO (boleh beda dari Volume Profile) |
-| Volume Profile | Show Session (batang ke kanan), tick per baris |
+| Footprint | Show Segment (tiap candle), Show Session (tabel di kanan session), tick per baris masing-masing, threshold imbalance (%), Area di chart (zona imbalance) |
+| TPO | Show Session, Developing (POC, VAH, VAL berjalan), Median, Developing Median, tick per baris TPO (boleh beda dari Volume Profile) |
+| Volume Profile | Show Session (batang ke kanan), Developing (POC, VAH, VAL berjalan), tick per baris |
 | Volume Delta | Show Session (batang ke kiri); tick mengikuti Volume Profile |
 | CVD | Tampilkan CVD, Reset per session, dengan kegunaan, cara baca, dan batasannya |
-| Umum | Garis POC/VAH/VAL, value area (%), simpan setting profil, setting indikator bernama |
+| Umum | Garis POC/VAH/VAL, value area (%), Data transaksi (sumber volume), simpan setting profil, setting indikator bernama |
 
 Empat kartu pertama mengatur indikator "Profil session". Bila profil itu sedang disembunyikan atau sudah dihapus
 dari legenda, menyentuh saklar atau angka di panel memasangnya lagi. Profil rentang yang kamu seret tetap diatur
@@ -187,10 +190,55 @@ sebuah setting dimuat, keduanya dibiarkan seperti yang sedang tampil. Berkasnya
 `runtime/settings/sim_indicator_sets.json` di komputermu (tidak masuk git), paling banyak 30 setting. Indikator
 yang sudah tidak ada (mis. skrip yang dihapus) dilewati dan disebut di catatan.
 
-Yang ada di panel Research tetapi belum ada di sini: garis developing dan median, zona imbalance di chart, bentuk
-kotak TPO, warna dan gaya garis kustom, serta footprint dan delta profil dari tiap transaksi (aggTrades).
+Yang ada di panel Research tetapi belum ada di sini: bentuk kotak TPO, warna dan gaya garis kustom, garis
+developing terpisah untuk sisi Bull dan Bear, serta zona imbalance per segment.
 
 Mengubah setting hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian.
+
+## Sumber volume: transaksi atau candle
+
+Saklar **Data transaksi** (kartu Umum, bawaan nyala) menentukan dari mana sisi Bull dan Bear dihitung untuk Volume
+Profile, delta, footprint (segment dan session), dan zona imbalance. Berlaku untuk profil session dan profil
+rentang.
+
+- **Transaksi (aggTrades).** Dipakai otomatis untuk tiap potong 24 jam yang berkas hariannya ada di
+  `_offline_data/<SIMBOL>/<pasar>/aggtrades/YYYY-MM-DD.parquet` (diunduh lewat tab Download). Bull = pembeli
+  agresif, Bear = penjual agresif, harga tiap transaksi dipakai apa adanya.
+- **Candle 1 menit.** Dipakai bila berkasnya tidak ada, bila jumlah koin di berkas berbeda lebih dari 1% dari
+  volume candle pada jam yang sama (berkas terpotong atau rusak), atau bila saklarnya dimatikan. Bull dan Bear =
+  ARAH candle 1 menit (naik atau turun), bukan sisi agresor.
+- Legenda profil selalu menulis sumbernya, mis. "sumber volume: transaksi (aggTrades) untuk 1 session, candle 1
+  menit untuk session lain". Profil rentang yang lebih panjang dari 24 jam bisa bersumber campuran.
+- Hari transaksi pertama kali dibuka butuh sekitar 2 sampai 4 detik (jutaan baris diringkas per menit dan harga);
+  sesudah itu dari ingatan. Hanya 3 hari terakhir yang disimpan di ingatan, jadi layar berisi banyak hari
+  ber-aggTrades terasa lambat saat pertama dibuka.
+- CVD tidak berubah oleh saklar ini. Kolom taker buy di candle sudah berisi jumlah transaksi pembeli agresif
+  (dicek pada 17 Mar 2026: taker buy candle 112.058,066 = jumlah beli agresif aggTrades 112.058,066), jadi CVD
+  dari aggTrades pada resolusi satu candle chart memberi angka yang sama.
+
+## Garis developing, median, dan zona imbalance
+
+Semuanya hanya untuk profil session (bukan profil rentang) dan bawaannya mati.
+
+- **Developing (kartu TPO dan Volume Profile).** Garis berundak POC, VAH, VAL yang "berjalan": nilai di tiap
+  candle chart adalah POC, VAH, VAL bila session dihitung hanya sampai candle itu ditutup. Gunanya melihat ke mana
+  nilai wajar bergeser sepanjang hari, tanpa memakai data sesudahnya. Garis tebal = POC, putus-putus = VAH dan
+  VAL. Ujung kanan garis sama dengan level akhir session.
+- **Median (kartu TPO).** Garis mendatar di (High - Low) / 2 + Low session. **Developing Median** = angka yang
+  sama dihitung berjalan dari High dan Low sejauh candle itu.
+- **Area di chart (kartu Footprint).** Kotak tipis pada baris harga yang imbalance: mulai di blok 30 menit tempat
+  imbalance terbentuk, berakhir di blok tempat imbalance itu hilang atau di akhir session. Merah = Bear, hijau =
+  Bull. Memakai tick footprint Session dan threshold imbalance. Gunanya melihat level yang pernah didorong satu
+  sisi dan apakah harga kembali ke sana.
+
+Batasannya:
+
+- Garis developing Volume Profile selalu dihitung dari candle 1 menit. Pada session yang sumbernya transaksi,
+  ujung garisnya bisa sedikit berbeda dari level Volume Profile yang digambar.
+- Zona imbalance baru pasti di AKHIR blok 30 menit tempat ia terbentuk, tetapi kotaknya digambar dari awal blok
+  itu. Jangan membacanya seolah-olah zona sudah diketahui di awal blok.
+- Paling banyak 400 zona per session (yang paling awal). Zona per segment (tiap candle) belum ada.
+- Dengan semua garis menyala, labelnya bisa bertumpuk di session yang sempit; matikan yang tidak dipakai.
 
 ## Navigator tanggal
 
@@ -231,13 +279,10 @@ garis memanggil fungsi batch M2 (yang sama dengan yang dipakai strategi), dan TP
 
 ## Batasan
 
-- **Footprint di sini dihitung dari candle 1 menit, bukan dari tiap transaksi.** Data transaksi (aggTrades) hanya
-  tersimpan beberapa hari, sedangkan arsip pengujian mencakup bertahun-tahun. Karena itu footprint profil rentang
-  memakai `Segmented_TPO` yang sama dengan sumber "candle" di tab Research: sisi Bull dan Bear adalah ARAH candle
-  1 menit (naik atau turun), BUKAN pembeli dan penjual agresif. Footprint dari tiap transaksi tetap fitur penuh
-  di tab Research (sumber aggTrades) dan chart Execution.
-- Footprint ada di profil session dan profil rentang, keduanya dari candle 1 menit. Delta di profil itu juga
-  dari arah candle 1 menit.
+- **Footprint dari tiap transaksi hanya untuk tanggal yang berkas aggTrades-nya ada.** Arsip pengujian mencakup
+  bertahun-tahun, sedangkan aggTrades biasanya hanya beberapa hari. Di luar tanggal itu footprint, delta, dan
+  Volume Profile memakai candle 1 menit: sisi Bull dan Bear adalah ARAH candle 1 menit (naik atau turun), BUKAN
+  pembeli dan penjual agresif. Legenda menulis sumber yang dipakai (lihat "Sumber volume: transaksi atau candle").
 - Volume delta, CVD, dan Aggression butuh kolom taker buy di candle store. Bila tidak ada, panelnya kosong dan
   legenda menuliskan sebabnya.
 - Profil rentang yang lebih panjang dari 24 jam adalah gabungan potongan 24 jam (volume dan TPO tiap baris harga
@@ -245,8 +290,9 @@ garis memanggil fungsi batch M2 (yang sama dengan yang dipakai strategi), dan TP
 - Profil harian digambar untuk paling banyak 31 hari terakhir di layar.
 - Alat gambar (garis, kotak, teks) belum ada.
 - Garis strategi hanya digambar bila timeframe chart membagi habis timeframe catatan (lihat "Timeframe bebas").
-- Footprint per candle dan CVD dari tiap transaksi, zona imbalance, garis developing, dan chart per jam atau per
-  menit milik Research belum ada di sini (lihat `docs/PROGRESS.md`, "Simulasi setara Research").
+- Garis developing, median, dan zona imbalance hanya untuk profil session, belum untuk profil rentang.
+- Chart per jam atau per menit milik Research belum ada di sini (lihat `docs/PROGRESS.md`, "Simulasi setara
+  Research").
 - Candle dibaca dari store 1 menit lalu digabung ke timeframe chart. Candle gabungan yang menitnya tidak lengkap
   tidak digambar, dan jumlahnya ditulis di catatan bawah chart.
 
@@ -367,7 +413,9 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Kit skrip indikator (murni) | `numora_quant/_quant_core_calculation/_1_data_n_research/features/kit/` |
 | Manual skrip indikator | `docs/INDICATOR_MANUAL.md` (dibangkitkan dari docstring kit, jangan diedit tangan) |
 | Garis strategi | `plots` di `numora_quant/_quant_core_calculation/_2_strategy/strategies/` |
-| Profil rentang dan footprintnya (murni) | `range_profile`, `fit_ticks`, `footprint_rows`, `range_footprints` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
+| Profil rentang dan footprintnya (murni) | `range_profile`, `fit_ticks`, `footprint_rows`, `range_footprints`, `range_zones`, `window_trades` di `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/live_profile.py` |
+| Pembaca berkas transaksi (murni) | `TradeDays`, `compact_day` di `numora_quant/_quant_core_calculation/_1_data_n_research/io/trade_store.py` |
+| Zona imbalance (murni) | `imbalance_zones` di `numora_quant/_quant_core_calculation/_1_data_n_research/features/footprint.py` |
 | Penyusun layar (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_view.py` |
 | Jendela tanggal (murni) | `days_window`, `_date_window`, `build(window=)` di `sim_view.py` |
 | Navigator tanggal (dipakai Research dan Simulasi) | `numora_quant/_quant_core_visual/_1_data_n_research/_components/research_cmp/date_navigator.py` |
@@ -376,4 +424,4 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/_sim_tab.py` |
 | Panel Setting enam kartu | `numora_quant/_quant_core_visual/_2_strategy/_sim_settings.py` |
 | Chart di browser | `assets/numora_live_chart.js` (dipakai juga oleh chart Execution) |
-| Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_sim_presets.py`, `test_live_profile.py`, `test_strategy_sim.py` |
+| Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_sim_presets.py`, `test_live_profile.py`, `test_trade_store.py`, `test_strategy_sim.py` |

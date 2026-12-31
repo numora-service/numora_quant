@@ -173,6 +173,44 @@ def diagonal_imbalance(bear: list, bull: list, ratio: float) -> tuple[list, list
     return bear_flags, bull_flags
 
 
+def imbalance_zones(item: dict, ratio: float, end_time, convert=pd.to_datetime) -> list[tuple]:
+    """Zona imbalance developing satu sesi: (sisi, harga, waktu_mulai, waktu_akhir).
+
+    Tiap bracket TPO, volume Bear/Bull diakumulasi lalu dicek diagonal. Zona dimulai
+    pada bracket imbalance terbentuk, berakhir pada bracket saat kondisinya hilang,
+    atau di akhir sesi bila tidak pernah hilang.
+
+    Dipindah dari `figures/tpo_figures.py` (lapisan visual) supaya chart Simulasi memakai hitungan yang sama.
+    `convert` mengubah waktu bracket dan `end_time` ke bentuk yang bisa diurutkan; bawaannya `pd.to_datetime`
+    (perilaku lama). Chart Simulasi mengirim waktu sebagai milidetik dan memakai `convert=int`.
+    """
+    prices = item.get("Price_Index", [])
+    n = len(prices)
+    events: dict = {}
+    rows = zip(item.get("TPO_Positions", []), item.get("TPO_Positions_Bear_Vol", []),
+               item.get("TPO_Positions_Bull_Vol", []))
+    for i, (times, bears, bulls) in enumerate(rows):
+        for t, br, bl in zip(times, bears, bulls):
+            events.setdefault(convert(t), []).append((i, br, bl))
+    bear, bull = [0.0] * n, [0.0] * n
+    open_at: dict = {}
+    zones = []
+    for t in sorted(events):
+        for i, br, bl in events[t]:
+            bear[i] += br
+            bull[i] += bl
+        for side, flags in zip(("bear", "bull"), diagonal_imbalance(bear, bull, ratio)):
+            for i, flag in enumerate(flags):
+                key = (side, i)
+                if flag and key not in open_at:
+                    open_at[key] = t
+                elif not flag and key in open_at:
+                    zones.append((side, prices[i], open_at.pop(key), t))
+    end = convert(end_time)
+    zones += [(side, prices[i], t0, end) for (side, i), t0 in open_at.items()]
+    return zones
+
+
 def add_footprint_columns_from_segments(
     df: pd.DataFrame,
     segments: list[dict],

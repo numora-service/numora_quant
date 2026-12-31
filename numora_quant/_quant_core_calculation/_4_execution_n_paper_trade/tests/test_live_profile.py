@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from numora_quant._quant_core_calculation._1_data_n_research.features._tpo_compute import Segmented_TPO
+from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 
 from ._helpers import MINUTE, T0
@@ -443,7 +444,7 @@ def test_range_chunks_are_cached_until_the_range_or_settings_change(monkeypatch)
     rows = walk(0, 3 * 1440)
     calls = []
     real = lp._compute_day
-    monkeypatch.setattr(lp, "_compute_day", lambda *args: calls.append(1) or real(*args))
+    monkeypatch.setattr(lp, "_compute_day", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
     first = ranged(rows, 0, 3 * 1440, ticks_per_row=100)
     assert len(calls) == 3
     assert ranged(rows, 0, 3 * 1440, ticks_per_row=100) == first and len(calls) == 3
@@ -505,3 +506,132 @@ def test_range_footprints_refuse_bad_input_and_skip_tall_candles(monkeypatch):
     monkeypatch.setattr(lp, "MAX_FOOTPRINT_ROWS", 1)
     prints, skipped = lp.range_footprints(rows, times_ms=times, **kwargs)
     assert skipped + len(prints) == len(times) and skipped >= 1
+
+
+# ---------------------------------------------------------------------- data transaksi (aggTrades)
+BUY_SHARE = 0.75  # bagian volume tiap menit yang dibuat sebagai pembeli agresif di data transaksi buatan
+
+
+def write_trades(root, rows, *, scale=1.0, days=None):
+    """Berkas aggTrades buatan untuk `rows`: tiap menit satu beli agresif di high dan satu jual agresif di low."""
+    frame = pd.DataFrame(
+        {
+            "transact_time": [row["open_time"] + offset for row in rows for offset in (1_000, 2_000)],
+            "price": [row[name] for row in rows for name in ("high", "low")],
+            "quantity": [row["volume"] * share * scale for row in rows for share in (BUY_SHARE, 1 - BUY_SHARE)],
+            "is_buyer_maker": ["false", "true"] * len(rows),
+        }
+    )
+    folder = ts.trade_folder(root, "BTCUSDT", "futures")
+    folder.mkdir(parents=True, exist_ok=True)
+    for day, part in frame.groupby(frame["transact_time"] // DAY * DAY):
+        if days is None or (int(day) - T0) // DAY in days:
+            part.to_parquet(ts.day_path(root, "BTCUSDT", "futures", int(day)), index=False)
+    return ts.TradeDays(root, "BTCUSDT", "futures")
+
+
+def test_trades_replace_candle_direction_when_the_day_file_matches_the_candles(tmp_path):
+    rows = walk(0, 2 * 1440)
+    trades = write_trades(tmp_path, rows, days={0})  # hanya hari pertama yang punya berkas
+    volume = sum(row["volume"] for row in rows[:1440])
+    candle = ranged(rows, 0, 1440, ticks_per_row=100)
+    traded = ranged(rows, 0, 1440, ticks_per_row=100, trades=trades)
+    assert candle["source"] == lp.SOURCE_CANDLE and traded["source"] == lp.SOURCE_TRADES
+    assert traded["prices"] == candle["prices"] and traded["tpo"] == candle["tpo"]  # TPO tidak memakai volume
+    assert sum(traded["vp"]) == pytest.approx(volume) and sum(candle["vp"]) == pytest.approx(volume)
+    assert sum(traded["vp_bull"]) == pytest.approx(BUY_SHARE * volume)  # sisi agresor, bukan arah candle
+    assert sum(traded["vp_bear"]) == pytest.approx((1 - BUY_SHARE) * volume)
+    assert sum(candle["vp_bull"]) != pytest.approx(BUY_SHARE * volume)
+    # Hasil dari candle tidak dipakai lagi sesudah berkasnya ada (kunci cache memuat ada tidaknya berkas).
+    assert ranged(rows, 0, 1440, ticks_per_row=100)["source"] == lp.SOURCE_CANDLE
+
+    # Hari tanpa berkas tetap dari candle; gabungan dua hari ditandai campuran dan tanpa garis developing.
+    assert ranged(rows, 1440, 2880, ticks_per_row=100, trades=trades)["source"] == lp.SOURCE_CANDLE
+    both = ranged(rows, 0, 2880, ticks_per_row=100, trades=trades)
+    assert both["source"] == lp.SOURCE_MIXED and both["parts"] == 2 and both["dev"] is None and both["flow"] is None
+    assert lp.range_zones(both, 3.0, T0 + 2 * DAY) == []
+
+    # Rentang di dalam hari yang berkasnya ada juga memakai transaksi, hanya untuk menit di dalam rentang.
+    part = ranged(rows, 60, 420, ticks_per_row=100, trades=trades)
+    assert part["source"] == lp.SOURCE_TRADES
+    assert sum(part["vp"]) == pytest.approx(sum(row["volume"] for row in rows[60:420]))
+
+
+def test_a_trade_file_that_disagrees_with_the_candles_is_not_used(tmp_path):
+    rows = walk(0, 1440)
+    half = write_trades(tmp_path / "half", rows, scale=0.5)  # mis. berkas baru terunduh sebagian
+    assert half.available(T0, T0 + DAY) and lp.window_trades(half, rows) is None
+    body = ranged(rows, 0, 1440, ticks_per_row=100, trades=half)
+    assert body["source"] == lp.SOURCE_CANDLE and body == {**ranged(rows, 0, 1440, ticks_per_row=100), **body}
+    near = write_trades(tmp_path / "near", rows, scale=1 + lp.TRADE_TOLERANCE / 2)
+    assert lp.window_trades(near, rows) is not None
+    assert lp.window_trades(None, rows) is None and lp.window_trades(near, []) is None
+
+
+def test_live_day_profiles_never_carry_trade_details():
+    (day,) = profiles(walk(0, 1440), ticks_per_row=100)
+    assert not {"source", "dev", "flow"} & set(day)  # chart live: isinya tidak berubah
+
+
+def test_developing_lines_end_at_the_final_levels_and_use_only_past_minutes():
+    rows = walk(0, 1440)
+    whole = ranged(rows, 0, 1440, ticks_per_row=100)
+    dev = whole["dev"]
+    assert list(dev) == ["time_ms", *lp._DEV_FIELDS] and len(dev["time_ms"]) == 1440
+    assert dev["time_ms"][0] == T0 and dev["time_ms"][-1] == T0 + 1439 * MINUTE
+    for name in ("tpo_poc", "tpo_vah", "tpo_val", "vp_poc", "vp_vah", "vp_val"):
+        assert dev[name][-1] == pytest.approx(whole[name]), name
+    highs = np.maximum.accumulate([row["high"] for row in rows])
+    lows = np.minimum.accumulate([row["low"] for row in rows])
+    assert dev["tpo_median"] == pytest.approx((highs - lows) / 2 + lows)  # (High - Low) / 2 + Low yang berjalan
+    # Tanpa look-ahead: garis sampai menit ke-600 sama dengan garis profil yang hanya melihat 600 menit pertama.
+    early = ranged(rows, 0, 600, ticks_per_row=100)["dev"]
+    for name in lp._DEV_FIELDS:
+        assert dev[name][:600] == pytest.approx(early[name]), name
+
+
+def test_range_zones_follow_the_research_rule_and_refuse_a_bad_threshold():
+    flow = {
+        "row": np.array([0, 1, 0, 1, 0, 1], dtype="int32"),
+        "time_ms": np.array([0, 0, 30, 30, 60, 60], dtype="int64") * MINUTE + T0,
+        "bear": np.array([1.0, 1.0, 0.0, 0.0, 0.0, 9.0]),
+        "bull": np.array([1.0, 9.0, 0.0, 0.0, 9.0, 0.0]),
+    }
+    body = {"prices": [100.0, 110.0], "flow": flow}
+    zones = lp.range_zones(body, 3.0, T0 + 120 * MINUTE)
+    # Blok 1: Bull 9 di baris 110 >= 3 x Bear 1 di baris 100 -> zona Bull terbuka. Blok 3: Bear baris 110 menjadi
+    # 10 dan Bull baris 100 menjadi 10, jadi zona Bull tetap (10 >= 3 x 1) sampai akhir rentang.
+    assert zones == [{"side": "bull", "price": 110.0, "from_ms": T0, "to_ms": T0 + 120 * MINUTE}]
+    flow["bear"][4] = 9.0  # Bear baris 100 naik menjadi 10 di blok 3: Bull 9 < 3 x 10, zonanya tutup di blok itu
+    assert lp.range_zones(body, 3.0, T0 + 120 * MINUTE) == [
+        {"side": "bull", "price": 110.0, "from_ms": T0, "to_ms": T0 + 60 * MINUTE}
+    ]
+    assert lp.range_zones({"prices": [100.0], "flow": None}, 3.0, T0) == []
+    with pytest.raises(lp.ProfileError, match="minimal 100 persen"):
+        lp.range_zones(body, 0.5, T0)
+
+    real = ranged(walk(0, 1440), 0, 1440, ticks_per_row=100)
+    found = lp.range_zones(real, 3.0, T0 + DAY)
+    assert found and all(T0 <= zone["from_ms"] < zone["to_ms"] <= T0 + DAY for zone in found)
+    assert all(zone["price"] in real["prices"] and zone["from_ms"] % (30 * MINUTE) == 0 for zone in found)
+    assert found == sorted(found, key=lambda zone: (zone["from_ms"], zone["price"], zone["side"]))
+
+
+def test_segment_footprints_use_trades_only_when_the_whole_window_has_them(tmp_path):
+    rows = walk(0, 2 * 1440)
+    trades = write_trades(tmp_path, rows, days={0})
+    times = [T0 + minute * MINUTE for minute in range(0, 240, 60)]
+    kwargs = {"symbol": "BTCUSDT", "times_ms": times, "chart_ms": 60 * MINUTE, "ticks_per_row": 1000}
+    plain, _ = lp.range_footprints(rows, **kwargs)
+    traded, skipped = lp.range_footprints(rows, trades=trades, **kwargs)
+    assert skipped == 0 and [row["time_ms"] for row in traded] == times
+    assert {row["source"] for row in plain} == {lp.SOURCE_CANDLE}
+    assert {row["source"] for row in traded} == {lp.SOURCE_TRADES}
+    for index, row in enumerate(traded):
+        volume = sum(item["volume"] for item in rows[index * 60 : index * 60 + 60])
+        assert sum(row["buy"]) == pytest.approx(BUY_SHARE * volume)
+        assert sum(row["sell"]) == pytest.approx((1 - BUY_SHARE) * volume)
+        assert row["delta"] == pytest.approx((2 * BUY_SHARE - 1) * volume)
+    late = [T0 + DAY + minute * MINUTE for minute in range(0, 120, 60)]  # hari kedua: berkasnya tidak ada
+    other, _ = lp.range_footprints(rows, trades=trades, **{**kwargs, "times_ms": late})
+    assert {row["source"] for row in other} == {lp.SOURCE_CANDLE}

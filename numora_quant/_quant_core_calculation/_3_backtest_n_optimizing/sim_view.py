@@ -34,9 +34,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
 from .._1_data_n_research.io.kline_store import read_klines
+from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
 from .._2_strategy.strategies import STRATEGY_REGISTRY, SignalError
 from .._4_execution_n_paper_trade import live_profile as lp
@@ -633,6 +635,45 @@ def _day_profiles(
 
 
 _SEGMENT_HINT = "(perbesar chart sampai selnya terlihat)"
+_DEV_LINES = (
+    ("dev_vp", ("vp_poc", "vp_vah", "vp_val")),
+    ("dev_tpo", ("tpo_poc", "tpo_vah", "tpo_val")),
+    ("dev_median", ("tpo_median",)),
+)
+SOURCE_TEXT = {
+    lp.SOURCE_TRADES: "transaksi (aggTrades): Bull dan Bear = sisi agresor",
+    lp.SOURCE_CANDLE: "candle 1 menit: Bull dan Bear = arah candle",
+    lp.SOURCE_MIXED: "campuran transaksi dan candle 1 menit",
+}
+
+
+def _developing(body: Mapping[str, Any], params: Mapping[str, Any], inside: list[int], tf_ms: int) -> Row | None:
+    """Garis developing satu session untuk chart: satu titik per candle chart, nilainya saat candle itu DITUTUP.
+
+    Sumbernya `dev` milik profil (`TPO_Developing` dari `Segmented_TPO`, satu baris per candle 1 menit). Untuk tiap
+    candle chart diambil baris 1 menit TERAKHIR di dalam candle itu, jadi tidak ada data sesudah candle ditutup
+    yang ikut. None bila tidak ada garis yang dinyalakan atau datanya tidak ada.
+
+    Returns:
+        `{"times": [detik], "<nama garis>": [harga atau None], ...}` hanya untuk garis yang dinyalakan.
+    """
+    dev = body.get("dev")
+    names = [name for switch, group in _DEV_LINES if params.get(switch) for name in group]
+    if not dev or not names or not inside:
+        return None
+    stamps = dev["time_ms"]
+    opens = np.asarray(inside, dtype="int64")
+    first = np.searchsorted(stamps, opens, side="left")
+    last = np.searchsorted(stamps, opens + tf_ms, side="left") - 1
+    keep = last >= first
+    if not keep.any():
+        return None
+    picked = last[keep]
+    out: Row = {"times": [int(time) // 1000 for time in opens[keep]]}
+    for name in names:
+        if name in dev:
+            out[name] = [None if math.isnan(value) else round(value, 6) for value in dev[name][picked].tolist()]
+    return out if len(out) > 1 else None
 
 
 def _profile_body(
@@ -646,6 +687,7 @@ def _profile_body(
     row_start: int,
     row_stop: int,
     clipped: bool = False,
+    trades: Any = None,
     **extra: Any,
 ) -> tuple[Row | None, list[str]]:
     """Isi satu profil tata letak Research (dipakai profil rentang dan profil session) dan keterangannya.
@@ -654,16 +696,20 @@ def _profile_body(
         left, right: Waktu buka candle chart pertama dan terakhir yang ditempati profil di layar.
         row_start, row_stop: Candle 1 menit `[row_start, row_stop)` yang dihitung.
         clipped: True = rentangnya terpotong tepi layar (ditulis di keterangan).
+        trades: Pembaca data transaksi (`TradeDays`). Hanya dipakai bila saklar `trades` profil itu nyala.
         extra: Isi tambahan untuk chart (mis. `id`, `range`, `fixed`).
 
-    Isi untuk chart = profil (`_profile_entry`) ditambah `fp_session` (footprint seluruh rentang) dan `prints`
-    (footprint tiap candle), masing-masing hanya bila dinyalakan. None bila candle 1 menitnya tidak cukup.
+    Isi untuk chart = profil (`_profile_entry`) ditambah `fp_session` (footprint seluruh rentang), `prints`
+    (footprint tiap candle), `dev` (garis developing), `median` (garis median), dan `zones` (zona imbalance),
+    masing-masing hanya bila dinyalakan, serta `source` dan `sources` (sumber volume yang benar-benar dipakai tiap
+    bagian). None bila candle 1 menitnya tidak cukup.
     """
     asked = int(params["ticks_per_row"])
     va_percent = int(params["va_percent"])
+    trades = trades if params.get("trades", True) else None
     body: Row | None = lp.range_profile(
         rows, symbol=symbol, start_ms=row_start, end_ms=row_stop, ticks_per_row=asked, va_percent=va_percent,
-        fit_rows=True,
+        fit_rows=True, trades=trades,
     )  # fmt: skip
     if body is None:
         return None, []
@@ -680,7 +726,15 @@ def _profile_body(
     if right not in known:
         right = min(times, key=lambda time: abs(time - right))
     entry = _profile_entry(body, left, right, show, span=(right - left + tf_ms) // 1000, **extra)
+    entry["source"] = body["source"]
+    sources = {body["source"]} if show["vp"] or show["delta"] else set()  # sumber tiap bagian yang DIGAMBAR
     remarks: list[str] = []
+    inside = [time for time in times if left <= time <= right]
+    lines = _developing(body, params, inside, tf_ms)
+    if lines is not None:
+        entry["dev"] = lines
+    if params.get("median"):
+        entry["median"] = round(float(session_median(body["high"], body["low"])), 6)
     if body["ticks_per_row"] != asked:
         remarks.append(
             f"dipakai {body['ticks_per_row']} tick per baris (diminta {asked}: rentang ini menjadi lebih dari "
@@ -691,15 +745,36 @@ def _profile_body(
     if clipped:
         remarks.append("terpotong tepi layar")
     ratio = int(params["imb_pct"]) / 100.0
-    if params["fp_session"]:
+    zoned = bool(params.get("imb_zone"))
+    if params["fp_session"] or zoned:
         wanted = int(params["fp_session_ticks"])
         whole: Row | None = body
         if wanted != body["ticks_per_row"]:
             whole = lp.range_profile(
                 rows, symbol=symbol, start_ms=row_start, end_ms=row_stop, ticks_per_row=wanted,
-                va_percent=va_percent, fit_rows=True,
+                va_percent=va_percent, fit_rows=True, trades=trades,
             )  # fmt: skip
         if whole is not None:
+            sources.add(whole["source"])
+        if whole is not None and zoned:
+            zones = lp.range_zones(whole, ratio, row_stop)
+            edge = right + tf_ms  # zona tidak digambar melewati candle terakhir profil di layar
+            entry["zones"] = [
+                {
+                    "side": zone["side"],
+                    "price": zone["price"],
+                    "from": zone["from_ms"] // 1000,
+                    "to": min(zone["to_ms"], edge) // 1000,
+                }
+                for zone in zones
+                if zone["from_ms"] < edge
+            ]
+            entry["zone_size"] = whole["row_size"]
+            remarks.append(
+                f"{len(entry['zones'])} zona imbalance"
+                + (f" (paling banyak {lp.MAX_ZONES})" if len(zones) >= lp.MAX_ZONES else "")
+            )
+        if whole is not None and params["fp_session"]:
             entry["fp_session"] = {
                 **lp.footprint_rows(whole["prices"], whole["vp_bull"], whole["vp_bear"], whole["row_size"], ratio),
                 "ticks": whole["ticks_per_row"],  # untuk saran angka di chart bila barisnya terlalu tipis
@@ -707,7 +782,6 @@ def _profile_body(
             if whole["ticks_per_row"] != wanted:
                 remarks.append(f"footprint session memakai {whole['ticks_per_row']} tick per baris (diminta {wanted})")
     if params["fp_segment"]:
-        inside = [time for time in times if left <= time <= right]
         try:
             prints, skipped = lp.range_footprints(
                 rows,
@@ -717,6 +791,7 @@ def _profile_body(
                 ticks_per_row=int(params["fp_ticks"]),
                 ratio=ratio,
                 va_percent=va_percent,
+                trades=trades,
             )
         except lp.ProfileError as exc:
             prints, skipped = [], 0
@@ -727,12 +802,33 @@ def _profile_body(
             remarks.append(
                 f"{skipped} candle dilewati (lebih dari {lp.MAX_FOOTPRINT_ROWS} baris; perbesar tick segment)"
             )
+        sources.update(row.pop("source") for row in prints)
         entry["prints"] = [{"time": row.pop("time_ms") // 1000, **row} for row in prints]
+    entry["sources"] = sorted(sources)
     return entry, remarks
 
 
+def _source_remark(used: Iterable[str], asked: bool) -> str:
+    """Kalimat legenda tentang sumber volume yang benar-benar dipakai. Kosong bila tidak ada yang digambar."""
+    kinds = set(used)
+    if not kinds:
+        return ""
+    if kinds == {lp.SOURCE_TRADES}:
+        return f"sumber volume: {SOURCE_TEXT[lp.SOURCE_TRADES]}"
+    if kinds == {lp.SOURCE_CANDLE}:
+        why = "berkas aggTrades tidak ada untuk tanggal ini" if asked else "data transaksi dimatikan"
+        return f"sumber volume: {SOURCE_TEXT[lp.SOURCE_CANDLE]} ({why})"
+    return f"sumber volume: {SOURCE_TEXT[lp.SOURCE_MIXED]} (berkas aggTrades hanya ada untuk sebagian tanggal)"
+
+
 def _range_profile(
-    item: Mapping[str, Any], rows: list[Row], symbol: str, times: list[int], tf_ms: int, end_ms: int
+    item: Mapping[str, Any],
+    rows: list[Row],
+    symbol: str,
+    times: list[int],
+    tf_ms: int,
+    end_ms: int,
+    trades: Any = None,
 ) -> tuple[Row | None, str]:
     """Profil satu rentang. Mengembalikan `(isi untuk chart, keterangan)`; isi None bila tidak bisa digambar."""
     params = {**ci.get("range").defaults(), **item["params"]}  # rentang lama belum punya angka footprint
@@ -744,15 +840,22 @@ def _range_profile(
     stop = min(right + tf_ms, end_ms)
     entry, remarks = _profile_body(
         params, rows, symbol, times, tf_ms, left, right, left, stop, (left, right) != (start, last),
-        id=item["id"], range=True,
+        trades=trades, id=item["id"], range=True,
     )  # fmt: skip
     if entry is None:
         return None, f"{label} (candle 1 menit tidak cukup)"
-    return entry, " · ".join([label, *remarks])
+    origin = _source_remark(entry["sources"], bool(params["trades"]))
+    return entry, " · ".join([label, *remarks, *([origin] if origin else [])])
 
 
 def _session_profiles(
-    item: Mapping[str, Any], rows: list[Row], symbol: str, times: list[int], tf_ms: int, end_ms: int
+    item: Mapping[str, Any],
+    rows: list[Row],
+    symbol: str,
+    times: list[int],
+    tf_ms: int,
+    end_ms: int,
+    trades: Any = None,
 ) -> tuple[list[Row], str]:
     """Profil tata letak Research untuk tiap session (hari UTC = 08.00 WITA) yang punya candle di layar.
 
@@ -767,16 +870,11 @@ def _session_profiles(
     # Tick TPO boleh berbeda dari tick Volume Profile (seperti di tab Research). Bila berbeda, TPO dihitung sendiri
     # dan dikirim sebagai isi kedua untuk session yang sama; bila sama, satu hitungan dipakai untuk semuanya.
     split = bool(params["tpo"]) and int(params["tpo_ticks"]) != int(params["ticks_per_row"])
-    main = {**params, "tpo": False} if split else params
-    main_on = not split or any(bool(main[name]) for name in ("vp", "delta", "fp_session", "fp_segment"))
-    tpo_only = {
-        **params,
-        "ticks_per_row": int(params["tpo_ticks"]),
-        "vp": False,
-        "delta": False,
-        "fp_session": False,
-        "fp_segment": False,
-    }
+    # Garis developing TPO ikut hitungan TPO; garis developing VP, median, dan zona imbalance ikut hitungan utama.
+    main = {**params, "tpo": False, "dev_tpo": False} if split else params
+    main_names = ("vp", "delta", "fp_session", "fp_segment", "imb_zone", "dev_vp", "median", "dev_median")
+    main_on = not split or any(bool(main[name]) for name in main_names)
+    tpo_only = {**params, "ticks_per_row": int(params["tpo_ticks"]), **dict.fromkeys(main_names, False)}
     days: dict[int, list[int]] = {}
     for time in times:
         days.setdefault(time // DAY_MS * DAY_MS, []).append(time)
@@ -788,6 +886,8 @@ def _session_profiles(
     entries: list[Row] = []
     printed = 0
     sessions = 0
+    zones = 0
+    used: dict[str, int] = {}  # sumber volume -> jumlah session yang memakainya
     for day in picked:
         inside = days[day]
         stop = min(day + DAY_MS, end_ms)
@@ -795,14 +895,18 @@ def _session_profiles(
         if main_on:
             entry, notes = _profile_body(
                 main, rows, symbol, times, tf_ms, inside[0], inside[-1], day, stop,
-                id=f"{item['id']}@{day // 1000}", range=True, fixed=True,
+                trades=trades, id=f"{item['id']}@{day // 1000}", range=True, fixed=True,
             )  # fmt: skip
             if entry is not None:
                 drawn = True
                 entries.append(entry)
+                for origin in entry["sources"]:
+                    used[origin] = used.get(origin, 0) + 1
                 for note in notes:
                     if note.endswith(_SEGMENT_HINT):  # jumlah candle footprint dijumlahkan, bukan ditulis per session
                         printed += len(entry["prints"])
+                    elif "zona imbalance" in note:  # dijumlahkan juga
+                        zones += len(entry["zones"])
                     elif note not in remarks:
                         remarks.append(note)
         if split:
@@ -820,6 +924,15 @@ def _session_profiles(
         sessions += 1 if drawn else 0
     if printed:
         remarks.append(f"footprint segment {printed} candle {_SEGMENT_HINT}")
+    if zones:
+        remarks.append(f"{zones} zona imbalance")
+    if len(used) > 1:
+        with_trades = used.get(lp.SOURCE_TRADES, 0) + used.get(lp.SOURCE_MIXED, 0)
+        remarks.append(
+            f"sumber volume: transaksi (aggTrades) untuk {with_trades} session, candle 1 menit untuk session lain"
+        )
+    elif used:
+        remarks.append(_source_remark(used, bool(params["trades"])))
     return entries, " · ".join([f"{sessions} session", *remarks])
 
 
@@ -975,6 +1088,8 @@ def build(
     load_start = (start_ms - warm_ms) // DAY_MS * DAY_MS - DAY_MS  # satu hari lebih: level session kemarin
     load_end = -(-end_ms // DAY_MS) * DAY_MS
     minute_frame, minute_rows = _minutes(symbol, market, load_start, load_end, data_dir)
+    # Data transaksi hanya boleh dibaca di dalam rentang candle yang baru saja lolos pemeriksaan holdout.
+    trade_days = TradeDays(data_dir or DEFAULT_DATA_DIR, symbol, market, load_start, load_end)
     seen = minute_frame[minute_frame["open_time"] < end_ms]
     frame, dropped = resample_minutes(seen, minutes)
     open_ms = frame["open_time"].to_numpy(dtype="int64")
@@ -1042,7 +1157,7 @@ def build(
             entry["color"] = PALETTE[0]
             reason = "candle 1 menit tidak cukup"  # ditulis di batang judul rentang bila profilnya tidak ada
             try:
-                body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms)
+                body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days)
             except lp.ProfileError as exc:
                 body, detail = None, str(exc)
                 reason = detail
@@ -1059,7 +1174,9 @@ def build(
             entry["color"] = PALETTE[0]
             if visible:
                 try:
-                    bodies, entry["detail"] = _session_profiles(item, minute_rows, symbol, times_ms, tf_ms, end_ms)
+                    bodies, entry["detail"] = _session_profiles(
+                        item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days
+                    )
                 except lp.ProfileError as exc:
                     bodies, entry["detail"] = [], f"tidak digambar: {exc}"
                 ranges.extend(bodies)
