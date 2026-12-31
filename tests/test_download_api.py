@@ -1,4 +1,4 @@
-"""Tes endpoint unduhan FastAPI: candle lewat `sync_klines`, aggTrades tetap lewat jalur lama.
+"""Tes endpoint unduhan FastAPI: candle, transaksi, dan open interest lewat papan tugas yang sama.
 
 Tidak ada panggilan jaringan: fungsi pengunduh diganti tiruan lewat monkeypatch.
 """
@@ -29,7 +29,7 @@ def _body(**changes):
 
 @pytest.fixture
 def api(monkeypatch):
-    calls = {"new": [], "old_monthly": [], "old_daily": []}
+    calls = {"new": [], "trades": [], "metrics": [], "old_monthly": [], "old_daily": []}
     board = JobBoard()
     monkeypatch.setattr(app_module, "download_jobs", board)
 
@@ -37,7 +37,17 @@ def api(monkeypatch):
         calls["new"].append((job, data_dir, symbol, timeframe, start_date, end_date, kwargs))
         job_board.finish(job, ok=True, message="Selesai: tiruan.")
 
+    def fake_trades(job_board, job, data_dir, symbol, start_date, end_date, **kwargs):
+        calls["trades"].append((job, data_dir, symbol, start_date, end_date, kwargs))
+        job_board.finish(job, ok=True, message="Selesai: transaksi tiruan.")
+
+    def fake_metrics(job_board, job, data_dir, symbol, start_date, end_date, **kwargs):
+        calls["metrics"].append((job, data_dir, symbol, start_date, end_date, kwargs))
+        job_board.finish(job, ok=True, message="Selesai: open interest tiruan.")
+
     monkeypatch.setattr(app_module, "run_download_job", fake_job)
+    monkeypatch.setattr(app_module, "run_trades_job", fake_trades)
+    monkeypatch.setattr(app_module, "run_metrics_job", fake_metrics)
     monkeypatch.setattr(
         app_module, "download_and_process_binance_vision", lambda *args: calls["old_monthly"].append(args)
     )
@@ -63,15 +73,51 @@ def test_klines_go_to_the_new_sync_and_report_a_job(api):
     assert status["message"] == "Selesai: tiruan."
 
 
-def test_aggtrades_keep_the_old_route(api):
+def test_aggtrades_report_a_job_and_never_use_the_old_route(api):
     client, calls, _ = api
-    monthly = client.post("/fast_api/download_vision", json=_body(data_type="aggTrades")).json()
+    monthly = client.post("/fast_api/download_vision", json=_body(data_type="aggTrades", derivative="Spot")).json()
+    assert monthly["status"] == "success" and monthly["job"] == "BTCUSDT:spot:aggtrades"
+    job, data_dir, symbol, start, end, kwargs = calls["trades"][0]
+    assert (data_dir, symbol, start, end) == ("unused", "BTCUSDT", "2026-01-01", "2026-02-01")
+    assert kwargs == {"derivative": "spot", "period": "monthly"}
     daily = client.post("/fast_api/download_vision", json=_body(data_type="aggTrades", download_type="daily")).json()
-    assert monthly["status"] == daily["status"] == "success"
-    assert "job" not in monthly and "job" not in daily
-    assert len(calls["old_monthly"]) == 1 and len(calls["old_daily"]) == 1
-    assert calls["old_monthly"][0][-1] == "aggTrades"
-    assert not calls["new"]
+    assert daily["job"] == "BTCUSDT:futures:aggtrades" and calls["trades"][1][-1]["period"] == "daily"
+    assert not calls["old_monthly"] and not calls["old_daily"] and not calls["new"]
+    status = client.get("/fast_api/download_status", params={"job": job}).json()
+    assert status["state"] == "done" and status["message"] == "Selesai: transaksi tiruan."
+
+
+def test_open_interest_reports_a_job(api):
+    client, calls, _ = api
+    body = _body(data_type="openInterest", download_type="daily", start_date="2026-04-01", end_date="2026-04-30")
+    answer = client.post("/fast_api/download_vision", json=body).json()
+    assert answer["status"] == "success" and answer["job"] == "BTCUSDT:futures:metrics"
+    job, data_dir, symbol, start, end, kwargs = calls["metrics"][0]
+    assert (symbol, start, end, kwargs) == ("BTCUSDT", "2026-04-01", "2026-04-30", {"period": "daily"})
+    assert not calls["trades"] and not calls["new"] and not calls["old_daily"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"data_type": "openInterest", "start_date": "2026-04-01", "end_date": "2026-05-01"}, "holdout"),
+        ({"data_type": "openInterest", "derivative": "spot"}, "hanya ada di futures"),
+        ({"data_type": "aggTrades", "symbol": "../x"}, "Simbol"),
+        ({"data_type": "aggTrades", "start_date": "2026-03-01", "end_date": "2026-01-01"}, "lebih awal"),
+    ],
+)
+def test_bad_trade_and_open_interest_requests_start_nothing(api, changes, message):
+    client, calls, board = api
+    answer = client.post("/fast_api/download_vision", json=_body(**changes)).json()
+    assert answer["status"] == "rejected" and message in answer["message"]
+    assert not any(calls.values())
+
+
+def test_second_request_for_running_trades_is_refused(api):
+    client, calls, board = api
+    assert board.start("BTCUSDT:futures:aggtrades")
+    answer = client.post("/fast_api/download_vision", json=_body(data_type="aggTrades")).json()
+    assert answer["status"] == "busy" and not calls["trades"]
 
 
 def test_unsupported_timeframe_keeps_the_old_route(api):

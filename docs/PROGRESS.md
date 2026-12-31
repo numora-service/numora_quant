@@ -2606,6 +2606,56 @@ terbesar 0,0003; trader besar posisi persis; semua akun 0,0005; rasio taker 0,00
 - ASUMSI: satu potret per jam cukup untuk pengumpul; pemilik bebas memilih jarak mulai 5 menit.
 - Tidak ada yang diuji sebagai sinyal. `gamma_exposure` tetap BLOCKED.
 
+## Unduhan transaksi dan open interest dari aplikasi, riwayat unduhan (1 Jan 2027 dini hari)
+
+Cabang `feat/data-download-center` (di atas `feat/gex-collector-walls-ratios`). Permintaan pemilik: "OI dan KLINE
+dan Aggregat trades tolong dibuatkan fitur untuk downloadnya ya, dibuat juga historical downloadnya tanggal berapa
+yang sudah tanggal berapa belum". Tidak ada strategi yang dijalankan; hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- `io/trade_sync.py` (baru, murni): `sync_trades` mengunduh arsip harian aggTrades per hari UTC, mencocokkan
+  checksum, melewati hari yang sudah ada, dan melaporkan `written`, `skipped`, `rows`, `missing`, `errors`.
+  `parse_trades` menyamakan arsip futures (berjudul, 7 kolom) dan spot (tanpa judul, 8 kolom, mikrodetik).
+  Bentuk berkas sama dengan pengunduh lama.
+- `io/sync_service.py`: `validate_data_request`, `run_trades_job`, `run_metrics_job` (papan tugas yang sama
+  dengan candle). Open interest di spot dan rentang holdout ditolak sebelum unduhan dimulai.
+- `numora_quant.py`: `POST /fast_api/download_vision` meneruskan `aggTrades` dan `openInterest` ke tugas baru.
+  Fungsi lama di `parquete_manager` tidak diubah dan tinggal dipakai candle di atas 1d.
+- `io/data_coverage.py` (baru, murni): `coverage` dan `coverage_all` menghitung dari nama berkas saja: tanggal
+  pertama dan terakhir, hari ada, hari belum (sampai kemarin UTC), rentang sudah dan belum, kisi tahun kali
+  bulan, ukuran di disk. Rentang kosong open interest dipecah di batas holdout dan bagian dalamnya ditandai
+  terkunci.
+- `Binance_Downloader_cmp.py`: pilihan `openInterest`, keterangan per jenis data, baris Monthly 1D hanya untuk
+  candle, dan kartu "Riwayat unduhan" (tabel ringkas yang bisa diklik, sub-tab Kalender, Belum ada dengan tombol
+  Unduh, Sudah ada). Satu warna dengan opacity, tanpa merah. Riwayat dihitung ulang tiap unduhan selesai.
+- Tes baru: `test_trade_sync.py` 8, `test_data_coverage.py` 7, `test_sync_service.py` +14,
+  `tests/test_download_api.py` +6 (satu tes lama diganti). Semua tanpa jaringan.
+- Gerbang: ruff check, ruff format, mypy, manual sinkron; pytest penuh 3.396 lulus, 1 dilewati di Python 3.12 dan
+  3.14 (sebelumnya 3.361).
+
+### Pemeriksaan sungguhan dari sandbox (arsip `data.binance.vision`)
+
+- Transaksi BTCUSDT futures 18 Mar 2026: 2.214.737 transaksi ditulis dalam 23 detik, berkas 51,6 MB. Jumlah koin
+  226.755,197 dibanding volume 1.440 candle 1 menit hari itu 226.755,469. Kolom sama dengan berkas 17 Mar 2026
+  dari pengunduh lama, dan `trade_store.compact_day` membacanya.
+- Open interest 26 sampai 30 Des 2026 lewat tombol Unduh di sub-tab Belum ada: 5 hari ditulis, 1 hari potretnya
+  kurang dari 288 (pesan oranye), riwayat langsung berubah dari 244 menjadi 239 hari belum.
+- Candle 1 menit 27 sampai 30 Des 2026 lewat endpoint: 5.760 candle, data lengkap.
+- Permintaan open interest 30 Apr sampai 2 Mei 2026 dan open interest spot: ditolak dengan pesan yang jelas.
+- Browser: klik baris tabel mengganti jenis data di Data Downloader dan rincian riwayat; kalender, Belum ada, dan
+  status unduhan tampil.
+
+### Keputusan dan asumsi
+
+- Arsip bulanan aggTrades tidak dipakai lagi; baris Monthly memecah bulan menjadi hari.
+- ASUMSI: transaksi dan candle tetap boleh diunduh untuk tanggal holdout seperti sebelumnya (yang dibatasi
+  pembacaannya oleh Simulasi dan backtest); hanya open interest yang ditolak saat diunduh. Ditanyakan ke pemilik.
+- Riwayat menghitung ada atau tidaknya berkas, bukan kelengkapan isinya. Candle harian, funding, dan arsip opsi
+  belum masuk riwayat.
+- Yang tidak diperiksa: unduhan transaksi pasar spot sungguhan (hanya tes dengan arsip buatan), rentang transaksi
+  panjang (ratusan hari), dan tampilan di layar sempit.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3094,3 +3144,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `python scripts/collect_option_gex.py` sekali untuk memastikan pengumpul bekerja dari jaringannya, dan bila mau
    membiarkannya berjalan dengan `--every 60`. Berikutnya di sesi yang sama: fitur unduh yang bisa diklik untuk
    open interest, kline, dan aggTrades dengan daftar tanggal yang sudah dan belum terunduh.
+43. Unduhan dari aplikasi dan riwayat unduhan (1 Jan 2027): pemilik me-merge PR potret opsi lalu PR ini, menarik
+   `main`, membuka tab Data, dan mencoba: klik baris Transaksi di kartu "Riwayat unduhan", buka sub-tab Belum ada,
+   klik Unduh pada satu rentang pendek. Pertanyaan: (a) apakah transaksi dan candle di tanggal holdout mau ikut
+   ditolak saat diunduh seperti open interest; (b) apakah candle harian, funding, dan arsip opsi mau masuk riwayat.

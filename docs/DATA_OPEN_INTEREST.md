@@ -7,6 +7,9 @@ ini bukan klaim bahwa OI bisa dipakai mencari untung.
 
 ## Unduh
 
+Cara termudah: tab Data, pilih `openInterest` di Data Downloader, isi tanggal, klik tombolnya. Kartu "Riwayat
+unduhan" di sebelahnya menunjukkan tanggal yang sudah dan belum ada. Lewat terminal:
+
 ```bash
 python scripts/sync_open_interest.py
 python scripts/sync_open_interest.py --start 2024-01-01 --end 2024-03-31

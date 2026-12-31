@@ -21,13 +21,18 @@ from typing import Any
 
 import pandas as pd
 
+from ..._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT, format_ms
 from ..normalize.data_quality import DataQualityError
 from .base import DataSourceError
 from .binance_endpoints import INTERVAL_MS
 from .kline_sync import SyncResult, quality_report_path, sync_klines
+from .metrics_store import sync_metrics
+from .trade_sync import sync_trades
 
 PERIODS = ("daily", "monthly")
 DERIVATIVES = ("futures", "spot")
+KLINES, TRADES, OPEN_INTEREST = "klines", "aggTrades", "openInterest"
+DATA_TYPES = (KLINES, TRADES, OPEN_INTEREST)
 _SYMBOL = re.compile(r"[A-Z0-9_]{2,30}")
 _DAY_MS = 86_400_000
 _MAX_LISTED = 50
@@ -387,7 +392,129 @@ def run_download_job(
     return report
 
 
+def _span_ms(start_date: Any, end_date: Any, period: str) -> tuple[int, int, str]:
+    """Rentang `[awal, akhir)` dalam milidetik UTC dan tulisannya, dari isian tanggal (akhir termasuk)."""
+    first, last = resolve_range(start_date, end_date, period)
+    lo = int(first.value // 1_000_000)
+    hi = int(last.value // 1_000_000) + _DAY_MS
+    return lo, hi, f"{first:%Y-%m-%d} s.d. {last:%Y-%m-%d}"
+
+
+def validate_data_request(
+    symbol: str, data_type: str, start_date: Any, end_date: Any, derivative: str, period: str
+) -> str:
+    """Periksa permintaan unduh transaksi atau open interest. Mengembalikan kunci tugasnya.
+
+    Open interest hanya ada di futures dan rentangnya tidak boleh menyentuh holdout (aturan yang sama dengan
+    `metrics_store.sync_metrics`); ditolak di sini supaya pesannya langsung terlihat di aplikasi.
+
+    Raises:
+        ValueError: dengan pesan yang layak ditampilkan langsung di aplikasi.
+    """
+    if data_type not in (TRADES, OPEN_INTEREST):
+        raise ValueError(f"Jenis data harus salah satu dari {DATA_TYPES}.")
+    name = symbol.strip().upper()
+    if not _SYMBOL.fullmatch(name) or not name.isalnum():
+        raise ValueError(f"Simbol '{symbol}' tidak sah. Contoh yang benar: BTCUSDT.")
+    market = derivative.lower()
+    if market not in DERIVATIVES:
+        raise ValueError(f"Pasar harus salah satu dari {DERIVATIVES}.")
+    try:
+        _utc_day(start_date), _utc_day(end_date)
+    except Exception as exc:
+        raise ValueError(f"Tanggal tidak bisa dibaca: {exc}") from exc
+    lo, hi, _ = _span_ms(start_date, end_date, period)
+    if data_type == TRADES:
+        return JobBoard.key(name, market, "aggtrades")
+    if market != "futures":
+        raise ValueError("Open interest hanya ada di futures. Matikan saklar Spot.")
+    if PROJECT_HOLDOUT.overlaps(lo, hi):
+        raise ValueError(
+            f"Rentang ini menyentuh holdout ({format_ms(PROJECT_HOLDOUT.start_ms)} sampai "
+            f"{format_ms(PROJECT_HOLDOUT.end_ms)} UTC) yang terkunci sampai evaluasi final. "
+            "Pilih tanggal di luar rentang itu."
+        )
+    return JobBoard.key(name, market, "metrics")
+
+
+def run_trades_job(
+    board: JobBoard,
+    job: str,
+    data_dir: Path | str,
+    symbol: str,
+    start_date: Any,
+    end_date: Any,
+    *,
+    derivative: str = "futures",
+    period: str = "daily",
+    refresh: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """Jalankan `sync_trades` dan catat kemajuan serta hasilnya di `board`. Tidak pernah melempar."""
+
+    def on_progress(done: int, total: int, label: str) -> None:
+        board.progress(job, done, total, f"Mengunduh transaksi {label} (hari {min(done + 1, total)} dari {total})")
+
+    try:
+        lo, hi, span = _span_ms(start_date, end_date, period)
+        report = sync_trades(data_dir, symbol, derivative, lo, hi, refresh=refresh, progress=on_progress, **kwargs)
+    except Exception as exc:
+        board.finish(job, ok=False, failed=True, message=f"Gagal: {type(exc).__name__}: {exc}")
+        return None
+    rows = f"{report['rows']:,}".replace(",", ".")
+    text = (
+        f"{symbol.upper()} {derivative.lower()} transaksi, {span}: {report['written']} hari ditulis "
+        f"({rows} transaksi), {report['skipped']} hari sudah ada"
+    )
+    if report["missing"]:
+        text += f", {len(report['missing'])} hari belum terbit (contoh {report['missing'][0]})"
+    if report["errors"]:
+        text += f", {len(report['errors'])} hari gagal ({report['errors'][0]})"
+    failed = bool(report["errors"]) and report["written"] == 0
+    board.finish(job, ok=not report["errors"] and not report["missing"], failed=failed, message=text + ".")
+    return report
+
+
+def run_metrics_job(
+    board: JobBoard,
+    job: str,
+    data_dir: Path | str,
+    symbol: str,
+    start_date: Any,
+    end_date: Any,
+    *,
+    period: str = "daily",
+    refresh: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """Jalankan `metrics_store.sync_metrics` (open interest) dan catat hasilnya di `board`. Tidak pernah melempar.
+
+    Rentang holdout tetap ditolak oleh `sync_metrics` sendiri; tidak ada izin holdout yang bisa diberikan dari
+    aplikasi.
+    """
+
+    def on_progress(done: int, total: int) -> None:
+        board.progress(job, done, total, f"Mengunduh open interest ({done} dari {total} hari)")
+
+    try:
+        lo, hi, span = _span_ms(start_date, end_date, period)
+        report = sync_metrics(data_dir, symbol, lo, hi, refresh=refresh, progress=on_progress, **kwargs)
+    except Exception as exc:
+        board.finish(job, ok=False, failed=True, message=f"Gagal: {type(exc).__name__}: {exc}")
+        return None
+    text = (
+        f"{symbol.upper()} open interest, {span}: {report['written']} hari ditulis, {report['skipped']} hari sudah ada"
+    )
+    if report["missing"]:
+        text += f", {len(report['missing'])} hari tanpa arsip (contoh {report['missing'][0]})"
+    if report["short"]:
+        text += f", {len(report['short'])} hari potretnya kurang dari 288"
+    board.finish(job, ok=not report["missing"] and not report["short"], message=text + ".")
+    return report
+
+
 __all__ = [
+    "DATA_TYPES",
     "DERIVATIVES",
     "DONE",
     "FAILED",
@@ -400,6 +527,9 @@ __all__ = [
     "month_chunks",
     "resolve_range",
     "run_download_job",
+    "run_metrics_job",
+    "run_trades_job",
     "supports_timeframe",
+    "validate_data_request",
     "validate_request",
 ]

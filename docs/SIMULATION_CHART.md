@@ -174,7 +174,7 @@ dari legenda, menyentuh saklar atau angka di panel memasangnya lagi. Profil rent
 lewat gerigi di kotaknya sendiri.
 
 **Open interest (futures) dan Perubahan open interest.** Garis di panel bawah dari arsip publik Binance (satu
-potret tiap 5 menit, mulai 1 Sep 2020). Unduh dulu dengan `python scripts/sync_open_interest.py`; bila arsip
+potret tiap 5 menit, mulai 1 Sep 2020). Unduh dulu lewat tab Data (pilih `openInterest` di Data Downloader) atau `python scripts/sync_open_interest.py`; bila arsip
 tanggal itu belum ada, legenda menulis perintah itu dan chart tetap terbuka. OI naik = posisi baru dibuka, OI
 turun = posisi ditutup atau dilikuidasi; OI tidak mengatakan sisi mana yang masuk. Lubang arsip membuat garis
 terputus, tidak ditambal. Rinciannya di [DATA_OPEN_INTEREST.md](DATA_OPEN_INTEREST.md).
