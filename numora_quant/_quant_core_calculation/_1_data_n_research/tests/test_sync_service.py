@@ -20,9 +20,14 @@ from numora_quant._quant_core_calculation._1_data_n_research.io.sync_service imp
     month_chunks,
     resolve_range,
     run_download_job,
+    run_metrics_job,
+    run_trades_job,
     supports_timeframe,
+    validate_data_request,
 )
 
+from . import test_metrics_store as oi_fakes
+from . import test_trade_sync as trade_fakes
 from ._binance_fakes import MINUTE, FakeResponse, FakeSession, KlineServer, checksum_text, kline_zip, klines
 
 DAY = 1440 * MINUTE
@@ -350,3 +355,112 @@ def test_validate_request_rejects_bad_input(args, needle):
 
     with pytest.raises(ValueError, match=needle):
         validate_request(*args)
+
+
+# --- Transaksi (aggTrades) dan open interest lewat tombol yang sama ---
+
+
+def test_validate_data_request_returns_job_key_per_data_type():
+    assert validate_data_request(" btcusdt ", "aggTrades", "2024-03-01", "2024-03-02", "Spot", "daily") == (
+        "BTCUSDT:spot:aggtrades"
+    )
+    assert validate_data_request("BTCUSDT", "openInterest", "2024-03-01", "2024-03-01", "futures", "monthly") == (
+        "BTCUSDT:futures:metrics"
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("BTCUSDT", "klines", "2024-03-01", "2024-03-02", "futures", "daily"), "Jenis data"),
+        (("../BTC", "aggTrades", "2024-03-01", "2024-03-02", "futures", "daily"), "Simbol"),
+        (("BTC_USDT", "aggTrades", "2024-03-01", "2024-03-02", "futures", "daily"), "Simbol"),
+        (("BTCUSDT", "aggTrades", "2024-03-01", "2024-03-02", "coinm", "daily"), "Pasar"),
+        (("BTCUSDT", "aggTrades", "2024-03-05", "2024-03-02", "futures", "daily"), "lebih awal"),
+        (("BTCUSDT", "aggTrades", "bukan tanggal", "2024-03-02", "futures", "daily"), "Tanggal"),
+        (("BTCUSDT", "openInterest", "2024-03-01", "2024-03-02", "spot", "daily"), "hanya ada di futures"),
+        (("BTCUSDT", "openInterest", "2026-04-30", "2026-05-01", "futures", "daily"), "holdout"),
+        (("BTCUSDT", "openInterest", "2026-12-01", "2026-12-01", "futures", "monthly"), "holdout"),
+    ],
+)
+def test_validate_data_request_rejects_with_readable_message(args, message):
+    with pytest.raises(ValueError, match=message):
+        validate_data_request(*args)
+
+
+def test_open_interest_just_outside_holdout_is_accepted():
+    assert validate_data_request("BTCUSDT", "openInterest", "2026-04-01", "2026-04-30", "futures", "daily")
+    assert validate_data_request("BTCUSDT", "openInterest", "2026-12-26", "2026-12-30", "futures", "daily")
+    # Transaksi tidak dikunci saat diunduh; pembacaannya yang dibatasi (`TradeDays`).
+    assert validate_data_request("BTCUSDT", "aggTrades", "2026-06-01", "2026-06-02", "futures", "daily")
+
+
+def test_run_trades_job_reports_written_and_unpublished_days(tmp_path):
+    day = trade_fakes.T
+    session = trade_fakes.server({day: trade_fakes.day_zip(day, trade_fakes.lines(day))})
+    board = JobBoard()
+    board.start("BTCUSDT:futures:aggtrades")
+    report = run_trades_job(
+        board, "BTCUSDT:futures:aggtrades", tmp_path, "BTCUSDT", "2024-03-01", "2024-03-02",
+        session=session, sleep=lambda s: None,
+    )  # fmt: skip
+    assert report is not None and report["written"] == 1 and report["missing"] == ["2024-03-02"]
+    status = board.get("BTCUSDT:futures:aggtrades")
+    assert status["state"] == DONE and status["ok"] is False  # ada hari yang belum terbit: peringatan
+    assert "1 hari ditulis (4 transaksi)" in status["message"] and "1 hari belum terbit" in status["message"]
+
+    board.start("BTCUSDT:futures:aggtrades")
+    run_trades_job(
+        board, "BTCUSDT:futures:aggtrades", tmp_path, "BTCUSDT", "2024-03-01", "2024-03-01",
+        session=trade_fakes.server({}), sleep=lambda s: None,
+    )  # fmt: skip
+    status = board.get("BTCUSDT:futures:aggtrades")
+    assert status["state"] == DONE and status["ok"] is True and "1 hari sudah ada" in status["message"]
+
+
+def test_run_trades_job_marks_failure_instead_of_raising(tmp_path):
+    day = trade_fakes.T
+    session = trade_fakes.server({day: trade_fakes.day_zip(day, trade_fakes.lines(day))}, bad_checksum=True)
+    board = JobBoard()
+    board.start("job")
+    run_trades_job(board, "job", tmp_path, "BTCUSDT", "2024-03-01", "2024-03-01", session=session, sleep=lambda s: None)
+    status = board.get("job")
+    assert status["state"] == FAILED and "1 hari gagal" in status["message"]
+
+    board.start("job")
+    assert run_trades_job(board, "job", tmp_path, "BTCUSDT", "2024-03-01", "2024-03-01", derivative="coinm") is None
+    assert board.get("job")["state"] == FAILED
+
+
+def test_run_metrics_job_writes_days_and_never_opens_holdout(tmp_path):
+    day = oi_fakes.T
+    lines = [oi_fakes.line(day + i * oi_fakes.STEP, 1000 + i) for i in range(oi_fakes.ms.ROWS_PER_DAY)]
+    session = oi_fakes.server({day: oi_fakes.day_zip(day, lines)})
+    board = JobBoard()
+    board.start("BTCUSDT:futures:metrics")
+    report = run_metrics_job(
+        board, "BTCUSDT:futures:metrics", tmp_path, "BTCUSDT", "2024-01-01", "2024-01-02",
+        session=session, sleep=lambda s: None, workers=1,
+    )  # fmt: skip
+    assert report is not None and report["written"] == 1 and report["missing"] == ["2024-01-02"]
+    status = board.get("BTCUSDT:futures:metrics")
+    assert status["state"] == DONE and status["ok"] is False
+    assert "1 hari ditulis" in status["message"] and "1 hari tanpa arsip" in status["message"]
+
+    board.start("BTCUSDT:futures:metrics")
+    assert (
+        run_metrics_job(
+            board,
+            "BTCUSDT:futures:metrics",
+            tmp_path,
+            "BTCUSDT",
+            "2026-05-01",
+            "2026-05-02",
+            session=oi_fakes.server({}),
+            sleep=lambda s: None,
+        )  # fmt: skip
+        is None
+    )
+    status = board.get("BTCUSDT:futures:metrics")
+    assert status["state"] == FAILED and "HoldoutError" in status["message"]
+    assert not list((tmp_path / "BTCUSDT" / "futures" / "metrics").glob("2026-*.parquet"))

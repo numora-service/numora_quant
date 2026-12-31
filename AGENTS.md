@@ -264,7 +264,12 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   API key, tidak bisa dijalankan dari sandbox). Wall = strike dengan open interest terbesar (`call_oi_wall`,
   `put_oi_wall`); wall menurut GEX sudah dibuang, jangan dipasang lagi tanpa ukuran baru. Bila `GEX_COLUMNS`
   berubah, berkas lama dihitung ulang dari `option/eoh/` (lihat `_current`). Tanda net GEX adalah konvensi, dan
-  `gamma_exposure` tetap BLOCKED: jangan memakainya sebagai sinyal atau menyebutnya GEX pasar. Indikator yang butuh kolom itu didaftarkan di `chart_indicators.GEX_KEYS`. Zona
+  `gamma_exposure` tetap BLOCKED: jangan memakainya sebagai sinyal atau menyebutnya GEX pasar. Unduhan dari
+  aplikasi (tab Data) lewat `POST /fast_api/download_vision` dan papan tugas `io/sync_service.JobBoard`: candle
+  `run_download_job`, transaksi `run_trades_job` (`io/trade_sync.sync_trades`, arsip harian, bentuk berkas sama
+  dengan pengunduh lama), open interest `run_metrics_job` (holdout ditolak; tidak ada izin holdout dari aplikasi).
+  Riwayat unduhan (tanggal sudah atau belum) hanya dihitung `io/data_coverage` dari nama berkas; jenis data baru
+  didaftarkan di `data_coverage.DATASETS`. Indikator yang butuh kolom itu didaftarkan di `chart_indicators.GEX_KEYS`. Zona
   imbalance dihitung `features/footprint.imbalance_zones`
   (lapisan kalkulasi; `tpo_figures.py` mengimpornya), lewat `live_profile.range_zones`. Garis developing memakai
   `Developing_*` hasil `Segmented_TPO` (selalu dari candle 1 menit) dan median dari `session_median`; jangan

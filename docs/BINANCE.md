@@ -298,7 +298,9 @@ Tombol di tab Data (`Binance_Downloader_cmp.py`) mengirim permintaan ke `POST /f
 | Yang diminta | Dikerjakan oleh | Hasil terlihat di |
 |---|---|---|
 | klines sampai 1d | `io/sync_service.run_download_job` (membungkus `sync_klines`, sumber arsip bulk) | pesan status di bawah tombol |
-| aggTrades | fungsi lama `parquete_manager.download_and_process_binance_vision*` (tidak diubah) | terminal backend |
+| aggTrades (transaksi) | `io/sync_service.run_trades_job` (membungkus `io/trade_sync.sync_trades`, arsip harian) | pesan status di bawah tombol |
+| openInterest | `io/sync_service.run_metrics_job` (membungkus `io/metrics_store.sync_metrics`) | pesan status di bawah tombol |
+| klines di atas 1d | fungsi lama `parquete_manager.download_and_process_binance_vision*` (tidak diubah) | terminal backend |
 
 Untuk klines: rentang dikerjakan per bulan kalender, kegagalan satu bulan tidak membatalkan bulan lain,
 dan `GET /fast_api/download_status?job=SIMBOL:pasar:tf` mengembalikan `running`, `done`, atau `failed`
@@ -309,6 +311,30 @@ dibagi antar proses bila backend dijalankan dengan lebih dari satu worker.
 
 Tombol ini hanya memakai arsip bulk, jadi candle hari berjalan belum ada. Untuk itu pakai
 `python scripts/sync_binance.py` (sumber REST).
+
+Transaksi dan open interest dikerjakan per hari UTC: checksum arsip dicocokkan, hari yang berkasnya sudah ada
+dilewati, dan hari yang arsipnya belum terbit dilaporkan (pesan oranye). Baris Monthly memecah bulan menjadi
+hari; arsip bulanan aggTrades tidak dipakai lagi (satu bulan BTCUSDT berukuran gigabyte). Berkas transaksi
+bentuknya sama dengan hasil pengunduh lama (kolom, `is_buyer_maker` berupa teks, `datetime` zona
+Asia/Makassar), jadi TPO, Volume Profile, Aggression, dan Footprint membacanya tanpa perubahan. Open interest
+hanya ada di futures, dan rentang yang menyentuh holdout ditolak sebelum unduhan dimulai. Transaksi dan candle
+tidak dikunci saat diunduh; yang dibatasi adalah pembacaannya oleh Simulasi dan backtest.
+
+### Riwayat unduhan
+
+Kartu "Riwayat unduhan" di sebelah Data Downloader menjawab tanggal mana yang berkasnya sudah ada dan mana yang
+belum, untuk candle 1 menit, transaksi, dan open interest (`io/data_coverage.coverage_all`). Hitungannya dari
+nama berkas per hari UTC saja, dari berkas pertama sampai kemarin (arsip harian terbit sehari sesudahnya).
+
+| Bagian | Isi |
+|---|---|
+| Tabel ringkas | tanggal pertama dan terakhir, hari ada, hari belum, persen terisi, ukuran di disk. Klik baris untuk memilih jenis data |
+| Kalender | satu baris per tahun, satu sel per bulan; angka = hari yang ada, sel makin terang = makin lengkap |
+| Belum ada | rentang tanggal kosong dengan tombol Unduh; bagian open interest di dalam holdout bertulisan terkunci |
+| Sudah ada | rentang tanggal yang berkasnya ada |
+
+Batasnya: berkas yang ada belum tentu lengkap isinya (kelengkapan diperiksa saat mengunduh), candle harian
+(Monthly 1D) dan funding tidak dihitung, dan daftar rentang dibatasi 60 yang terbaru.
 
 Format file tidak berubah: sama dengan yang ditulis pengunduh di UI (kolom, tipe, nama file tanggal UTC,
 file harian untuk timeframe di bawah 1d, file bulanan untuk 1d), sehingga `ParquetStore`, TPO, dan Volume

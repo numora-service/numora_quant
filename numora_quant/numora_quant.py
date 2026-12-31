@@ -18,7 +18,17 @@ from fastapi import FastAPI, BackgroundTasks
 from pydantic import BaseModel
 
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import process_from_api_path, download_and_process_binance_vision, download_and_process_binance_vision_daily
-from numora_quant._quant_core_calculation._1_data_n_research.io.sync_service import JobBoard, run_download_job, supports_timeframe, validate_request
+from numora_quant._quant_core_calculation._1_data_n_research.io.sync_service import (
+    OPEN_INTEREST,
+    TRADES,
+    JobBoard,
+    run_download_job,
+    run_metrics_job,
+    run_trades_job,
+    supports_timeframe,
+    validate_data_request,
+    validate_request,
+)
 
 from numora_quant._quant_core_visual._1_data_n_research         import index
 from numora_quant._quant_core_visual._2_strategy                import index
@@ -76,7 +86,8 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
     Menerima instruksi dari Reflex dan menjalankan download di Background Tasks FastAPI.
 
     Candle (klines) sampai 1d dikerjakan `sync_klines`: checksum arsip dicek, data rusak ditolak,
-    dan hasilnya bisa dibaca lewat `/fast_api/download_status`. Selain itu (aggTrades) tetap memakai
+    dan hasilnya bisa dibaca lewat `/fast_api/download_status`. Transaksi (aggTrades) dan open interest
+    dikerjakan `sync_trades` dan `sync_metrics` dengan cara yang sama. Candle di atas 1d tetap memakai
     fungsi lama di `parquete_manager`.
     """
     if request.data_type == "klines" and supports_timeframe(request.interval):
@@ -101,6 +112,30 @@ async def download_vision(request: DownloadVisionRequest, background_tasks: Back
             derivative=request.derivative.lower(),
             period=request.download_type,
         )
+        return {"status": "success", "job": job, "message": f"Unduhan {job} dimulai."}
+
+    if request.data_type in (TRADES, OPEN_INTEREST):
+        # Transaksi dan open interest: per hari UTC, checksum dicek, hari yang sudah ada dilewati.
+        try:
+            job = validate_data_request(
+                request.symbol, request.data_type, request.start_date, request.end_date,
+                request.derivative, request.download_type,
+            )
+        except ValueError as exc:
+            return {"status": "rejected", "message": str(exc)}
+        if not download_jobs.start(job):
+            return {"status": "busy", "job": job, "message": f"Unduhan {job} masih berjalan. Tunggu sampai selesai."}
+        name = request.symbol.strip().upper()
+        if request.data_type == TRADES:
+            background_tasks.add_task(
+                run_trades_job, download_jobs, job, request.DATA_DIR, name, request.start_date, request.end_date,
+                derivative=request.derivative.lower(), period=request.download_type,
+            )
+        else:
+            background_tasks.add_task(
+                run_metrics_job, download_jobs, job, request.DATA_DIR, name, request.start_date, request.end_date,
+                period=request.download_type,
+            )
         return {"status": "success", "job": job, "message": f"Unduhan {job} dimulai."}
 
     if request.download_type == "monthly":
