@@ -59,6 +59,7 @@ from .engine import (
     EVENT_ENTRY,
     EVENT_EXIT,
     EVENT_KILL,
+    EVENT_OPEN_MISMATCH,
     EVENT_REJECTED,
     EngineConfig,
     EngineGapError,
@@ -68,7 +69,16 @@ from .engine import (
 from .exchange_mirror import ON_REJECT_CHOICES, ON_REJECT_CLOSE, ORDERS_FILE, Exchange, ExchangeMirror, MirrorError
 from .journal import DEFAULT_RUNTIME_DIR, SessionError, SessionStore
 from .replay import RecordingConnection, ReplayFinished, replay_bars
-from .stream import Connect, Connection, FetchBars, KlineStream, StreamError, rest_fetcher, websockets_connect
+from .stream import (
+    UPDATE_OPENED,
+    Connect,
+    Connection,
+    FetchBars,
+    KlineStream,
+    StreamError,
+    rest_fetcher,
+    websockets_connect,
+)
 from .trade_flow import DEFAULT_GRACE_MS, FlowBuilder
 from .trade_stream import FetchTrades, TradeGap, TradeStream
 
@@ -421,6 +431,11 @@ def _describe(event: dict[str, Any]) -> str | None:
         return f"{stamp} ORDER DITOLAK risk engine: {', '.join(event['reasons'])}"
     if kind == EVENT_KILL:
         return f"{stamp} KILL SWITCH AKTIF: {event['reason']} {event['detail']}"
+    if kind == EVENT_OPEN_MISMATCH:
+        return (
+            f"{stamp} PERINGATAN: harga buka candle berubah setelah dieksekusi "
+            f"(dipakai {event['open_used']}, akhirnya {event['open_final']})."
+        )
     if kind == EVENT_BAR:
         # `time_ms` candle adalah milidetik terakhirnya; +1 supaya jam yang tercetak adalah jam tutupnya.
         closed_at = format_ms(int(event["time_ms"]) + 1)
@@ -742,26 +757,49 @@ async def _paper_loop(
             _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
             await asyncio.sleep(heartbeat_seconds)
 
-    async def pump() -> None:
-        async for bar in stream.bars():
-            events = engine.on_bar(bar)
-            _keep_base(store, bar, engine.status()["equity"])  # ekuitas setelah candle ini diproses
-            store.save(engine, events)
+    async def publish(events: list[dict[str, Any]]) -> None:
+        """Simpan keadaan engine, tulis kejadian ke layar, lalu teruskan order masuk dan keluar ke cermin."""
+        store.save(engine, events)
+        if beating:
+            _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
+        for event in events:
+            line = _describe(event)
+            if line is None:
+                continue
+            if event.get("type") == EVENT_BAR:
+                held = engine.status()["position"]
+                line += "; posisi " + ("tidak ada" if held is None else f"{held['side']} qty {held['qty']}")
+            out(line)
+        if mirror is not None and any(event.get("type") in (EVENT_ENTRY, EVENT_EXIT) for event in events):
+            # Keadaan engine sudah tersimpan di atas. Order dikirim di thread lain supaya stream tidak beku.
+            await asyncio.to_thread(mirror.handle, events)
             if beating:
                 _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
-            for event in events:
-                line = _describe(event)
-                if line is None:
-                    continue
-                if event.get("type") == EVENT_BAR:
-                    held = engine.status()["position"]
-                    line += "; posisi " + ("tidak ada" if held is None else f"{held['side']} qty {held['qty']}")
-                out(line)
-            if mirror is not None and any(event.get("type") in (EVENT_ENTRY, EVENT_EXIT) for event in events):
-                # Keadaan engine sudah tersimpan di atas. Order dikirim di thread lain supaya stream tidak beku.
-                await asyncio.to_thread(mirror.handle, events)
-                if beating:
-                    _beat(engine, store, stream, clock, flow=flow, mirror=mirror)
+
+    async def closed(bar: Bar) -> None:
+        events = engine.on_bar(bar)
+        _keep_base(store, bar, engine.status()["equity"])  # ekuitas setelah candle ini diproses
+        await publish(events)
+
+    async def opened(bar: Bar) -> None:
+        # Candle baru mulai: keputusan yang menunggu dieksekusi di harga bukanya sekarang juga, supaya order ke
+        # bursa tidak menunggu candle ini tutup. Hanya harga buka yang dibaca dari candle yang belum tutup ini.
+        events = engine.on_open(bar.open_time, bar.open)
+        if events:
+            await publish(events)
+
+    async def pump() -> None:
+        updates = getattr(stream, "updates", None)
+        if updates is None:  # sumber candle tanpa kabar awal candle: semuanya diproses saat candle tutup
+            async for bar in stream.bars():
+                await closed(bar)
+            return
+        async with contextlib.aclosing(updates()) as feed:
+            async for kind, bar in feed:
+                if kind == UPDATE_OPENED:
+                    await opened(bar)
+                else:
+                    await closed(bar)
 
     task = asyncio.create_task(ticker()) if beating else None
     reader = asyncio.create_task(flow.run()) if flow is not None else None

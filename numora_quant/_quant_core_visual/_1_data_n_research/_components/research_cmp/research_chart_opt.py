@@ -200,6 +200,9 @@ class Chart_State(rx.State):
     # tanggal asli yang dipilih (urut klik). Chart detail hanya bergantung pada ini,
     # sehingga ganti bulan di navigator tidak menggambar ulang chart detail.
     Selected_Days            : list[str]        = []
+    # True selama navigator tanggal dipakai di luar halaman Research (sub-tab Simulasi): chart session, per jam,
+    # dan per menit tidak dihitung, karena tidak tampil di sana dan hitungannya berat (belasan detik per klik).
+    Figures_Paused           : bool             = False
     
     Monthly_Dataframe  : pd.DataFrame  = pd.DataFrame()
     Monthly_Timeframe  : str           = "1440min"
@@ -560,7 +563,9 @@ class Chart_State(rx.State):
                 return
 
             self.Monthly_Dataframe  = df
-            if not self.Selected_Days:          # pertama kali: hari pertama bulan itu
+            # pertama kali: hari pertama bulan itu. Di Simulasi tidak: di sana klik satu tanggal harus membuka
+            # tanggal itu saja, bukan rentang dari tanggal 1.
+            if not self.Selected_Days and not self.Figures_Paused:
                 self.Selected_Days = self._month_days()[:1]
             self._sync_highlight()
             # dihitung ulang: data yang baru diunduh mengubah daftar file
@@ -586,6 +591,19 @@ class Chart_State(rx.State):
         """Tandai di navigator tanggal terpilih yang ada di bulan yang tampil."""
         days = self._month_days()
         self.Session_PointIndex = [days.index(d) for d in self.Selected_Days if d in days]
+
+    @rx.event
+    def pause_figures(self):
+        """Dipanggil sub-tab Simulasi: pilih tanggal di navigator tanpa menghitung chart Research."""
+        self.Figures_Paused = True
+
+    @rx.event
+    def resume_figures(self):
+        """Dipanggil saat halaman Research dibuka: chart Research dihitung lagi untuk tanggal yang terpilih."""
+        self.Figures_Paused = False
+        if not self.Selected_Days:  # belum ada tanggal (navigator baru dipakai di Simulasi): hari pertama bulan itu
+            self.Selected_Days = self._month_days()[:1]
+            self._sync_highlight()
 
     def _selected_starts(self) -> list:
         return [pd.Timestamp(d).tz_convert("Asia/Makassar") for d in self.Selected_Days]
@@ -729,7 +747,7 @@ class Chart_State(rx.State):
     def Session_Figures(self) -> go.Figure:
         
         # Pastikan state siap dan valid !!!
-        if not self.Selected_Days:
+        if self.Figures_Paused or not self.Selected_Days:
             return numora_loading_chart("Load Session Chart...")
         
         list_df_sessions = [] 
@@ -1305,12 +1323,14 @@ class Chart_State(rx.State):
     @rx.var
     def Hour_Figures(self) -> go.Figure:
         """Chart per jam untuk sesi terpilih: candle 1H + footprint/VP tiap jam."""
+        if self.Figures_Paused:
+            return numora_loading_chart("Load Session Chart...")
         return self._drill_figure(None, f"{self.Hr_TF_Min}min", 60.0, 100, self._opts_Hr())
 
     @rx.var
     def Minute_Figures(self) -> go.Figure:
         """Chart per menit untuk jam terpilih: candle 1m + footprint/VP tiap menit."""
-        if not self.Drill_Hours:
+        if self.Figures_Paused or not self.Drill_Hours:
             return numora_loading_chart("Klik salah satu nomor atau candle di chart per jam...")
         return self._drill_figure(self.Drill_Hours, f"{self.Mn_TF_Min}min", 1.0, 100, self._opts_Mn())
 
@@ -1661,8 +1681,12 @@ def Session_Chart() ->rx.Component:
     
     
     
-def Monthly_Chart() ->rx.Component:
-    
+def Monthly_Chart(on_pick: Any = None) ->rx.Component:
+    """`on_pick`: kejadian tambahan sesudah candle diklik (dipakai sub-tab Simulasi). None = tanpa tambahan."""
+    def picked(points):
+        chosen = Chart_State.set_session_selection(points)
+        return chosen if on_pick is None else [chosen, on_pick]
+
     return rx.fragment(
       
         Container_Template_Chart(
@@ -1671,8 +1695,8 @@ def Monthly_Chart() ->rx.Component:
                 width="100%",
                 height="100%",
                 # selection_mode="points",
-                on_click = lambda Test :  Chart_State.set_session_selection(Test),
-                on_selected= lambda Test :  Chart_State.set_session_selection(Test),
+                on_click = lambda Test :  picked(Test),
+                on_selected= lambda Test :  picked(Test),
                 # on_hover = Chart_State.set_session_selection,
                 # on_selecting = Chart_State.set_session_selection,
                 

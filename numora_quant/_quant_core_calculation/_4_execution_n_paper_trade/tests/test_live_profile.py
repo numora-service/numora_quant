@@ -416,3 +416,92 @@ def test_range_flags_holes_and_refuses_bad_input():
     wide = [bar(0, 48_000, 48_010, 47_990, 48_000), bar(1, 48_000, 48_000 + lp.MAX_ROWS_PER_DAY + 50, 47_990, 48_000)]
     with pytest.raises(lp.ProfileError, match="Perbesar angkanya"):
         ranged(wide, 0, 10)
+
+
+def test_fit_ticks_picks_the_smallest_multiple_that_fits():
+    assert lp.fit_ticks("BTCUSDT", 200, 50_000, 49_000) == 200  # 50 baris: sudah muat
+    assert lp.fit_ticks("BTCUSDT", 200, 62_000, 43_000) == 400  # 950 baris -> 475 baris
+    assert lp.fit_ticks("BTCUSDT", 200, 62_000, 43_000, max_rows=100) == 2000
+    assert lp.fit_ticks("BTCUSDT", 10, 48_000, 48_000) == 10
+    with pytest.raises(lp.ProfileError, match="isi minimal 10"):
+        lp.fit_ticks("BTCUSDT", 5, 50_000, 49_000)
+
+
+def test_a_range_with_too_many_rows_is_refused_or_fitted():
+    wide = [bar(0, 48_000, 48_010, 47_990, 48_000), bar(1, 48_000, 48_000 + lp.MAX_ROWS_PER_DAY + 50, 47_990, 48_000)]
+    with pytest.raises(lp.ProfileError, match="Perbesar angkanya"):
+        ranged(wide, 0, 10)
+    fitted = ranged(wide, 0, 10, fit_rows=True)
+    assert fitted["ticks_asked"] == 10 and fitted["ticks_per_row"] == 20 and fitted["row_size"] == 2
+    assert len(fitted["prices"]) <= lp.MAX_ROWS_PER_DAY and sum(fitted["vp"]) == pytest.approx(2.0, abs=1e-3)
+    rows = walk(0, 300)
+    plain = ranged(rows, 0, 300, fit_rows=True)
+    assert plain["ticks_per_row"] == plain["ticks_asked"] == 10 and plain["vp"] == ranged(rows, 0, 300)["vp"]
+
+
+def test_range_chunks_are_cached_until_the_range_or_settings_change(monkeypatch):
+    rows = walk(0, 3 * 1440)
+    calls = []
+    real = lp._compute_day
+    monkeypatch.setattr(lp, "_compute_day", lambda *args: calls.append(1) or real(*args))
+    first = ranged(rows, 0, 3 * 1440, ticks_per_row=100)
+    assert len(calls) == 3
+    assert ranged(rows, 0, 3 * 1440, ticks_per_row=100) == first and len(calls) == 3
+    ranged(rows, 60, 3 * 1440, ticks_per_row=100)  # rentang digeser: potongannya berbeda
+    assert len(calls) == 6
+    ranged(rows, 0, 3 * 1440, ticks_per_row=200)
+    assert len(calls) == 9
+
+
+def test_footprint_rows_mark_diagonal_imbalance_and_poc():
+    body = lp.footprint_rows([100.0, 110.0, 120.0], [1.0, 9.0, 2.0], [3.0, 1.0, 4.0], 10, 3.0)
+    assert body["buy"] == [1.0, 9.0, 2.0] and body["sell"] == [3.0, 1.0, 4.0] and body["row_size"] == 10
+    assert body["buy_marks"] == [1]  # Bull 9 di baris 110 >= 3 x Bear 3 di baris bawahnya
+    assert body["sell_marks"] == []  # Bear 3 di baris 100 < 3 x Bull 9 di baris atasnya
+    assert body["poc"] == 110.0 and body["delta"] == pytest.approx(4.0)
+    assert lp.footprint_rows([100.0, 110.0], [1.0, 1.0], [3.0, 1.0], 10, 3.0)["sell_marks"] == [0]
+
+
+def test_range_footprints_match_segmented_tpo_per_chart_candle():
+    rows = walk(0, 600)
+    times = [T0 + minute * MINUTE for minute in range(120, 360, 60)]
+    prints, skipped = lp.range_footprints(
+        rows, symbol="BTCUSDT", times_ms=times, chart_ms=60 * MINUTE, ticks_per_row=100
+    )
+    assert skipped == 0 and [row["time_ms"] for row in prints] == times
+    for row in prints:
+        start = (row["time_ms"] - T0) // MINUTE
+        members = rows[start : start + 60]
+        frame = pd.DataFrame(members)
+        frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
+        (segment,) = Segmented_TPO(frame, "BTCUSDT", lp.BLOCK_SIZE, 100, 70, minutes=60)
+        assert row["prices"] == [float(price) for price in segment["Price_Index"]]
+        assert row["buy"] == pytest.approx(segment["VP_Values_Bull"], abs=1e-5)
+        assert row["sell"] == pytest.approx(segment["VP_Values_Bear"], abs=1e-5)
+        assert sum(row["buy"]) + sum(row["sell"]) == pytest.approx(sum(m["volume"] for m in members), rel=1e-6)
+    # Menit pertama candle pertama tidak ada: candle itu dilewati, candle berikutnya tetap pas di waktunya.
+    holed, _ = lp.range_footprints(
+        rows[:120] + rows[125:], symbol="BTCUSDT", times_ms=times, chart_ms=60 * MINUTE, ticks_per_row=100
+    )
+    assert [row["time_ms"] for row in holed] == times[1:]
+    assert holed[0]["buy"] == prints[1]["buy"]
+
+
+def test_range_footprints_refuse_bad_input_and_skip_tall_candles(monkeypatch):
+    rows = walk(0, 300)
+    times = [T0 + minute * MINUTE for minute in range(0, 300, 60)]
+    kwargs = {"symbol": "BTCUSDT", "chart_ms": 60 * MINUTE, "ticks_per_row": 100}
+    assert lp.range_footprints(rows, times_ms=[], **kwargs) == ([], 0)
+    assert lp.range_footprints([], times_ms=times, **kwargs) == ([], 0)
+    for bad in (0.5, True, float("nan"), "3"):
+        with pytest.raises(lp.ProfileError, match="imbalance"):
+            lp.range_footprints(rows, times_ms=times, ratio=bad, **kwargs)
+    with pytest.raises(lp.ProfileError, match="satu menit"):
+        lp.range_footprints(rows, times_ms=times, symbol="BTCUSDT", chart_ms=1000)
+    monkeypatch.setattr(lp, "MAX_FOOTPRINT_CANDLES", 3)
+    with pytest.raises(lp.ProfileError, match="sampai 3 candle"):
+        lp.range_footprints(rows, times_ms=times, **kwargs)
+    monkeypatch.setattr(lp, "MAX_FOOTPRINT_CANDLES", 300)
+    monkeypatch.setattr(lp, "MAX_FOOTPRINT_ROWS", 1)
+    prints, skipped = lp.range_footprints(rows, times_ms=times, **kwargs)
+    assert skipped + len(prints) == len(times) and skipped >= 1

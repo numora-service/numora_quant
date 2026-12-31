@@ -4,6 +4,10 @@
 >
 > Panduan ini untuk indikator mode batch (riset dan chart). Indikator yang akan dipakai live engine juga wajib
 > punya mode inkremental dan lulus uji paritas: lihat `docs/INCREMENTAL_FEATURES.md`.
+>
+> Untuk indikator yang digambar di chart Simulasi (plot, fill, kotak, garis, label, polyline) dengan gaya Pine
+> Script, pakai `@indicator` dari `features/kit`: lihat `docs/INDICATOR_MANUAL.md`. Berkasnya ditaruh di folder
+> `features/custom/` yang sama.
 
 ---
 

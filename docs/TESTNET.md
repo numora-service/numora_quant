@@ -358,9 +358,16 @@ Di folder sesi, hanya ditambah (tidak pernah ditulis ulang). Tidak memuat kunci 
   `find_order` di Demo Trading selalu mengenali order yang nasibnya tidak jelas.
 - Belum pernah dijalankan ke server Binance. Sandbox pengembangan tidak bisa menjangkau Binance (HTTP 451),
   jadi semuanya diuji dengan bursa tiruan. Uji pertama ke Demo Trading dilakukan pemilik.
-- Order terlambat sekitar satu candle dasar. Engine baru melihat candle setelah candle itu tutup, jadi order
-  masuk dikirim kira-kira 60 detik setelah harga acuan paper, dan order keluar karena stop bisa terlambat
-  sampai 60 detik dari saat stop tersentuh.
+- Order masuk dan order keluar karena sinyal (atau batas lama pegang) dikirim saat candle dasar berikutnya
+  MULAI, begitu pesan pertama candle itu datang dari stream (Binance mengirim pembaruan candle berjalan tiap
+  250 milidetik bila ada transaksi). Sebelum 31 Des 2026 order itu baru dikirim saat candle tersebut TUTUP,
+  jadi telat sekitar 60 detik dari harga acuan paper (terukur 61 detik di sesi `tn2`). Harga acuan paper
+  tidak berubah: tetap harga buka candle itu. Belum diukur di Demo Trading sesudah perbaikan.
+- Yang masih menunggu candle tutup: keluar karena stop atau take profit di akun PAPER (dinilai dari high dan
+  low candle yang sudah tutup, jadi bisa tercatat sampai 60 detik setelah harga menyentuhnya). Di bursa,
+  order stop dan take profit sudah terpasang dan terpicu sendiri tanpa menunggu.
+- Bila tidak ada transaksi sama sekali di awal candle, pesan pertamanya tidak datang dan eksekusi jatuh ke
+  cara lama (saat candle tutup). Untuk BTCUSDT ini praktis tidak terjadi.
 - Order stop di bursa belum terverifikasi di Demo Trading. Dokumentasi Binance tidak menyebut apakah Algo
   Order API tersedia di alamat testnet. Bila bursa menolaknya, cermin berhenti dengan alasan "order stop
   ditolak bursa"; jalankan sesi baru dengan `--no-exchange-stop`.

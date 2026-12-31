@@ -28,6 +28,8 @@
  *
  * Chart simulasi (sub-tab Simulasi di halaman Strategy) memakai file yang sama dengan tambahan:
  *   payload.overlays  garis indikator (di atas candle atau di panel sendiri); nilainya dihitung Python
+ *   payload.drawings  gambar skrip indikator (latar, isi, kotak, garis, label, polyline, tanda); lihat
+ *                     docs/INDICATOR_MANUAL.md
  *   payload.trades    kotak tiap trade arsip: area risiko (masuk ke stop), area hasil (masuk ke keluar)
  *   payload.ranges    profil rentang (Volume Profile/TPO untuk rentang yang ditarik dengan mouse)
  *   NumoraLive.setTool(id, "range")   berikutnya, menyeret di chart membuat rentang baru
@@ -61,6 +63,17 @@
   var BOX_TITLE_GAP = 96; // ruang di kanan untuk tulisan "Masuk", "Stop", "TP" milik garis harga
   var RANGE_RGB = "76,154,255";
   var RANGE_GRIP = 7; // piksel di kiri-kanan tepi rentang yang masih dihitung "kena tepi"
+  // Warna profil rentang = warna VP_Segment_Figure di tab Research.
+  var RANGE_TOTAL = "rgba(120,130,160,0.35)"; // volume total di luar value area
+  var RANGE_AREA = "rgba(46,139,87,0.45)"; // volume total di dalam value area
+  var RANGE_POC = "rgba(242,255,56,0.60)";
+  var RANGE_BULL = "rgba(38,166,154,0.60)"; // delta positif
+  var RANGE_BEAR = "rgba(229,57,53,0.60)"; // delta negatif
+  var RANGE_AXIS = "rgba(255,255,255,0.35)";
+  var RANGE_POC_LINE = "rgba(242,255,56,0.9)";
+  var RANGE_VAH = "rgba(224,137,237,0.7)";
+  var RANGE_VAL = "rgba(150,237,137,0.7)";
+  var FP_SESSION_CELL = 54; // lebar satu sel footprint session (Bear atau Bull), piksel
   var RANGE_BAR = 16; // tinggi batang judul rentang (pegangan untuk memindah)
   var TRADE_RISK_FILL = 0.1;
   var TRADE_RESULT_FILL = 0.26;
@@ -400,8 +413,141 @@
     }
     (held.ranges || []).forEach(function (range) {
       if (range.empty || !range.prices) return;
-      if (drawDay(held, ctx, size, range, spacing)) stats.ranges++;
+      // Saat footprint per candle tampil, jalur delta dan volume digambar di depan (lihat drawRangePrints).
+      if (drawRange(held, ctx, size, range, spacing, printsShown(range, spacing) ? "rest" : "all")) stats.ranges++;
     });
+  }
+
+  // ---------------------------------------------------------------- Profil rentang (tata letak tab Research)
+  // Dari garis tegak (sumbu) di kiri rentang: batang delta ke KIRI, batang volume total ke KANAN. TPO di sisi
+  // kanan rentang. Warnanya sama dengan VP_Segment_Figure di tab Research.
+  // True bila footprint per candle rentang ini sedang digambar (candle cukup lebar).
+  function printsShown(range, spacing) {
+    return !!range.printMap && spacing >= FP_MIN_SPACING;
+  }
+
+  // `outside`: jalur delta dan volume ditaruh di KIRI LUAR rentang (dipakai saat footprint per candle tampil,
+  // supaya footprint candle pertama tidak tertutup), seperti "VP dan Delta di kiri candle" di tab Research.
+  function rangeLanes(held, size, range, spacing, outside) {
+    var scale = held.chart.timeScale();
+    var first = scale.timeToCoordinate(range.from);
+    var last = scale.timeToCoordinate(range.to);
+    if (first === null || last === null) return null;
+    var start = first - spacing / 2;
+    var right = last + spacing / 2;
+    if (right < 0 || start > size.width) return null;
+    // Bila awal rentang sudah tergulir keluar layar, profil ditempel di tepi kiri layar supaya tetap terbaca.
+    var left = Math.max(start, 0);
+    var full = right - start;
+    var show = range.show || {};
+    var lane = show.vp || show.delta ? Math.max(Math.min(full * 0.35, size.width * 0.3, right - left), 0) : 0;
+    if (outside) {
+      // Bila awal rentang di luar layar, jalur menempel di tepi kiri layar; dipersempit agar candle tetap terbaca.
+      lane = Math.min(lane, 200);
+      left = Math.max(start - lane - 2, 0);
+    }
+    var axis = left + (show.delta ? (show.vp ? lane * 0.43 : lane) : 0);
+    var tpoLane = show.tpo ? Math.max(Math.min(full * 0.34, size.width * 0.24, right - left - lane), 0) : 0;
+    return {
+      start: start,
+      left: left,
+      right: right,
+      lane: lane,
+      axis: axis,
+      deltaLane: axis - left,
+      vpLane: show.vp ? left + lane - axis : 0,
+      tpoLane: tpoLane,
+      tpoStart: right - tpoLane - Math.min(full * 0.01, 4),
+    };
+  }
+
+  // `mode`: "all" = semuanya; "lanes" = hanya jalur delta dan volume, di kiri luar rentang di atas latar gelap
+  // (dipakai saat footprint per candle tampil); "rest" = sisanya (TPO, garis level) tanpa jalur itu.
+  function drawRange(held, ctx, size, range, spacing, mode) {
+    var lanesOnly = mode === "lanes";
+    var lanes = mode !== "rest";
+    var at = rangeLanes(held, size, range, spacing, lanesOnly);
+    if (!at) return 0;
+    var show = range.show || {};
+    var count = range.prices.length;
+    var maxTpo = 0;
+    var maxVp = 0;
+    var maxDelta = 0;
+    var i;
+    for (i = 0; i < count; i++) {
+      if (range.tpo[i] > maxTpo) maxTpo = range.tpo[i];
+      if (range.vp[i] > maxVp) maxVp = range.vp[i];
+      var spread = Math.abs(range.vp_bull[i] - range.vp_bear[i]);
+      if (spread > maxDelta) maxDelta = spread;
+    }
+    var first = held.candle.priceToCoordinate(range.prices[count - 1]);
+    var floor = held.candle.priceToCoordinate(range.prices[0] - range.row_size);
+    if (lanesOnly && first !== null && floor !== null && at.lane > 0) {
+      ctx.fillStyle = "rgba(19,23,34,0.92)";
+      ctx.fillRect(at.left, first - 2, at.lane + 2, floor - first + 4);
+    }
+    var rows = 0;
+    for (i = 0; i < count; i++) {
+      var price = range.prices[i];
+      // Baris harga mencakup (price - row_size, price]: `price` adalah batas atasnya.
+      var top = held.candle.priceToCoordinate(price);
+      var bottom = held.candle.priceToCoordinate(price - range.row_size);
+      if (top === null || bottom === null) continue;
+      var height = Math.max(bottom - top, 1);
+      var gap = height >= 4 ? 1 : 0;
+      if (lanes && show.vp && maxVp > 0 && range.vp[i] > 0) {
+        ctx.fillStyle =
+          price === range.vp_poc ? RANGE_POC : inArea(price, range.vp_val, range.vp_vah) ? RANGE_AREA : RANGE_TOTAL;
+        ctx.fillRect(at.axis, top + gap, Math.max((range.vp[i] / maxVp) * at.vpLane, 1), height - gap);
+        rows++;
+      }
+      if (lanes && show.delta && maxDelta > 0) {
+        var delta = range.vp_bull[i] - range.vp_bear[i];
+        if (delta !== 0) {
+          var wide = Math.max((Math.abs(delta) / maxDelta) * at.deltaLane, 1);
+          ctx.fillStyle = delta >= 0 ? RANGE_BULL : RANGE_BEAR;
+          ctx.fillRect(at.axis - wide, top + gap, wide, height - gap);
+          if (!show.vp) rows++;
+        }
+      }
+      if (!lanesOnly && show.tpo && maxTpo > 0 && range.tpo[i] > 0) {
+        var alpha = price === range.tpo_poc ? 0.85 : inArea(price, range.tpo_val, range.tpo_vah) ? 0.5 : 0.22;
+        ctx.fillStyle = "rgba(" + TPO_RGB + "," + alpha + ")";
+        ctx.fillRect(at.tpoStart, top + gap, Math.max((range.tpo[i] / maxTpo) * at.tpoLane, 1), height - gap);
+        if (!lanes || (!show.vp && !show.delta)) rows++;
+      }
+    }
+    if (lanes && (show.vp || show.delta) && first !== null && floor !== null) {
+      ctx.fillStyle = RANGE_AXIS;
+      ctx.fillRect(Math.round(at.axis), first, 1, floor - first);
+    }
+    if (lanesOnly) return rows;
+    if (show.levels) {
+      var half = range.row_size / 2;
+      var y = function (value) {
+        return held.candle.priceToCoordinate(value - half); // garis lewat tengah barisnya
+      };
+      if (show.vp) {
+        levelLine(ctx, y(range.vp_poc), at.left, at.right, RANGE_POC_LINE, false, "VP POC");
+        levelLine(ctx, y(range.vp_vah), at.left, at.right, RANGE_VAH, true, "VP VAH");
+        levelLine(ctx, y(range.vp_val), at.left, at.right, RANGE_VAL, true, "VP VAL");
+      }
+      if (show.tpo) {
+        var amber = "rgb(" + TPO_RGB + ")";
+        var inset = show.vp ? 52 : 0;
+        levelLine(ctx, y(range.tpo_poc), at.left, at.right, amber, false, "TPO POC", inset);
+        levelLine(ctx, y(range.tpo_vah), at.left, at.right, amber, true, "TPO VAH", inset);
+        levelLine(ctx, y(range.tpo_val), at.left, at.right, amber, true, "TPO VAL", inset);
+      }
+    }
+    if (range.partial) {
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillText("sebagian", at.left + 3, size.height - RANGE_BAR - 4);
+    }
+    return lanes ? rows : rows || 1; // "rest": rentang tetap dihitung tergambar walau tanpa TPO
   }
 
   function profilePrimitive(held) {
@@ -779,6 +925,499 @@
     };
   }
 
+  // ---------------------------------------------------------------- Gambar skrip indikator (kit indikator, kanvas)
+  // Python (`features/kit`) mengirim payload.drawings: satu lapis per skrip per panel, berisi bgcolors, fills,
+  // hlines, shapes, boxes, lines, labels, polylines. Semua waktu sudah digeser ke WITA oleh toDrawings.
+  var TEXT_PX = { tiny: 9, small: 10, normal: 12, large: 14, huge: 18 };
+  var SHAPE_PX = { tiny: 5, small: 7, normal: 9, large: 12, huge: 16 };
+
+  function setDash(ctx, style, width) {
+    ctx.setLineDash(style === "dashed" ? [6, 4] : style === "dotted" ? [width, width + 2] : []);
+  }
+
+  // Warna "#RRGGBB" atau "rgba(r,g,b,a)" dengan alpha dikalikan `factor`.
+  function fade(color, factor) {
+    var hex = /^#([0-9a-fA-F]{6})$/.exec(color || "");
+    if (hex) {
+      var digits = hex[1];
+      var parts = [0, 2, 4].map(function (at) {
+        return parseInt(digits.substr(at, 2), 16);
+      });
+      return "rgba(" + parts.join(",") + "," + factor + ")";
+    }
+    var rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/.exec(color || "");
+    if (!rgba) return color;
+    var alpha = rgba[4] === undefined ? 1 : parseFloat(rgba[4]);
+    return "rgba(" + rgba[1] + "," + rgba[2] + "," + rgba[3] + "," + Math.round(alpha * factor * 1000) / 1000 + ")";
+  }
+
+  // Waktu -> piksel mendatar. Waktu di luar candle (kiri, kanan, atau di lubang data) dihitung dari nomor candle
+  // dengan jarak satu timeframe chart, supaya kotak dan garis boleh melewati candle terakhir.
+  function xOf(held, time) {
+    var count = held.candles.length;
+    if (!count) return null;
+    var position = held.index[time];
+    if (position === undefined) {
+      var first = held.candles[0].time;
+      var last = held.candles[count - 1].time;
+      if (time < first) position = (time - first) / held.chartSeconds;
+      else if (time > last) position = count - 1 + (time - last) / held.chartSeconds;
+      else {
+        var low = 0;
+        var high = count - 1;
+        while (high - low > 1) {
+          var middle = (low + high) >> 1;
+          if (held.candles[middle].time <= time) low = middle;
+          else high = middle;
+        }
+        var span = held.candles[high].time - held.candles[low].time;
+        position = low + (span > 0 ? (time - held.candles[low].time) / span : 0);
+      }
+    }
+    return held.chart.timeScale().logicalToCoordinate(position);
+  }
+
+  function toDrawings(payload) {
+    var move = function (time) {
+      return shift(time, payload);
+    };
+    return (payload.drawings || []).map(function (layer) {
+      return {
+        group: layer.group,
+        pane: layer.pane || 0,
+        anchor: layer.anchor || "",
+        stats: {},
+        hlines: layer.hlines || [],
+        bgcolors: (layer.bgcolors || []).map(function (item) {
+          return { time: move(item.time), color: item.color };
+        }),
+        fills: (layer.fills || []).map(function (fill) {
+          if (fill.band) return fill;
+          return {
+            points: fill.points.map(function (point) {
+              return point ? { time: move(point.time), a: point.a, b: point.b, color: point.color } : null;
+            }),
+          };
+        }),
+        shapes: (layer.shapes || []).map(function (shape) {
+          var copy = Object.assign({}, shape);
+          copy.points = shape.points.map(function (point) {
+            return { time: move(point.time), color: point.color, price: point.price };
+          });
+          return copy;
+        }),
+        boxes: (layer.boxes || []).map(function (box) {
+          return Object.assign({}, box, { left: move(box.left), right: move(box.right) });
+        }),
+        lines: (layer.lines || []).map(function (line) {
+          return Object.assign({}, line, { x1: move(line.x1), x2: move(line.x2) });
+        }),
+        labels: (layer.labels || []).map(function (label) {
+          return Object.assign({}, label, { x: move(label.x) });
+        }),
+        polylines: (layer.polylines || []).map(function (poly) {
+          return Object.assign({}, poly, {
+            points: poly.points.map(function (point) {
+              return [move(point[0]), point[1]];
+            }),
+          });
+        }),
+      };
+    });
+  }
+
+  function scriptY(layer, price) {
+    return typeof price === "number" ? layer.series.priceToCoordinate(price) : null;
+  }
+
+  // Lapis bawah (di belakang candle): latar, isi antar plot, pita antar hline, isi kotak dan polyline.
+  function drawScriptBack(held, layer, ctx, size) {
+    var stats = { bgcolors: 0, fills: 0, hlines: 0, shapes: 0, boxes: 0, lines: 0, labels: 0, polylines: 0 };
+    layer.stats = stats;
+    var spacing = held.chart.timeScale().options().barSpacing;
+    ctx.save();
+    layer.bgcolors.forEach(function (item) {
+      var x = xOf(held, item.time);
+      if (x === null || x < -spacing || x > size.width + spacing) return;
+      ctx.fillStyle = item.color;
+      ctx.fillRect(x - spacing / 2, 0, spacing, size.height);
+      stats.bgcolors++;
+    });
+    layer.fills.forEach(function (fill) {
+      if (fill.band) {
+        var top = scriptY(layer, fill.band[1]);
+        var bottom = scriptY(layer, fill.band[0]);
+        if (top === null || bottom === null) return;
+        ctx.fillStyle = fill.color;
+        ctx.fillRect(0, Math.min(top, bottom), size.width, Math.abs(bottom - top));
+        stats.fills++;
+        return;
+      }
+      var before = null;
+      var drawn = false;
+      fill.points.forEach(function (point) {
+        if (!point) {
+          before = null;
+          return;
+        }
+        var x = xOf(held, point.time);
+        var ya = scriptY(layer, point.a);
+        var yb = scriptY(layer, point.b);
+        var now = x === null || ya === null || yb === null ? null : { x: x, ya: ya, yb: yb };
+        if (now && before && now.x >= -spacing && before.x <= size.width + spacing) {
+          ctx.fillStyle = point.color;
+          ctx.beginPath();
+          ctx.moveTo(before.x, before.ya);
+          ctx.lineTo(now.x + 0.5, now.ya); // setengah piksel lebih: tanpa celah di antara potongan
+          ctx.lineTo(now.x + 0.5, now.yb);
+          ctx.lineTo(before.x, before.yb);
+          ctx.closePath();
+          ctx.fill();
+          drawn = true;
+        }
+        before = now;
+      });
+      if (drawn) stats.fills++;
+    });
+    layer.boxes.forEach(function (box) {
+      var at = boxGeometry(held, layer, box, size);
+      if (!at) return;
+      ctx.fillStyle = box.bgcolor;
+      ctx.fillRect(at.left, at.top, at.right - at.left, at.bottom - at.top);
+    });
+    layer.polylines.forEach(function (poly) {
+      if (!poly.fill_color) return;
+      if (!polyPath(held, layer, poly, ctx, true)) return;
+      ctx.fillStyle = poly.fill_color;
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function boxGeometry(held, layer, box, size) {
+    var left = xOf(held, box.left);
+    var right = xOf(held, box.right);
+    var top = scriptY(layer, box.top);
+    var bottom = scriptY(layer, box.bottom);
+    if (left === null || right === null || top === null || bottom === null) return null;
+    if (box.extend === "left" || box.extend === "both") left = 0;
+    if (box.extend === "right" || box.extend === "both") right = size.width;
+    if (right < 0 || left > size.width) return null;
+    return { left: left, right: right, top: Math.min(top, bottom), bottom: Math.max(top, bottom) };
+  }
+
+  function polyPath(held, layer, poly, ctx, close) {
+    var points = [];
+    for (var index = 0; index < poly.points.length; index++) {
+      var x = xOf(held, poly.points[index][0]);
+      var y = scriptY(layer, poly.points[index][1]);
+      if (x === null || y === null) return false;
+      points.push([x, y]);
+    }
+    if (points.length < 2) return false;
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    if (poly.curved && points.length > 2) {
+      for (var at = 1; at < points.length - 1; at++) {
+        var midX = (points[at][0] + points[at + 1][0]) / 2;
+        var midY = (points[at][1] + points[at + 1][1]) / 2;
+        ctx.quadraticCurveTo(points[at][0], points[at][1], midX, midY);
+      }
+      ctx.lineTo(points[points.length - 1][0], points[points.length - 1][1]);
+    } else {
+      for (var next = 1; next < points.length; next++) ctx.lineTo(points[next][0], points[next][1]);
+    }
+    if (close || poly.closed) ctx.closePath();
+    return true;
+  }
+
+  function drawShape(ctx, style, x, y, px, color) {
+    var half = px / 2;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.5, px / 5);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    if (style === "triangleup" || style === "triangledown") {
+      var up = style === "triangleup" ? -1 : 1;
+      ctx.moveTo(x, y + up * half);
+      ctx.lineTo(x + half, y - up * half);
+      ctx.lineTo(x - half, y - up * half);
+      ctx.closePath();
+      ctx.fill();
+    } else if (style === "arrowup" || style === "arrowdown") {
+      var dir = style === "arrowup" ? -1 : 1;
+      ctx.moveTo(x, y + dir * half);
+      ctx.lineTo(x + half, y);
+      ctx.lineTo(x + half / 3, y);
+      ctx.lineTo(x + half / 3, y - dir * half);
+      ctx.lineTo(x - half / 3, y - dir * half);
+      ctx.lineTo(x - half / 3, y);
+      ctx.lineTo(x - half, y);
+      ctx.closePath();
+      ctx.fill();
+    } else if (style === "circle") {
+      ctx.arc(x, y, half, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (style === "square") {
+      ctx.fillRect(x - half, y - half, px, px);
+    } else if (style === "diamond") {
+      ctx.moveTo(x, y - half);
+      ctx.lineTo(x + half, y);
+      ctx.lineTo(x, y + half);
+      ctx.lineTo(x - half, y);
+      ctx.closePath();
+      ctx.fill();
+    } else if (style === "cross") {
+      ctx.moveTo(x - half, y);
+      ctx.lineTo(x + half, y);
+      ctx.moveTo(x, y - half);
+      ctx.lineTo(x, y + half);
+      ctx.stroke();
+    } else if (style === "xcross") {
+      ctx.moveTo(x - half, y - half);
+      ctx.lineTo(x + half, y + half);
+      ctx.moveTo(x + half, y - half);
+      ctx.lineTo(x - half, y + half);
+      ctx.stroke();
+    }
+  }
+
+  // Kotak tulisan dengan penunjuk ke titik (x, y). style: label_down, label_up, label_left, label_right,
+  // label_center, none (tulisan saja).
+  function drawTag(ctx, x, y, text, style, fontPx, fill, textColor) {
+    var rows = String(text).split("\n");
+    ctx.font = fontPx + "px sans-serif";
+    var width = 0;
+    rows.forEach(function (row) {
+      width = Math.max(width, ctx.measureText(row).width);
+    });
+    var pad = style === "none" ? 0 : Math.max(3, Math.round(fontPx / 3));
+    var lineHeight = fontPx + 2;
+    var boxW = width + pad * 2;
+    var boxH = rows.length * lineHeight + pad * 2 - 2;
+    var tip = style === "none" || style === "label_center" ? 0 : Math.max(4, Math.round(fontPx / 2.4));
+    var left = x - boxW / 2;
+    var top = y - boxH / 2;
+    if (style === "label_down") top = y - tip - boxH;
+    else if (style === "label_up") top = y + tip;
+    else if (style === "label_left") left = x + tip;
+    else if (style === "label_right") left = x - tip - boxW;
+    if (style !== "none") {
+      ctx.fillStyle = fill;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(left, top, boxW, boxH, 3);
+      else ctx.rect(left, top, boxW, boxH);
+      ctx.fill();
+      if (tip) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        if (style === "label_down") {
+          ctx.lineTo(x - tip, top + boxH - 0.5);
+          ctx.lineTo(x + tip, top + boxH - 0.5);
+        } else if (style === "label_up") {
+          ctx.lineTo(x - tip, top + 0.5);
+          ctx.lineTo(x + tip, top + 0.5);
+        } else if (style === "label_left") {
+          ctx.lineTo(left + 0.5, y - tip);
+          ctx.lineTo(left + 0.5, y + tip);
+        } else {
+          ctx.lineTo(left + boxW - 0.5, y - tip);
+          ctx.lineTo(left + boxW - 0.5, y + tip);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.fillStyle = textColor;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    rows.forEach(function (row, index) {
+      ctx.fillText(row, left + boxW / 2, top + pad + lineHeight * index + lineHeight / 2 - 1);
+    });
+  }
+
+  // Lapis atas (di depan candle): garis mendatar, garis tepi kotak dan tulisannya, garis, polyline, tanda, label.
+  function drawScriptFront(held, layer, ctx, size) {
+    var stats = layer.stats;
+    var spacing = held.chart.timeScale().options().barSpacing;
+    ctx.save();
+    layer.hlines.forEach(function (line) {
+      var y = scriptY(layer, line.price);
+      if (y === null || y < 0 || y > size.height) return;
+      ctx.strokeStyle = line.color;
+      ctx.lineWidth = line.width;
+      setDash(ctx, line.style, line.width);
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(size.width, Math.round(y) + 0.5);
+      ctx.stroke();
+      if (line.title) {
+        ctx.font = "10px sans-serif";
+        ctx.fillStyle = line.color;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(line.title, size.width - 6, y - 2);
+      }
+      stats.hlines++;
+    });
+    layer.boxes.forEach(function (box) {
+      var at = boxGeometry(held, layer, box, size);
+      if (!at) return;
+      ctx.strokeStyle = box.border_color;
+      ctx.lineWidth = box.border_width;
+      setDash(ctx, box.border_style, box.border_width);
+      ctx.strokeRect(at.left, at.top, at.right - at.left, at.bottom - at.top);
+      if (box.text) {
+        var fontPx = TEXT_PX[box.text_size] || 12;
+        ctx.font = fontPx + "px sans-serif";
+        ctx.fillStyle = box.text_color;
+        ctx.textAlign = box.text_halign;
+        ctx.textBaseline = box.text_valign === "center" ? "middle" : box.text_valign;
+        var tx = box.text_halign === "left" ? at.left + 4 : box.text_halign === "right" ? at.right - 4 : (at.left + at.right) / 2;
+        var ty = box.text_valign === "top" ? at.top + 3 : box.text_valign === "bottom" ? at.bottom - 3 : (at.top + at.bottom) / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(at.left, at.top, at.right - at.left, at.bottom - at.top);
+        ctx.clip();
+        ctx.fillText(box.text, tx, ty);
+        ctx.restore();
+      }
+      stats.boxes++;
+    });
+    layer.lines.forEach(function (line) {
+      var x1 = xOf(held, line.x1);
+      var x2 = xOf(held, line.x2);
+      var y1 = scriptY(layer, line.y1);
+      var y2 = scriptY(layer, line.y2);
+      if (x1 === null || x2 === null || y1 === null || y2 === null) return;
+      if (x2 < x1) {
+        var swapX = x1;
+        var swapY = y1;
+        x1 = x2;
+        y1 = y2;
+        x2 = swapX;
+        y2 = swapY;
+      }
+      var slope = x2 === x1 ? 0 : (y2 - y1) / (x2 - x1);
+      if ((line.extend === "left" || line.extend === "both") && x2 !== x1) {
+        y1 = y1 - slope * x1;
+        x1 = 0;
+      }
+      if ((line.extend === "right" || line.extend === "both") && x2 !== x1) {
+        y2 = y2 + slope * (size.width - x2);
+        x2 = size.width;
+      }
+      if (x2 < 0 || x1 > size.width) return;
+      ctx.strokeStyle = line.color;
+      ctx.lineWidth = line.width;
+      setDash(ctx, line.style, line.width);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      stats.lines++;
+    });
+    layer.polylines.forEach(function (poly) {
+      if (!polyPath(held, layer, poly, ctx, false)) return;
+      ctx.strokeStyle = poly.line_color;
+      ctx.lineWidth = poly.line_width;
+      ctx.lineJoin = "round";
+      setDash(ctx, poly.line_style, poly.line_width);
+      ctx.stroke();
+      stats.polylines++;
+    });
+    var stacked = { abovebar: 0, belowbar: 0, top: 0, bottom: 0 };
+    layer.shapes.forEach(function (shape) {
+      var px = SHAPE_PX[shape.size] || 7;
+      var tagged = shape.style === "labelup" || shape.style === "labeldown";
+      var step = (stacked[shape.location] || 0) * (px + 5);
+      if (stacked[shape.location] !== undefined) stacked[shape.location]++;
+      shape.points.forEach(function (point) {
+        var x = xOf(held, point.time);
+        if (x === null || x < -spacing || x > size.width + spacing) return;
+        var bar = held.byTime[point.time];
+        var y = null;
+        var above = true; // tulisan ditaruh di sisi yang menjauhi candle
+        if (shape.location === "abovebar") y = bar ? held.candle.priceToCoordinate(bar.high) - 5 - px / 2 - step : null;
+        else if (shape.location === "belowbar") {
+          y = bar ? held.candle.priceToCoordinate(bar.low) + 5 + px / 2 + step : null;
+          above = false;
+        } else if (shape.location === "top") {
+          y = 6 + px / 2 + step;
+          above = false;
+        } else if (shape.location === "bottom") y = size.height - 6 - px / 2 - step;
+        else y = scriptY(layer, point.price);
+        if (y === null || isNaN(y)) return;
+        if (tagged) {
+          drawTag(ctx, x, y, shape.text || " ", shape.style === "labelup" ? "label_up" : "label_down", TEXT_PX[shape.size] || 10, point.color, shape.textcolor);
+        } else {
+          drawShape(ctx, shape.style, x, y, px, point.color);
+          if (shape.text) {
+            ctx.font = (TEXT_PX[shape.size] || 10) + "px sans-serif";
+            ctx.fillStyle = shape.textcolor;
+            ctx.textAlign = "center";
+            ctx.textBaseline = above ? "bottom" : "top";
+            ctx.fillText(shape.text, x, above ? y - px / 2 - 2 : y + px / 2 + 2);
+          }
+        }
+        stats.shapes++;
+      });
+    });
+    layer.labels.forEach(function (label) {
+      var x = xOf(held, label.x);
+      if (x === null || x < -200 || x > size.width + 200) return;
+      var y;
+      var style = label.style;
+      if (label.yloc === "price") y = scriptY(layer, label.y);
+      else {
+        var bar = held.byTime[label.x];
+        if (!bar) return;
+        y = held.candle.priceToCoordinate(label.yloc === "abovebar" ? bar.high : bar.low);
+        if (y !== null) y += label.yloc === "abovebar" ? -4 : 4;
+      }
+      if (y === null || isNaN(y)) return;
+      drawTag(ctx, x, y, label.text, style, TEXT_PX[label.size] || 12, label.color, label.textcolor);
+      stats.labels++;
+    });
+    ctx.restore();
+  }
+
+  function scriptPrimitive(held, layer) {
+    var views = layered(held, [
+      [
+        function (state, ctx, size) {
+          drawScriptBack(state, layer, ctx, size);
+        },
+        "bottom",
+      ],
+      [
+        function (state, ctx, size) {
+          drawScriptFront(state, layer, ctx, size);
+        },
+        "top",
+      ],
+    ]);
+    return {
+      updateAllViews: function () {},
+      paneViews: function () {
+        return views;
+      },
+    };
+  }
+
+  // Pasang tiap lapis gambar ke seri panelnya: candle untuk panel harga, plot pertama skrip untuk panel sendiri.
+  function attachDrawings(held, payload) {
+    held.drawings = [];
+    toDrawings(payload).forEach(function (layer) {
+      layer.series = layer.pane ? held.overlaySeries[layer.anchor] : held.candle;
+      if (!layer.series) return;
+      layer.series.attachPrimitive(scriptPrimitive(held, layer));
+      held.drawings.push(layer);
+    });
+  }
+
   // ---------------------------------------------------------------- Profil rentang (chart simulasi)
   function redrawRanges(held) {
     if (held.redrawRanges) held.redrawRanges();
@@ -807,6 +1446,7 @@
     var live = dragSpan(held);
     ctx.save();
     held.ranges.forEach(function (range) {
+      if (range.fixed) return; // profil session: tanpa latar, hanya garis batas (lihat drawRangeFrames)
       if (live && live.id === range.id) return; // sedang diseret: digambar sebagai pratinjau di bawah
       var at = rangeEdges(held, range.from, range.to);
       if (!at) return;
@@ -864,7 +1504,20 @@
       if (live && live.id === range.id) return;
       var at = rangeEdges(held, range.from, range.to);
       if (!at) return;
-      var title = "Profil rentang" + (range.prices ? "" : range.stale ? "  menghitung..." : "  tidak ada data");
+      if (range.fixed) {
+        // Profil session: tidak bisa diseret, jadi tanpa pegangan dan batang judul. Cukup garis awal session.
+        ctx.strokeStyle = "rgba(" + RANGE_RGB + ",0.35)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(at.left) + 0.5, 0);
+        ctx.lineTo(Math.round(at.left) + 0.5, size.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        return;
+      }
+      var why = range.reason ? "  tidak digambar: " + range.reason : "  tidak ada data";
+      var title = "Profil rentang" + (range.prices ? "" : range.stale ? "  menghitung..." : why);
       rangeFrame(ctx, size, at, title + "   seret untuk pindah", false);
     });
     if (live) {
@@ -874,9 +1527,141 @@
     ctx.restore();
   }
 
+  // Footprint session: satu tabel Bear | Bull per baris harga untuk seluruh rentang, tepat di kanan rentang.
+  // Gayanya = gaya statis Footprint tab Research: kepekatan mengikuti volume, baris POC kuning, bintang = imbalance.
+  function drawSessionPrint(held, ctx, size, range, stats) {
+    var print = range.fp_session;
+    if (!print || !print.prices || !print.prices.length) return;
+    var edge = rangeEdges(held, range.from, range.to);
+    if (!edge) return;
+    var cell = FP_SESSION_CELL;
+    var x = Math.round(edge.right) + 4;
+    if (x > size.width || x + cell * 2 < 0) return;
+    var series = held.candle;
+    var count = print.prices.length;
+    var top = series.priceToCoordinate(print.prices[count - 1]);
+    var bottom = series.priceToCoordinate(print.prices[0] - print.row_size);
+    if (top === null || bottom === null) return;
+    var most = 0;
+    var i;
+    for (i = 0; i < count; i++) {
+      if (print.buy[i] > most) most = print.buy[i];
+      if (print.sell[i] > most) most = print.sell[i];
+    }
+    if (most <= 0) return;
+    var buyMark = {};
+    var sellMark = {};
+    print.buy_marks.forEach(function (index) {
+      buyMark[index] = true;
+    });
+    print.sell_marks.forEach(function (index) {
+      sellMark[index] = true;
+    });
+    var rowHeight = (bottom - top) / count;
+    var line = rowHeight >= 4 ? 1 : 0;
+    var writes = rowHeight >= FP_TEXT_HEIGHT;
+    var font = Math.max(Math.min(Math.floor(rowHeight) - 2, 11), 8);
+    ctx.fillStyle = "rgba(19,23,34,0.92)"; // latar gelap: tabel tetap terbaca di atas candle sesudah rentang
+    ctx.fillRect(x - 2, top - 16, cell * 2 + 4, bottom - top + (writes ? 32 : 56));
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = DOWN;
+    ctx.fillText("Bear", x + cell / 2, top - 3);
+    ctx.fillStyle = UP;
+    ctx.fillText("Bull", x + cell + cell / 2, top - 3);
+    for (i = 0; i < count; i++) {
+      var y = series.priceToCoordinate(print.prices[i]);
+      var yLow = series.priceToCoordinate(print.prices[i] - print.row_size);
+      if (y === null || yLow === null) continue;
+      var height = Math.max(yLow - y - line, 1);
+      var poc = print.prices[i] === print.poc;
+      var sell = print.sell[i];
+      var buy = print.buy[i];
+      ctx.fillStyle = poc ? "rgba(" + POC_RGB + ",0.8)" : "rgba(229,57,53," + (0.15 + 0.85 * (sell / most)).toFixed(3) + ")";
+      ctx.fillRect(x, y + line, cell - 1, height);
+      ctx.fillStyle = poc ? "rgba(" + POC_RGB + ",0.8)" : "rgba(38,166,154," + (0.15 + 0.85 * (buy / most)).toFixed(3) + ")";
+      ctx.fillRect(x + cell, y + line, cell - 1, height);
+      if (writes) {
+        var middle = y + line + height / 2;
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = poc ? "#000000" : "#ffffff";
+        ctx.font = (sellMark[i] ? "bold " : "") + font + "px sans-serif";
+        ctx.fillText(amount(sell) + (sellMark[i] ? " \u2605" : ""), x + cell / 2, middle);
+        ctx.font = (buyMark[i] ? "bold " : "") + font + "px sans-serif";
+        ctx.fillText(amount(buy) + (buyMark[i] ? " \u2605" : ""), x + cell + cell / 2, middle);
+      } else {
+        // Baris terlalu tipis untuk angka: imbalance ditandai garis terang di tepi luar sel.
+        if (sellMark[i]) {
+          ctx.fillStyle = "#ff8a80";
+          ctx.fillRect(x, y + line, 2, height);
+        }
+        if (buyMark[i]) {
+          ctx.fillStyle = "#69f0ae";
+          ctx.fillRect(x + cell * 2 - 3, y + line, 2, height);
+        }
+      }
+    }
+    ctx.font = "10px sans-serif";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = print.delta >= 0 ? UP : DOWN;
+    ctx.fillText("\u0394 " + (print.delta > 0 ? "+" : "") + amount(print.delta), x + cell, bottom + 3);
+    if (!writes && print.ticks > 0 && rowHeight > 0) {
+      // Baris terlalu tipis untuk angka: sarankan tick per baris yang membuat angkanya muat (cadangan 25%).
+      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      ctx.font = "9px sans-serif";
+      ctx.fillText("angka muncul bila tick", x + cell, bottom + 17);
+      ctx.fillText("session " + niceUp((print.ticks * FP_TEXT_HEIGHT * 1.25) / rowHeight) + " atau lebih", x + cell, bottom + 28);
+    }
+    stats.session++;
+    stats.sessionRowPx = rowHeight;
+    if (writes) stats.sessionText = true;
+  }
+
+  // Footprint profil rentang: per candle (segment) dan seluruh rentang (session). Digambar di depan candle.
+  function drawRangePrints(held, ctx, size) {
+    var scale = held.chart.timeScale();
+    var spacing = scale.options().barSpacing;
+    var stats = {
+      candles: 0,
+      cells: 0,
+      text: false,
+      spacing: spacing,
+      rowPx: 0,
+      lanes: 0,
+      session: 0,
+      sessionText: false,
+      sessionRowPx: 0,
+    };
+    held.rangePrinted = stats;
+    var live = dragSpan(held);
+    var visible = scale.getVisibleLogicalRange();
+    held.ranges.forEach(function (range) {
+      if (!range.prices || range.empty || (live && live.id === range.id)) return;
+      var a = held.index[range.from];
+      var b = held.index[range.to];
+      if (range.printMap && visible && spacing >= FP_MIN_SPACING && a !== undefined && b !== undefined) {
+        var from = Math.max(a, Math.floor(visible.from), 0);
+        var to = Math.min(b, Math.ceil(visible.to), held.candles.length - 1);
+        for (var index = from; index <= to; index++) {
+          var bar = held.candles[index];
+          var print = range.printMap[bar.time];
+          if (!print) continue;
+          var x = scale.timeToCoordinate(bar.time);
+          if (x === null || x < -spacing || x > size.width + spacing) continue;
+          drawPrint(held, ctx, bar, print, x, spacing, stats);
+        }
+      }
+      // Sel footprint menutup profil di belakangnya: jalur delta dan volume digambar ulang di depan.
+      if (printsShown(range, spacing) && drawRange(held, ctx, size, range, spacing, "lanes")) stats.lanes++;
+      drawSessionPrint(held, ctx, size, range, stats);
+    });
+  }
+
   function rangePrimitive(held) {
     var views = layered(held, [
       [drawRangeFill, "bottom"],
+      [drawRangePrints, "top"],
       [drawRangeFrames, "top"],
     ]);
     return {
@@ -924,6 +1709,7 @@
       if (held.tool === "range") return { mode: "new", range: null };
       for (var i = held.ranges.length - 1; i >= 0; i--) {
         var range = held.ranges[i];
+        if (range.fixed) continue; // profil session mengikuti hari, tidak bisa diseret
         var at = rangeEdges(held, range.from, range.to);
         if (!at) continue;
         if (Math.abs(point.x - at.left) <= RANGE_GRIP) return { mode: "left", range: range };
@@ -1057,7 +1843,7 @@
     var held = charts[id];
     var el = document.getElementById(id);
     if (!held || !el || held.el !== el) return "need_full";
-    held.ranges = toProfiles(payload, "ranges");
+    held.ranges = toRanges(payload);
     redrawRanges(held);
     return "ok";
   }
@@ -1232,6 +2018,19 @@
     });
   }
 
+  // Profil rentang dari kiriman Python; footprint per candle dijadikan peta waktu candle (WITA) -> footprint.
+  function toRanges(payload) {
+    return toProfiles(payload, "ranges").map(function (range) {
+      if (range.prints && range.prints.length) {
+        range.printMap = {};
+        range.prints.forEach(function (print) {
+          range.printMap[shift(print.time, payload)] = print;
+        });
+      }
+      return range;
+    });
+  }
+
   function toProfiles(payload, name) {
     return (payload[name || "profiles"] || []).map(function (day) {
       var copy = {};
@@ -1293,6 +2092,8 @@
       ranges: [],
       trades: [],
       overlays: [],
+      overlaySeries: {}, // id garis indikator -> serinya (tempat gambar skrip berpanel sendiri menempel)
+      drawings: [],
       focus: null,
       tool: tools[id] || "",
       drag: null,
@@ -1342,19 +2143,38 @@
       );
     }
     (payload.overlays || []).forEach(function (line) {
-      var series = chart.addSeries(
-        L.LineSeries,
-        {
-          color: line.color,
-          lineWidth: line.width || 2,
-          lineStyle: line.dashed ? 2 : 0,
-          priceLineVisible: false,
-          lastValueVisible: !!line.pane, // di panel harga label nilai terakhir menumpuk di sumbu; cukup di keterangan
-          crosshairMarkerVisible: false,
-          title: line.title || "",
-        },
-        line.pane || 0
-      );
+      // Gaya plot (kit indikator): line, stepline, circles -> seri garis; histogram, columns -> batang; area.
+      var style = line.style || "line";
+      var common = {
+        priceLineVisible: false,
+        lastValueVisible: !!line.pane, // di panel harga label nilai terakhir menumpuk di sumbu; cukup di keterangan
+        crosshairMarkerVisible: false,
+        title: line.title || "",
+      };
+      var kind = L.LineSeries;
+      if (style === "histogram" || style === "columns") {
+        kind = L.HistogramSeries;
+        common.color = line.color;
+        common.base = line.base || 0;
+      } else if (style === "area") {
+        kind = L.AreaSeries;
+        common.lineColor = line.color;
+        common.topColor = fade(line.color, 0.35);
+        common.bottomColor = fade(line.color, 0.03);
+        common.lineWidth = line.width || 2;
+      } else {
+        common.color = line.color;
+        common.lineWidth = line.width || 2;
+        common.lineStyle = line.line_style === "dotted" ? 1 : line.line_style === "dashed" || line.dashed ? 2 : 0;
+        common.lineType = style === "stepline" ? 1 : 0;
+        if (style === "circles") {
+          common.lineVisible = false;
+          common.pointMarkersVisible = true;
+          common.pointMarkersRadius = (line.width || 2) + 1;
+        }
+      }
+      var series = chart.addSeries(kind, common, line.pane || 0);
+      held.overlaySeries[line.id] = series;
       (line.levels || []).forEach(function (level) {
         series.createPriceLine({
           price: level.price,
@@ -1370,7 +2190,13 @@
         var time = shift(point.time, payload);
         if (point.value === undefined || point.value === null) return { time: time };
         values[time] = point.value;
-        return { time: time, value: point.value };
+        var row = { time: time, value: point.value };
+        if (point.color && style === "area") {
+          row.lineColor = point.color;
+          row.topColor = fade(point.color, 0.35);
+          row.bottomColor = fade(point.color, 0.03);
+        } else if (point.color) row.color = point.color;
+        return row;
       });
       series.setData(rows);
       held.overlays.push({ id: line.id, group: line.group, name: line.name || "", pane: line.pane || 0, values: values });
@@ -1378,8 +2204,11 @@
     var panes = chart.panes();
     // Tiga panel atau kurang: pembagian lama (halaman Execution). Lebih banyak (chart simulasi): dibagi rata.
     var share = panes.length > 3 ? 0.5 / (panes.length - 1) : panes.length > 2 ? 0.18 : 0.24;
-    for (var index = 1; index < panes.length; index++) {
-      panes[index].setHeight(Math.round(el.clientHeight * share));
+    // Tinggi diatur lewat perbandingan (stretch factor), bukan setHeight berurutan: setHeight pada panel kedua
+    // ikut menggeser panel pertama, sehingga dengan dua panel bawah salah satunya tinggal segaris tipis.
+    if (panes.length > 1) {
+      panes[0].setStretchFactor(1 - share * (panes.length - 1));
+      for (var index = 1; index < panes.length; index++) panes[index].setStretchFactor(share);
     }
     if (options.vp || options.tpo || options.ranges) candle.attachPrimitive(profilePrimitive(held));
     if (options.trades) candle.attachPrimitive(tradesPrimitive(held));
@@ -1387,6 +2216,7 @@
       candle.attachPrimitive(rangePrimitive(held));
       installRangeTool(held);
     }
+    attachDrawings(held, payload); // gambar skrip indikator: di atas profil, di bawah area posisi
     candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
@@ -1519,7 +2349,7 @@
       held.index[bar.time] = position;
     });
     held.profiles = toProfiles(payload);
-    held.ranges = toProfiles(payload, "ranges");
+    held.ranges = toRanges(payload);
     held.trades = toTrades(payload);
     held.focus = payload.focus === undefined ? null : payload.focus;
     addFootprints(held, payload.footprints, payload);
@@ -1672,6 +2502,9 @@
       overlays: held.overlays.map(function (line) {
         return { id: line.id, group: line.group, pane: line.pane, points: Object.keys(line.values).length };
       }),
+      drawings: held.drawings.map(function (layer) {
+        return { group: layer.group, pane: layer.pane, drawn: layer.stats };
+      }),
       trades: held.trades.length,
       tradesDrawn: held.tradesDrawn,
       focus: held.focus,
@@ -1679,9 +2512,13 @@
         var at = rangeEdges(held, range.from, range.to);
         return {
           id: range.id,
+          fixed: !!range.fixed,
           from: range.from - held.tzOffset,
           to: range.to - held.tzOffset,
           rows: range.prices ? range.prices.length : 0,
+          reason: range.reason || "",
+          prints: range.prints ? range.prints.length : 0,
+          session: range.fp_session ? range.fp_session.prices.length : 0,
           left: at ? at.left : null,
           right: at ? at.right : null,
         };
@@ -1689,10 +2526,14 @@
       tool: held.tool,
       hover: held.hoverMode || "",
       paneHeight: held.chart.panes().length ? held.chart.panes()[0].getHeight() : null,
+      paneHeights: held.chart.panes().map(function (pane) {
+        return pane.getHeight();
+      }),
       lastProfile: held.profiles.length ? held.profiles[held.profiles.length - 1] : null,
       drawn: held.drawn,
       footprints: Object.keys(held.footprints).length,
       printed: held.printed,
+      rangePrinted: held.rangePrinted || null,
       spacing: held.chart.timeScale().options().barSpacing,
     };
   }

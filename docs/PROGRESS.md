@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 31 Des 2026 dini hari (Risk: batang sebaran Monte Carlo; Strategy: sub-tab Simulasi dengan indikator dan profil rentang).
+Pembaruan terakhir: 31 Des 2026 pagi (kit skrip indikator gaya Pine untuk chart Simulasi, beserta manualnya).
 
 ## Status milestone
 
@@ -1956,6 +1956,276 @@ Cabang `feat/strategy-sim-chart`, di atas `main` @ `fab7295` dan sudah memuat ca
   riset (pengujian baru, perlu pra-registrasi), bukan tampilan.
 - Pilihan indikator tidak disimpan: hilang saat halaman dimuat ulang. Belum ada "setting bernama" untuk chart ini.
 
+## Live engine: order dikirim saat candle mulai (31 Des 2026 pagi)
+
+Cabang `fix/order-at-open`. Jawaban pemilik 06.08 WITA: "perbaiki sekarang" untuk order bursa yang telat
+sekitar satu menit (terukur 61 detik di sesi `tn2`).
+
+### Sebab
+
+Engine mengeksekusi keputusan di harga BUKA candle dasar berikutnya, tetapi baru dipanggil saat candle itu
+TUTUP. Akun paper tidak terpengaruh (harga bukanya sama saja), tetapi order ke bursa baru berangkat satu
+candle dasar kemudian, di harga yang sudah bergeser.
+
+### Perbaikan
+
+- `stream.py`: `KlineStream.updates()` mengabarkan dua hal: candle tutup (`UPDATE_CLOSED`, sama dengan isi
+  `bars()`), dan candle baru mulai (`UPDATE_OPENED`), sekali per candle, begitu pesan pertamanya datang.
+  `bars()` tidak berubah isinya.
+- `engine.py`: `LiveEngine.on_open(open_time, open_price)` mengerjakan langkah 1 (eksekusi keputusan yang
+  menunggu) saat candle mulai. `on_bar` untuk candle yang sama lalu hanya mengerjakan stop, take profit,
+  ekuitas, dan sinyal. Replay dan parity tidak memanggil `on_open`; jalurnya tidak berubah.
+- `cli.py`: putaran sesi memanggil `on_open` untuk kabar awal candle, menyimpan keadaan, lalu meneruskan
+  order ke cermin testnet.
+- `journal.py`: `restore` menerima trade yang ditutup `on_open` (waktu keluarnya tepat di awal candle
+  berikutnya) hanya bila `state.json` sudah mencatat awal candle itu.
+
+### Tanpa look-ahead
+
+Dari candle yang belum tutup hanya `open_time` dan `open` yang dibaca. Harga buka sudah pasti saat candle
+mulai. High, low, close, dan volume candle berjalan tidak pernah sampai ke engine. Sumber: dokumentasi resmi
+Binance USD-M Futures, Kline/Candlestick Streams (dicek 31 Des 2026): pembaruan candle berjalan dikirim tiap
+250 milidetik bila ada, dengan `o` = harga buka dan `x` = candle sudah tutup atau belum.
+
+### Tes
+
+- 36 tes baru di `test_order_at_open.py`, tanpa jaringan.
+- Paritas: 10 skenario acak yang sama dengan tes paritas lama dijalankan dengan `on_open`; trade, kurva
+  ekuitas, dan keadaan engine sama persis dengan backtest dan dengan jalur tanpa `on_open`.
+- Sesi testnet dari ujung ke ujung dengan bursa tiruan: saat order masuk berangkat, pesan terakhir dari
+  stream adalah AWAL candle masuk. Tanpa kabar awal candle (pembanding), pesan terakhirnya TUTUP candle itu.
+  Trade akun paper dan jurnalnya sama di kedua cara.
+- Mati di antara `on_open` dan `on_bar` lalu `--resume`: tidak masuk dua kali, trade tidak hilang, baris
+  trade yatim dibuang.
+
+### Batasan
+
+- **Belum diukur di Demo Trading.** Sandbox tidak bisa menjangkau Binance (HTTP 451). Selisih waktu yang
+  sebenarnya baru diketahui dari sesi testnet berikutnya di Mac pemilik (bandingkan `time` baris `intent`
+  di `orders.jsonl` dengan `event_time`).
+- Keluar karena stop atau take profit di akun PAPER tetap dinilai saat candle tutup. Di bursa, order stop
+  dan take profit terpicu sendiri.
+- Bila harga buka di pesan pertama berbeda dari harga buka candle tutupnya (tidak diharapkan), jurnal
+  mencatat `open_mismatch`; harga yang dipakai tidak dikoreksi.
+- Bukan pengujian strategi: hitungan pengujian tetap 2.646. Holdout tidak dibuka. Tidak ada order sungguhan.
+
+## Kit skrip indikator gaya Pine (31 Des 2026 pagi)
+
+Cabang `feat/indicator-kit`, ditumpuk di atas `fix/order-at-open` (PR #46). Permintaan pemilik 06.23 sampai 06.25
+WITA: manual membuat indikator seperti Pine Script v6 di `batch.py`, pembantu `barstate`, `timeframe.change`,
+manual dan pembantu gambar (plot, box, line, fill dua plot, polyline, label), dan pembantu lain yang diperlukan.
+
+### Yang selesai
+
+- Paket baru `_1_data_n_research/features/kit/` (murni, tanpa Reflex dan Plotly):
+  - `ta` (22 fungsi): `sma, ema, rma, wma, stdev, highest, lowest, atr, tr, rsi, roc, change, cum, crossover,
+    crossunder, cross, barssince, valuewhen, pivothigh, pivotlow, na, nz`. `ta.rsi`, `ta.atr`, dan `ta.stdev(...,
+    biased=False)` memakai rumus yang SAMA dengan `incremental/batch.py` (inti angkanya dipindah ke
+    `kit/_numeric.py` dan `batch.py` mengimpornya; hasil `batch.*` tidak berubah, tes paritas lama tetap lulus).
+  - `timeframe` (10): `change, period_id, htf, in_minutes, of, time, time_close, hour, minute, dayofweek`. Menerima
+    menit bebas (15, 45, 240) atau `"D"`, `"W"`, `"M"`. Hari mulai 08.00 WITA; jam dan nama hari dalam WITA.
+  - `barstate` (7): `isfirst, islast, isconfirmed, isrealtime, ishistory, isnew, islastconfirmedhistory`.
+  - `color` (warna bernama, `color.new(warna, transparansi)`, `color.rgb`, `color.where(kondisi, ya, tidak)`).
+  - `inputs.int/float/bool`: isian di panel setting, dengan batas dan keterangan.
+  - `@indicator(...)` dan objek skrip `s`: data (`s.open/high/low/close/volume/time/bar_index/inputs`) dan sembilan
+    perintah gambar `s.plot, s.hline, s.fill, s.bgcolor, s.plotshape, s.box, s.line, s.label, s.polyline`.
+    Gaya ditulis sebagai kata biasa (`style="stepline"`); kata yang salah ditolak dengan pesan yang menyebut
+    pilihan yang sah.
+  - `examples.py`: lima skrip contoh (kotak hari, kanal dan tanda potong, zigzag pivot, MACD, RSI berpita).
+  - `manual.py`: membangkitkan `docs/INDICATOR_MANUAL.md` (1.911 baris, 56 entri) dari docstring. Tiap entri
+    berisi kegunaan, isian, keluaran, contoh yang bisa dijalankan, catatan, dan padanan Pine-nya.
+- `incremental/batch.py`: docstring berisi manual ringkas; `barstate, color, indicator, inputs, ta, timeframe`
+  sudah diimpor di sana; ada bagian "INDIKATOR BUATANMU" tempat pemilik menulis skrip. Skrip juga boleh ditaruh
+  di berkas baru di `features/custom/` (dimuat otomatis; berkas yang rusak hanya dicatat sebagai peringatan).
+- Chart Simulasi: skrip masuk daftar Indikator di kelompok baru "Skrip" (`chart_indicators.sync_scripts`), isiannya
+  tampil di panel setting yang sama, dan `sim_view.build` mengirim plot (gaya garis, tangga, batang, area, titik;
+  warna per candle) serta gambar (`payload["drawings"]`). `assets/numora_live_chart.js` menggambarnya. Skrip yang
+  gagal tidak mematikan chart: baris indikatornya menulis sebabnya.
+- Bug lama yang ketemu saat cek browser dan diperbaiki: dengan dua panel bawah (mis. ATR + RSI), panel pertama
+  menyusut menjadi sekitar 26 piksel karena `setHeight` dipanggil berurutan. Sekarang tinggi diatur dengan
+  perbandingan (`setStretchFactor`); dua panel bawah masing-masing 109 dan 110 piksel. Halaman Execution dicek
+  ulang: tiga panel 312, 88, 88 piksel, tampil seperti sebelumnya.
+
+### Yang dicek
+
+- Tes baru: 80 di `tests/test_indicator_kit.py` (rumus `ta` terhadap `batch` dan hitungan tangan, tanpa
+  look-ahead untuk tiap fungsi `ta` dan tiap skrip contoh, `barstate`, `timeframe`, `color`, `inputs`, pesan
+  galat, batas 500 objek, manual sinkron dan contohnya bisa dijalankan, berkas di `features/custom/` terdaftar),
+  1 di `test_chart_indicators.py`, 2 di `test_sim_view.py`.
+- Browser (sandbox, catatan T000023, 300 candle 1 jam): kelima contoh dipasang lewat tombol Indikator.
+  `NumoraLive.inspect` melaporkan yang tergambar: kotak hari 13 kotak, 13 garis, 14 label, 96 latar; kanal 1 isi
+  dan 38 tanda; zigzag 33 label dan 1 polyline; MACD 1 garis mendatar dan 3 plot di panel sendiri; RSI 1 isi, 3
+  garis mendatar, 14 tanda, 35 latar di panel sendiri.
+
+### Batasan dan yang belum
+
+- Hanya chart Simulasi. Chart live Execution belum menggambar skrip.
+- Skrip hanya untuk DILIHAT. Backtest, engine live, dan test tracker tidak membacanya; memasang indikator bukan
+  pengujian dan hitungan pengujian tetap 2.646.
+- Skrip dijalankan sekali untuk seluruh tabel candle (vektor), bukan per candle seperti Pine. Akibatnya
+  `barstate.isconfirmed` di data arsip selalu benar, dan `var` Pine diganti `cumsum`, `ffill`, atau `groupby`.
+- Belum ada: `barcolor`, `plotchar`, `plotcandle`, `table`, `linefill`, tooltip label, `input.string/color/source`,
+  menghapus atau mengubah objek gambar sesudah dibuat, alat gambar dengan mouse, dan `request.security` ke simbol
+  lain (yang ada: `timeframe.htf` untuk timeframe lebih besar dari simbol yang sama).
+- Maksimum 500 objek per jenis (box, line, label, polyline) dan 64 plot per skrip; lebih dari itu ditolak dengan
+  pesan. Di Pine batas bawaan 50 dan objek tertua dibuang diam-diam.
+- Tanda `plotshape` dan label digambar di kanvas chart, jadi tidak ikut terbawa bila chart diekspor oleh pustaka.
+
+## Profil rentang: tata letak Research dan footprint (31 Des 2026 pagi)
+
+Cabang `feat/range-profile-research`, ditumpuk di atas `feat/indicator-kit` (PR #47). Permintaan pemilik 07.46
+WITA: profil rentang "tidak kebaca" untuk rentang panjang; batang kanan volume total, batang kiri delta, sama
+seperti di Research; tambah footprint segment dan session.
+
+### Sebab "tidak kebaca"
+
+Bukan jumlah candle. Satu profil dibatasi 800 baris harga; rentang panjang dengan tick kecil (mis. 21 Feb sampai
+14 Mar 2021 dengan 200 tick) melebihi batas itu, `range_profile` melempar `ProfileError`, dan layar hanya
+menggambar kotak kosong tanpa sebab. Batas kedua: rentang paling panjang 31 hari.
+
+### Yang selesai
+
+- `live_profile.fit_ticks`: kelipatan tick terkecil yang membuat rentang muat di 800 baris. `range_profile(...,
+  fit_rows=True)` memakainya; hasil memuat `ticks_per_row` yang dipakai dan `ticks_asked`. Legenda menulis
+  "dipakai N tick per baris (diminta M: ...)".
+- `MAX_RANGE_DAYS` 31 menjadi 92. Potongan 24 jam profil rentang disimpan di cache memori, jadi menggeser atau
+  mengubah setting rentang yang sama tidak menghitung ulang. Terukur di sandbox: 21 hari sekitar 4,5 detik
+  pertama kali lalu 0,07 detik; 83 hari sekitar 12,6 detik pertama kali.
+- Rentang yang gagal dihitung dikirim dengan `reason`, dan pita rentang menulis "tidak digambar: sebabnya".
+- Tata letak Research di `numora_live_chart.js` (`drawRange`): satu sumbu, delta di kiri (hijau/merah), volume
+  total di kanan (abu-abu, value area lebih terang, POC kuning), TPO di sisi kanan rentang, garis POC/VAH/VAL
+  dengan warna Research. Profil harian (`drawDay`) dan footprint aggTrades Execution tidak diubah.
+- Footprint profil rentang, dua saklar baru di kelompok "Footprint":
+  - **segment**: `live_profile.range_footprints` memanggil `Segmented_TPO` satu kali dengan `minutes` = timeframe
+    chart, lalu `footprint_rows` menyusun Bull/Bear per baris, POC, delta, dan imbalance diagonal
+    (`features/footprint.diagonal_imbalance`, rumus yang sama dengan Research). Digambar dengan `drawPrint` yang
+    sudah ada. Paling banyak 300 candle per rentang dan 400 baris per candle.
+  - **session**: satu footprint untuk seluruh rentang di kanan rentang, dengan tick sendiri.
+- `ParamSpec.group` dan kunci `head` di `edit_fields`: panel setting profil rentang terbagi "Profil" dan
+  "Footprint" dengan judul kelompok, seperti panel setting di Research.
+
+### Test
+
+- `test_live_profile.py` (+7): `fit_ticks`, rentang yang dulu ditolak kini muat, cache potongan, `footprint_rows`,
+  `range_footprints` sama dengan `Segmented_TPO` langsung, masukan buruk dan candle yang dilewati.
+- `test_sim_view.py` (+4): tick diperbesar dan ditulis di legenda, footprint segment dan session (jumlah volume
+  sama dengan candle dan dengan profil), rentang lebih dari 300 candle menulis sebabnya, judul kelompok isian.
+- Cek browser (Chromium sandbox, catatan T000023, candle arsip): rentang 951 candle (40 hari) terbaca dengan 400
+  tick; delta kiri dan volume kanan; TPO di kanan; footprint session dengan angka (tick 5000); footprint segment
+  dengan angka saat candle 68 piksel; halaman Execution (sesi demo) tetap menggambar profil harian.
+
+### Batasan dan yang belum
+
+- Bull dan Bear di footprint ini adalah ARAH candle 1 menit, bukan sisi agresor, sama dengan sumber "candle" di
+  Research. Footprint dari tiap transaksi (aggTrades) tidak ada di Simulasi karena datanya hanya beberapa hari.
+- Footprint segment hanya untuk rentang sampai 300 candle chart dan baru terlihat saat candle selebar 14 piksel
+  atau lebih.
+- Cache potongan hanya di memori (400 potong); hilang saat aplikasi dimulai ulang. Belum disimpan ke parquet.
+- Bukan pengujian: tidak ada strategi yang dijalankan, tracker tidak ditulis, hitungan tetap 2.646, holdout tidak
+  dibaca.
+
+## Simulasi: navigator tanggal milik Research (31 Des 2026 pagi)
+
+Cabang `feat/sim-date-navigator`, ditumpuk di atas `feat/range-profile-research` (PR #48). Permintaan pemilik
+08.27 sampai 08.35 WITA: "bisa ngga yang simulasi dibuat seperti research? tapi chartnya tetap light weigh?",
+"aku bisa pilih tanggal kayak research juga", "navigatornya pakai floating glass di research itu, aku bisa pilih
+bulan tanggal tahun", "chartnya plotly gapapa yang navigator", "langsung ambil aja ... tujuan ku agar mudah di
+navigas aja", lalu arah besarnya: "intinya apa yang bisa dilakukan pada research harus bisa dilakukan oleh
+simulasi namun chart tampilan simulasi menggunakan light weigh".
+
+### Yang selesai
+
+- Drawer kaca Research DIPINDAH apa adanya ke `research_cmp/date_navigator.py` (Move, Don't Rewrite; nilai gaya
+  kaca tidak diubah) dan dipakai dua halaman: `Tab_Research` dan sub-tab Simulasi.
+- Kait `on_pick` opsional di `date_navigator`, `Monthly_Chart`, `research_calendar`: kejadian tambahan sesudah
+  pilihan tanggal berubah. Tanpa `on_pick`, perilaku Research sama seperti sebelumnya.
+- `sim_view.days_window` dan `build(window=...)`: chart dibuka untuk rentang tanggal (08.00 WITA tanggal paling
+  awal sampai 08.00 WITA sesudah tanggal paling akhir), dipotong ke data catatan, ke awal holdout, dan ke 2000
+  candle. Kartu trade pindah ke trade pertama di rentang itu.
+- `Sim_State.open_days`: membaca `Chart_State.Selected_Days`. Tombol Tampilkan, panah trade, Cari, baris tabel,
+  dan ganti catatan kembali ke mode satu trade.
+- `Chart_State.Figures_Paused` (`pause_figures`, `resume_figures`): selama navigator dipakai di Simulasi, chart
+  session, per jam, dan per menit Research tidak dihitung.
+- `CalendarViewState.restore_view` di `on_load` Research: bulan yang terakhir dipilih di navigator dipakai lagi.
+
+### Yang ditemukan saat cek browser
+
+- Tanpa jeda, tiap klik tanggal di Simulasi menunggu sekitar 11 detik (satu sampai tiga tanggal terpilih, data
+  Januari 2021 tanpa aggTrades), karena `Session_Figures` Research ikut dihitung walau tidak tampil. Dengan jeda:
+  1,6 sampai 3,2 detik per klik tanggal, 5,5 detik untuk klik candle di chart bulanan (diukur di sandbox).
+- Navigator dulu mencentang tanggal 1 secara otomatis saat bulan pertama dimuat. Di Simulasi itu membuat klik
+  tanggal 15 membuka tanggal 1 sampai 15. Sekarang centang otomatis itu hanya terjadi di Research.
+- Sudah ada di `main` sebelum PR ini: `on_load` Research selalu memuat bulan dari empat minggu lalu, sedangkan
+  label navigator tetap di bulan yang terakhir dipilih, sehingga keduanya bisa berbeda sesudah pindah halaman.
+  Diperbaiki dengan `restore_view`; navigator yang belum disentuh tetap seperti semula.
+- Dicek di browser: Simulasi (pilih 2021, Maret, klik 15, 18, lepas 15; klik candle 10 Maret; Juni 2026 ditolak
+  dengan pesan "di luar data catatan"), lalu Research (chart session sudah di tanggal yang sama, navigator
+  menunjuk bulan yang sama dan tanggalnya tercentang; memilih tanggal di sana tetap menggambar chart session).
+
+### Batasan yang masih ada
+
+- Pesan tolak muncul di atas chart, jadi bisa tertutup drawer selama drawer terbuka.
+- Navigator awalnya menunjuk bulan berjalan, yang di luar data catatan; pemilik memilih tahun dan bulan dulu.
+- Timeframe chart Simulasi masih milik catatan, belum bebas dalam menit (dikerjakan di bagian berikutnya).
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
+
+## Simulasi: timeframe bebas dan profil session (31 Des 2026 siang)
+
+Cabang `feat/sim-free-timeframe`, ditumpuk di atas `feat/sim-date-navigator` (PR #49). Langkah 1 dari daftar
+"Simulasi setara Research"; pemilik menjawab "setuju" pukul 10.01 WITA.
+
+### Yang selesai
+
+- `sim_view.build(timeframe=...)`: timeframe chart bebas 1 sampai 1440 menit (`MAX_TIMEFRAME`). Candle, indikator,
+  skrip kit, kotak trade, dan profil mengikuti timeframe chart. Trade arsip tidak dihitung ulang.
+- Garis strategi tetap dihitung di timeframe catatan. Bila timeframe chart membagi habis timeframe catatan,
+  nilainya direntang ke candle chart (`_spread`); bila tidak, tidak digambar dan legenda menulis sebabnya. Jam
+  yang belum selesai di tepi kanan layar tidak diberi nilai.
+- `bars_limit(minutes)`: batas candle mengikuti timeframe, karena yang dibatasi candle 1 menit yang dibaca
+  (`MAX_SPAN_MINUTES` = 2000 x 60 menit, sekitar 83 hari). Isian di atas batas dikecilkan dan dicatat.
+- Indikator baru `session` (`KIND_SESSION`, "Profil session (tata letak Research)"): profil tiap session di layar
+  dengan hitungan profil rentang (`_profile_body`, dipakai bersama `_range_profile`): volume kanan, delta kiri,
+  TPO, garis level, footprint segment dan session. Paling banyak 31 session terakhir; session di tepi kanan
+  layar berhenti di candle terakhir yang terlihat. Menjadi indikator bawaan menggantikan "Volume Profile harian"
+  (yang lama tetap ada di daftar).
+- `numora_live_chart.js`: entri `ranges` bertanda `fixed` tidak punya latar, pegangan, atau batang judul, dan
+  tidak bisa diseret; cukup garis putus-putus di awal session.
+- `Sim_State`: kotak "Timeframe (menit)" (`Timeframe_Text`, `_tf`; 0 = ikut catatan), label batas jumlah candle
+  (`Bars_Max`). Mengganti timeframe saja saat chart dibuka dari navigator tanggal tetap di tanggal itu.
+
+### Yang diukur dan dicek di browser
+
+- Sandbox, catatan T000023, 300 candle: timeframe 15, 45, 1 menit sekitar 3 detik dari tombol sampai chart
+  berganti; 240 menit sekitar 11 detik dan 1440 menit sekitar 14 detik pada pembukaan pertama (31 session dan 50
+  sampai 83 hari candle 1 menit; hitungan ulang di Python 0,35 detik sesudah tersimpan sementara).
+- Dicek: timeframe 15, 45, 1, 240, 1440; isian 0 ditolak dengan pesan; navigator tanggal (15 Maret 2024) lalu
+  timeframe 5 menit tetap di tanggal itu (288 candle); TPO, footprint segment, dan footprint session dinyalakan
+  dari setting profil session; profil rentang diseret bersamaan dengan profil session; halaman Execution tetap
+  menggambar profil hariannya.
+
+### Batasan
+
+- Delta dan footprint dari arah candle 1 menit, bukan dari transaksi (aggTrades); layar dan dokumen menyebutnya.
+- Garis strategi tidak ada di timeframe yang tidak membagi habis timeframe catatan (45, 7, 240 untuk catatan 60).
+- Profil session sangat sempit di timeframe besar (240 menit = 6 candle per session; 1440 menit = 1 candle).
+- Teks bantuan di panel setting profil session masih memakai kata "rentang" (isiannya dipakai bersama profil
+  rentang).
+- Profil rentang yang diseret di satu timeframe bisa bergeser kurang dari satu candle saat timeframe diganti.
+- Bukan pengujian: hitungan tetap 2.646, holdout tidak dibaca, tracker tidak ditulis.
+
+### Simulasi setara Research: yang belum
+
+Arah dari pemilik: semua yang bisa dilakukan di Research harus bisa di Simulasi, dengan chart lightweight. Selisih
+yang tersisa, diurutkan dari yang paling terasa; masing-masing PR sendiri dan menunggu persetujuan pemilik:
+
+1. SELESAI di PR #50 (timeframe bebas dan profil session, lihat bagian di atas).
+2. Panel setting gaya Research (maks 6 kartu: Footprint, TPO, Volume Profile, Delta, CVD, Umum) dan setting
+   bernama. TPO, VP, Delta VP, dan Footprint memakai setting Research apa adanya.
+3. Footprint per candle dan CVD dari transaksi (aggTrades) untuk tanggal yang datanya ada; di luar itu tetap dari
+   candle 1 menit dan layar menuliskannya. Zona imbalance dan garis developing (POC, VA, median).
+4. Chart per jam dan per menit Research: di lightweight ini cukup zoom dan ganti timeframe, jadi diputuskan
+   bersama pemilik apakah masih perlu panel terpisah.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2073,6 +2343,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   Hitungan tetap 2.646. Holdout tidak dibuka.
 - Strategy: sub-tab Simulasi (31 Des 2026 dini hari): menggambar trade arsip dan indikator, bukan pengujian.
   Hitungan tetap 2.646. Holdout tidak dibuka; catatan dan candle di holdout tidak dibaca oleh sub-tab ini.
+- Kit skrip indikator (31 Des 2026 pagi): skrip hanya menggambar di chart Simulasi, bukan pengujian. Tidak ada
+  strategi yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka.
 
 ## Keputusan
 
@@ -2371,3 +2643,35 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    satu): alat gambar (garis, kotak) di chart Simulasi; menyimpan pilihan indikator sebagai setting bernama;
    atau kembali ke jalur testnet (hasil `tn2`, order bursa yang telat sekitar satu menit). Masih terbuka: (av),
    (au), (an), (af).
+31. Order saat candle mulai (31 Des 2026 pagi): pemilik me-merge PR ini, menarik `main`, lalu menjalankan sesi
+   testnet baru dan mengirim `orders.jsonl`-nya supaya selisih waktu order yang sebenarnya bisa dicatat.
+   Jawaban pemilik pagi ini juga menetapkan dua pekerjaan berikutnya, masing-masing PR sendiri: (a) stop dan
+   take profit di chart Execution bisa diseret dan BENAR-BENAR mengubah stop sesi (jawaban (av)); (b) pilihan
+   indikator di Strategy > Simulasi disimpan sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint
+   yang dibiarkan seperti di Research. Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+32. Kit skrip indikator (31 Des 2026 pagi): pemilik me-merge PR #46 dulu, lalu PR ini, menarik `main`, dan
+   mencoba menulis satu indikator sendiri (salin contoh dari `features/kit/examples.py` ke berkas baru di
+   `features/custom/`, jalankan ulang aplikasi, pasang dari kelompok "Skrip"). Antrean yang belum dikerjakan,
+   masing-masing PR sendiri: (a) stop dan take profit di chart Execution bisa diseret dan benar-benar mengubah
+   stop sesi; (b) pilihan indikator Simulasi disimpan sebagai setting bernama, kecuali TPO, VP, Delta VP, dan
+   Footprint. Pemberitahuan Reflex 0.12.1.post1: DITUNDA; versi tetap 0.9.11 sampai ada PR naik versi tersendiri
+   dengan gerbang penuh dan cek browser semua halaman (0.10 dan 0.12 memuat perubahan yang merusak di state dan
+   background task). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+33. Profil rentang tata letak Research dan footprint (31 Des 2026 pagi): pemilik me-merge PR #46, PR #47, lalu PR
+   ini, menarik `main`, dan mencoba di Strategy > Simulasi: seret rentang panjang (lebih dari sebulan), buka
+   gerigi, nyalakan Footprint segment dan session. Antrean tetap: (a) seret stop/TP di chart Execution
+   benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi sebagai setting bernama, kecuali TPO, VP,
+   Delta VP, dan Footprint. Bila rentang 3 bulan terasa lambat tiap kali aplikasi dimulai ulang, potongan 24 jam
+   bisa disimpan ke parquet (belum dikerjakan). Masih terbuka: (au), (an), (af), hasil akhir `tn2`.
+34. Navigator tanggal di Simulasi (31 Des 2026 pagi): pemilik me-merge PR #46, #47, #48, lalu PR ini, menarik
+   `main`, dan mencoba di Strategy > Simulasi: klik tab kaca di tepi bawah, pilih tahun, bulan, tanggal. Arah
+   berikutnya dari pemilik: Simulasi setara Research dengan chart lightweight; urutan usulan ada di bagian
+   "Simulasi setara Research: yang belum" (mulai dari timeframe bebas dalam menit dan profil per session). Antrean
+   lama tetap: (a) seret stop/TP di chart Execution benar-benar mengubah stop sesi; (b) pilihan indikator Simulasi
+   sebagai setting bernama, kecuali TPO, VP, Delta VP, dan Footprint. Masih terbuka: (au), (an), (af), hasil akhir
+   `tn2`.
+35. Timeframe bebas dan profil session di Simulasi (31 Des 2026 siang): pemilik me-merge PR #46, #47, #48, #49,
+   lalu PR ini, menarik `main`, dan mencoba di Strategy > Simulasi: isi "Timeframe (menit)" (mis. 15) lalu
+   Tampilkan; buka setting "Profil session" untuk menyalakan TPO dan footprint. Pertanyaan ke pemilik: apakah
+   "Volume Profile harian" dan "TPO harian" yang lama dibuang dari daftar indikator Simulasi. Berikutnya di daftar
+   "Simulasi setara Research": nomor 2 (panel setting enam kartu dan setting bernama), menunggu persetujuan.

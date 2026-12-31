@@ -282,7 +282,11 @@ class SessionStore:
                 bars.append(row)
         all_trades = _read_lines(self.trades_path)
         # Jumlah trade dicocokkan dengan `state.json` oleh `load_state_dict`; bila tidak cocok, sesi ditolak.
-        trades = [row for row in all_trades if int(row["exit_time"]) < horizon]
+        # Trade yang ditutup `on_open` keluar tepat di waktu buka candle berikutnya (= `horizon`); ia sah hanya
+        # bila `state.json` sudah mencatat bahwa awal candle itu sudah dieksekusi.
+        seen = state.get("open_seen")
+        limit = horizon + 1 if seen is not None and int(seen[0]) == horizon else horizon
+        trades = [row for row in all_trades if int(row["exit_time"]) < limit]
 
         history = [
             Bar(

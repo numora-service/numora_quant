@@ -138,6 +138,11 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
   yang sudah tutup, lalu mengeksekusi baris terakhirnya di candle berikutnya. Jangan menulis versi "live" dari
   sebuah strategi. Perubahan aturan eksekusi di mesin backtest wajib diikuti di live engine; tes paritas di
   `test_live_engine.py` menjaga keduanya tetap sama sampai angka terakhir.
+- Order live dikirim saat candle dasar berikutnya MULAI (`LiveEngine.on_open`, dipanggil dari pembaruan
+  pertama candle itu di `KlineStream.updates`), bukan saat candle itu tutup. Dari candle yang belum tutup
+  HANYA harga buka yang boleh dipakai; high, low, close, dan volume-nya belum final dan tidak boleh masuk ke
+  keputusan. Replay dan paritas tidak memanggil `on_open`; hasil akun paper harus tetap sama persis
+  (`tests/test_order_at_open.py`).
 - `scripts/run_live.py --mode replay` adalah pengujian strategi (1 pengujian, hipotesis wajib). `--mode paper`
   dicatat 1 pengujian saat sesi dimulai. `--mode parity` adalah pemeriksaan mesin (hitungan 0, tidak mencetak
   untung rugi). Tidak ada mode LIVE; order sungguhan butuh izin eksplisit pemilik. Panduan: `docs/LIVE_ENGINE.md`.
@@ -214,16 +219,46 @@ Untuk mencoba-coba perintahnya tanpa menambah hitungan, pakai data buatan di tes
   bagian jendela uji yang berdagang (`fold_coverage`). Catatan `replay` dipisah: bukan
   hasil historis. Peringkat bukan putusan layak.
   Panduan: `docs/STRATEGY_UI.md`.
+- Navigator tanggal kaca (tahun, bulan, chart bulanan Plotly, kisi tanggal) ada di SATU tempat:
+  `research_cmp/date_navigator.py`, dipakai tab Research dan sub-tab Simulasi. Jangan disalin; nilai gaya kacanya
+  jangan diubah. Halaman lain memakainya dengan `date_navigator(on_pick=<kejadian>)`: `on_pick` dijalankan sesudah
+  `Chart_State.Selected_Days` berubah (Simulasi: `Sim_State.open_days` -> `sim_view.build(window=...)`). Halaman
+  yang tidak menampilkan chart session Research wajib memanggil `Chart_State.pause_figures` saat dipasang
+  (`Session_Figures`, `Hour_Figures`, `Minute_Figures` berat: belasan detik per klik); halaman Research memanggil
+  `resume_figures` dan `CalendarViewState.restore_view` di `on_load`.
 - Sub-tab Simulasi (halaman Strategy) juga PENAMPIL: `sim_view.py` menggambar trade ARSIP di atas candle store;
   strategi tidak dijalankan ulang, tracker tidak ditulis, hitungan pengujian tidak bertambah, dan catatan atau
   candle di holdout tidak dibaca. Indikatornya dari katalog `_2_strategy/chart_indicators.py` (satu-satunya
   sumber daftar; menambah indikator = `register(ChartIndicator(...))`, layar tidak diubah) dan wajib lolos
   `test_lines_never_use_later_candles`. Garis strategi dari `StrategySpec.plots`, yang tidak boleh dipanggil
-  backtest maupun engine live. Profil rentang lewat `live_profile.range_profile` (tetap `Segmented_TPO`).
+  backtest maupun engine live. Profil rentang lewat `live_profile.range_profile` (tetap `Segmented_TPO`;
+  paling panjang 92 hari; tick diperbesar otomatis lewat `fit_ticks` supaya tidak lebih dari 800 baris).
   Chartnya memakai `assets/numora_live_chart.js` yang sama dengan Execution (`chart_script` di
   `_sim_states.py`); perubahan di berkas JS itu wajib dicek di dua halaman. Zoom roda mouse mengikuti saklar,
-  sama dengan Execution. Footprint tidak ada di Simulasi (aggTrades hanya beberapa hari). Potongan tampilan
-  bersama halaman Strategy ada di `_2_strategy/_parts.py`. Panduan: `docs/SIMULATION_CHART.md`.
+  sama dengan Execution. Footprint aggTrades tidak ada di Simulasi (aggTrades hanya beberapa hari); yang ada
+  adalah footprint profil rentang (segment dan session) dari candle 1 menit lewat `Segmented_TPO`
+  (`live_profile.range_footprints`, `footprint_rows`), jadi Bull/Bear = arah candle 1 menit, bukan sisi
+  agresor, dan teks di layar harus tetap menyebut itu. Timeframe chart Simulasi bebas dalam menit
+  (`build(timeframe=...)`, 1 sampai 1440; batas candle lewat `bars_limit`): trade arsip TIDAK dihitung ulang,
+  garis strategi tetap dihitung di timeframe catatan dan hanya direntang (`_spread`) bila timeframe chart membagi
+  habis timeframe catatan; jangan menghitung garis strategi di timeframe lain. Profil session (`KIND_SESSION`,
+  `_session_profiles`) memakai `_profile_body` yang sama dengan profil rentang dan mengirim entri `ranges`
+  bertanda `fixed` (tidak bisa diseret); tiap session berhenti di tepi kanan layar (`end_ms`). Isian indikator boleh diberi `ParamSpec.group` supaya
+  panel setting terkelompok. Potongan tampilan bersama halaman Strategy ada di `_2_strategy/_parts.py`.
+  Panduan: `docs/SIMULATION_CHART.md`.
+- Kit skrip indikator (`_1_data_n_research/features/kit/`, gaya Pine Script): `@indicator` mendaftarkan skrip,
+  `ta`, `timeframe`, `barstate`, `color`, `inputs` adalah pembantunya, dan `s.plot/hline/fill/bgcolor/plotshape/
+  box/line/label/polyline` menggambarnya. Aturannya: (1) kit TIDAK mengimpor `features/incremental` (yang
+  mengimpor kit adalah `incremental/batch.py`), supaya tidak ada impor melingkar; (2) keluaran per candle (plot,
+  fill, bgcolor, plotshape) hanya memakai candle sampai candle itu, dan `test_example_scripts_never_use_later_candles`
+  serta `test_ta_functions_never_use_later_candles` menjaganya; objek gambar (box, line, label, polyline) boleh
+  bergantung pada ujung data; skrip yang sengaja melanggar wajib `repaints=True`; (3) `use`, `read`, `limits`
+  wajib; (4) `docs/INDICATOR_MANUAL.md` DIBANGKITKAN dari docstring (`python -m
+  numora_quant._quant_core_calculation._1_data_n_research.features.kit.manual`), jangan diedit tangan; tes gagal
+  bila manual tidak sinkron, bila fungsi publik tidak punya entri, atau bila contoh di manual tidak bisa
+  dijalankan; (5) skrip masuk katalog chart sebagai `skrip_<key>` lewat `chart_indicators.sync_scripts()` dan
+  hanya untuk DILIHAT di chart Simulasi: backtest, engine live, dan test tracker tidak membacanya; (6) skrip
+  pemilik ditaruh di `features/custom/` atau bagian "INDIKATOR BUATANMU" di `incremental/batch.py`.
 - Method Library (M9): katalog di `_2_strategy/methods/catalog.py` adalah satu-satunya sumber untuk sub-tab
   Metode dan `docs/METHOD_LIBRARY.md`. Status TERSEDIA wajib menunjuk kode dan tes yang ada; metode yang butuh
   data tick, order book, atau opsi berstatus BLOCKED. Rujukan hanya halaman yang benar-benar dibuka. Katalog

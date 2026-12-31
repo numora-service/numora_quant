@@ -19,6 +19,9 @@ import reflex as rx
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strategy_view as stv
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import (
+    Chart_State,
+)
 
 CHART_ID = "numora-sim-chart"
 RANGE_EVENT_ID = f"{CHART_ID}-range-event"
@@ -67,6 +70,8 @@ class Sim_State(rx.State):
     Trade_Text: str = "1"
     Date_Text: str = ""
     Bars_Text: str = str(sim.DEFAULT_BARS)
+    Bars_Max: int = sim.MAX_BARS  # batas jumlah candle untuk timeframe yang sedang tampil
+    Timeframe_Text: str = ""  # timeframe chart dalam menit (bebas); diisi timeframe yang sedang tampil
     Wheel: bool = True
     Tool: str = ""
 
@@ -89,6 +94,9 @@ class Sim_State(rx.State):
     _strategies: dict[str, str] = {}  # teks pilihan -> nama strategi
     _active: list[dict[str, Any]] = []  # indikator terpasang (`sim_view.new_item`)
     _bars: int = sim.DEFAULT_BARS
+    _tf: int = 0  # timeframe chart pilihan pemilik (menit); 0 = ikut timeframe catatan
+    _own_tf: int = 0  # timeframe catatan yang sedang tampil
+    _window: list[int] = []  # [awal, akhir) ms dari navigator tanggal; kosong = jendela di sekitar trade
     _started: bool = False
 
     # ------------------------------------------------------------------ bantuan
@@ -135,6 +143,8 @@ class Sim_State(rx.State):
                 bars=self._bars,
                 active=self._active,
                 wheel=self.Wheel,
+                window=(self._window[0], self._window[1]) if len(self._window) == 2 else None,
+                timeframe=self._tf or None,
             )
             script = chart_script(view["payload"], self.Tool)
         except (sim.SimError, ci.IndicatorError) as exc:
@@ -146,6 +156,11 @@ class Sim_State(rx.State):
         self.Error = ""
         self.Total, self.Trade_No = int(view["total"]), int(view["trade_no"])
         self.Trade_Text = str(self.Trade_No)
+        self._own_tf, self.Bars_Max = int(view["own_timeframe"]), int(view["bars_limit"])
+        self.Timeframe_Text = str(view["timeframe"])
+        if not self._window:  # jumlah candle bisa dikecilkan `sim_view` ke batas timeframe itu
+            self._bars = int(view["bars"])
+            self.Bars_Text = str(self._bars)
         self.Head = dict(view["head"])
         self.Rows = list(view["rows"])
         self.Notes = list(view["notes"])
@@ -164,11 +179,11 @@ class Sim_State(rx.State):
 
     def _goto(self, number: int):
         """Pindah ke trade `number`. Bila chart gagal disusun, nomor kembali ke trade yang sedang tampil."""
-        before = self.Trade_No
-        self.Trade_No = number
+        before = (self.Trade_No, list(self._window))
+        self.Trade_No, self._window = number, []
         event = self._draw()
         if self.Error:
-            self.Trade_No = before
+            self.Trade_No, self._window = before
         return event
 
     def _read(self) -> bool:
@@ -211,7 +226,7 @@ class Sim_State(rx.State):
         """Ganti catatan. Garis strategi diganti milik catatan baru; indikator lain dan setting-nya tetap."""
         if label not in self._ids or label == self.Run:
             return None
-        self.Run, self.Trade_No = label, 1
+        self.Run, self.Trade_No, self._window = label, 1, []
         kept = [item for item in self._active if item["key"] not in ("strategy", RANGE_KEY)]
         fresh = [item for item in sim.default_active(self._strategies[label]) if item["key"] == "strategy"]
         self._active = [*fresh, *kept]
@@ -229,24 +244,58 @@ class Sim_State(rx.State):
 
     @rx.event
     def set_text(self, name: str, value: str):
-        """Isian bebas: nomor trade, tanggal, jumlah candle. Baru dipakai saat tombolnya ditekan."""
-        if name in ("Trade_Text", "Date_Text", "Bars_Text"):
+        """Isian bebas: nomor trade, tanggal, jumlah candle, timeframe. Baru dipakai saat tombolnya ditekan."""
+        if name in ("Trade_Text", "Date_Text", "Bars_Text", "Timeframe_Text"):
             setattr(self, name, value)
 
     @rx.event
     def go(self):
-        """Tombol Tampilkan: pakai nomor trade dan jumlah candle yang diisi."""
+        """Tombol Tampilkan: pakai nomor trade, jumlah candle, dan timeframe (menit) yang diisi.
+
+        Timeframe kosong = timeframe catatan. Bila chart sedang dibuka dari navigator tanggal dan hanya timeframe
+        yang diganti, chart tetap di tanggal itu; selain itu chart kembali ke satu trade.
+        """
         try:
             number = _whole(self.Trade_Text, "Nomor trade")
             bars = _whole(self.Bars_Text, "Jumlah candle")
+            minutes = _whole(self.Timeframe_Text, "Timeframe (menit)") if self.Timeframe_Text.strip() else 0
         except sim.SimError as exc:
             self.Error = str(exc)
             return None
-        before = (self.Trade_No, self._bars)
-        self.Trade_No, self._bars = number, bars
+        if self.Timeframe_Text.strip() and not 1 <= minutes <= sim.MAX_TIMEFRAME:
+            self.Error = f"Timeframe diisi bilangan bulat 1 sampai {sim.MAX_TIMEFRAME} menit."
+            return None
+        minutes = 0 if minutes == self._own_tf else minutes
+        before = (self.Trade_No, self._bars, list(self._window), self._tf)
+        only_timeframe = minutes != self._tf and number == self.Trade_No and bars == self._bars
+        self.Trade_No, self._bars, self._tf = number, bars, minutes
+        if not only_timeframe:
+            self._window = []
         event = self._draw()
         if self.Error:  # isian ditolak: kembali ke pilihan yang sedang tampil
-            self.Trade_No, self._bars = before
+            self.Trade_No, self._bars, self._window, self._tf = before
+        return event
+
+    @rx.event
+    async def open_days(self):
+        """Navigator tanggal (drawer kaca dari Research): buka chart dari tanggal pertama sampai terakhir yang dipilih.
+
+        Pilihan tanggalnya milik `Chart_State` halaman Research, jadi tanggal yang sama juga terpilih di sana.
+        """
+        chart = await self.get_state(Chart_State)
+        days = list(chart.Selected_Days)
+        if not days:  # semua tanggal dilepas: chart yang sedang tampil dibiarkan
+            return None
+        try:
+            window = sim.days_window(days)
+        except sim.SimError as exc:
+            self.Error = str(exc)
+            return None
+        before = list(self._window)
+        self._window = [int(window[0]), int(window[1])]
+        event = self._draw()
+        if self.Error:
+            self._window = before
         return event
 
     @rx.event

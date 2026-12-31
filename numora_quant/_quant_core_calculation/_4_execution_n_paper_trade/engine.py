@@ -9,6 +9,11 @@ tidak pernah melihat candle yang belum datang. Urutan kerja untuk tiap candle da
 4. Candle ini digabung ke timeframe strategi. Bila candle strategi lengkap, sinyal dihitung dan disimpan sebagai
    keputusan untuk candle berikutnya.
 
+Langkah 1 hanya butuh harga buka, dan harga buka sudah pasti begitu candle mulai. Karena itu sesi live boleh
+memanggil `on_open` saat candle baru mulai: keputusan dieksekusi saat itu juga, di harga yang sama, tanpa menunggu
+candle itu tutup. `on_bar` untuk candle yang sama lalu hanya mengerjakan langkah 2 sampai 4. Hasil akun paper
+sama persis dengan memanggil `on_bar` saja; yang berubah hanya KAPAN kejadiannya keluar.
+
 Semua order lewat `RiskEngine.evaluate`. Order hanya masuk ke akun paper (`PaperBroker`); tidak ada yang dikirim
 ke bursa. Engine ini murni: tidak membuka koneksi dan tidak menulis file. Penyimpanan ada di `journal.py`.
 """
@@ -41,6 +46,7 @@ EVENT_ENTRY = "entry"
 EVENT_EXIT = "exit"
 EVENT_REJECTED = "order_rejected"
 EVENT_KILL = "kill_switch"
+EVENT_OPEN_MISMATCH = "open_mismatch"
 
 
 class EngineGapError(RuntimeError):
@@ -206,6 +212,7 @@ class LiveEngine:
         self._kill_seen = False
         self._kill_time_ms: int | None = None
         self._finished = False
+        self._open_seen: tuple[int, float] | None = None  # (waktu buka, harga buka) yang dipakai `on_open`
 
     # ------------------------------------------------------------------ masukan
     def _check_order(self, bar: Bar) -> bool:
@@ -255,6 +262,54 @@ class LiveEngine:
         self.warmup_bars += added
         return added
 
+    def on_open(self, open_time: int, open_price: float) -> list[dict[str, Any]]:
+        """Candle dasar baru saja mulai: eksekusi keputusan yang menunggu di harga bukanya, sekarang juga.
+
+        Ini langkah 1 dari `on_bar`, dimajukan dari saat candle tutup ke saat candle mulai. Harga yang dipakai
+        sama (harga buka), jadi hasil akun paper tidak berubah; kejadiannya saja yang keluar lebih awal, sehingga
+        order ke bursa tidak lagi telat satu candle dasar. Tidak ada angka lain dari candle itu yang dibaca.
+
+        Diabaikan (daftar kosong) bila tidak ada keputusan yang menunggu, atau bila `open_time` bukan candle
+        tepat sesudah candle terakhir yang diproses. `on_bar` untuk candle yang sama tetap wajib dipanggil saat
+        candle itu tutup.
+
+        Args:
+            open_time: Waktu buka candle dasar yang baru mulai (milidetik UTC).
+            open_price: Harga bukanya.
+        """
+        if self._finished:
+            raise RuntimeError("Engine sudah ditutup dengan final=True.")
+        last = self._last_base_time
+        if self._pending is None or last is None or open_time != last + self.config.base_ms:
+            return []
+        if not (math.isfinite(open_price) and open_price > 0):
+            raise ValueError(f"Harga buka candle {open_time} kosong, nol, atau negatif.")
+        if self._start_ms is None:
+            self._start_ms = open_time
+        events: list[dict[str, Any]] = []
+        self._execute_pending(open_time, float(open_price), events)
+        self._open_seen = (open_time, float(open_price))
+        return events
+
+    def _execute_pending(self, t_open: int, open_price: float, events: list[dict[str, Any]]) -> None:
+        """Langkah 1: eksekusi keputusan candle strategi sebelumnya di harga buka candle dasar ini."""
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        config = self.config
+        held = self.broker.position
+        if held is not None:
+            wants_exit = pending["exit_long"] if held.side == 1 else pending["exit_short"]
+            if wants_exit:
+                self._close(t_open, open_price, EXIT_SIGNAL, events)
+            elif config.max_hold_bars is not None and self._bar_index - held.entry_index >= config.max_hold_bars:
+                self._close(t_open, open_price, EXIT_TIME, events)
+        if pending["side"] != 0:
+            if self.broker.position is not None:
+                self.ignored_in_position += 1
+            else:
+                self._enter(pending, t_open, open_price, events)
+
     def on_bar(self, bar: Bar, *, final: bool = False) -> list[dict[str, Any]]:
         """Proses satu candle dasar yang sudah tutup. Mengembalikan daftar kejadian (untuk jurnal).
 
@@ -275,21 +330,21 @@ class LiveEngine:
         if self._start_ms is None:
             self._start_ms = t_open
 
-        # 1. Eksekusi keputusan candle strategi sebelumnya di harga buka candle ini.
-        pending, self._pending = self._pending, None
-        if pending is not None:
-            held = self.broker.position
-            if held is not None:
-                wants_exit = pending["exit_long"] if held.side == 1 else pending["exit_short"]
-                if wants_exit:
-                    self._close(t_open, bar.open, EXIT_SIGNAL, events)
-                elif config.max_hold_bars is not None and self._bar_index - held.entry_index >= config.max_hold_bars:
-                    self._close(t_open, bar.open, EXIT_TIME, events)
-            if pending["side"] != 0:
-                if self.broker.position is not None:
-                    self.ignored_in_position += 1
-                else:
-                    self._enter(pending, bar, events)
+        # 1. Eksekusi keputusan candle strategi sebelumnya di harga buka candle ini. Bila `on_open` sudah
+        #    mengerjakannya saat candle ini mulai, tidak ada lagi yang menunggu dan langkah ini kosong.
+        seen, self._open_seen = self._open_seen, None
+        if seen is not None and seen[0] == t_open and seen[1] != bar.open:
+            # Tidak diharapkan: harga buka candle tidak berubah setelah candle mulai. Dicatat, tidak dikoreksi,
+            # karena harga yang dipakai `on_open` adalah harga yang benar-benar terlihat saat eksekusi.
+            events.append(
+                {
+                    "type": EVENT_OPEN_MISMATCH,
+                    "time_ms": t_open,
+                    "open_used": seen[1],
+                    "open_final": bar.open,
+                }
+            )
+        self._execute_pending(t_open, bar.open, events)
 
         # 2. Stop dan take profit di dalam candle ini. Stop didahulukan.
         hit = self.broker.protective_exit(bar)
@@ -366,19 +421,19 @@ class LiveEngine:
             "signal_time": bar.open_time + self.config.bar_ms,
         }
 
-    def _enter(self, pending: Mapping[str, Any], bar: Bar, events: list[dict[str, Any]]) -> None:
+    def _enter(self, pending: Mapping[str, Any], t_open: int, open_price: float, events: list[dict[str, Any]]) -> None:
         config = self.config
         self.entry_signals += 1
         side = int(pending["side"])
         intent = OrderIntent(
-            time_ms=bar.open_time,
+            time_ms=t_open,
             symbol=config.symbol,
             side="LONG" if side == 1 else "SHORT",
-            entry_price=bar.open,
+            entry_price=open_price,
             stop_price=pending["stop"],
             strategy_id=config.strategy_id,
         )
-        decision = self.risk.evaluate(intent, AccountState(bar.open_time, self.broker.cash))
+        decision = self.risk.evaluate(intent, AccountState(t_open, self.broker.cash))
         if not (decision.approved and decision.qty > 0):
             reasons = tuple(decision.reasons or ("UNKNOWN",))
             for reason in reasons:
@@ -386,9 +441,9 @@ class LiveEngine:
             events.append(
                 {
                     "type": EVENT_REJECTED,
-                    "time_ms": bar.open_time,
+                    "time_ms": t_open,
                     "side": intent.side,
-                    "price": bar.open,
+                    "price": open_price,
                     "stop": pending["stop"],
                     "reasons": list(reasons),
                 }
@@ -397,9 +452,9 @@ class LiveEngine:
         opened = self.broker.open(
             side=side,
             qty=decision.qty,
-            ref_price=bar.open,
-            time_ms=bar.open_time,
-            base_time=bar.open_time,
+            ref_price=open_price,
+            time_ms=t_open,
+            base_time=t_open,
             bar_index=self._bar_index,
             signal_time=int(pending["signal_time"]),
             stop=float(pending["stop"]),
@@ -407,12 +462,12 @@ class LiveEngine:
             risk_amount=decision.risk_amount,
             bound_by=decision.bound_by,
         )
-        self.risk.record_entry(bar.open_time)
+        self.risk.record_entry(t_open)
         events.append(
             _clean_event(
                 {
                     "type": EVENT_ENTRY,
-                    "time_ms": bar.open_time,
+                    "time_ms": t_open,
                     "side": intent.side,
                     "qty": opened.qty,
                     "ref_price": opened.entry_ref,
@@ -559,6 +614,7 @@ class LiveEngine:
             "kill_seen": self._kill_seen,
             "kill_time_ms": self._kill_time_ms,
             "finished": self._finished,
+            "open_seen": None if self._open_seen is None else list(self._open_seen),
             "counters": {
                 "entry_signals": self.entry_signals,
                 "ignored_in_position": self.ignored_in_position,
@@ -611,6 +667,8 @@ class LiveEngine:
         self._kill_seen = bool(payload["kill_seen"])
         self._kill_time_ms = payload["kill_time_ms"]
         self._finished = bool(payload["finished"])
+        seen = payload.get("open_seen")  # tidak ada di keadaan yang disimpan versi lama
+        self._open_seen = None if seen is None else (int(seen[0]), float(seen[1]))
         self.entry_signals = int(counters["entry_signals"])
         self.ignored_in_position = int(counters["ignored_in_position"])
         self.duplicates = int(counters["duplicates"])
@@ -633,6 +691,7 @@ __all__ = [
     "EVENT_ENTRY",
     "EVENT_EXIT",
     "EVENT_KILL",
+    "EVENT_OPEN_MISMATCH",
     "EVENT_REJECTED",
     "EVENT_SIGNAL",
     "EngineConfig",

@@ -11,6 +11,8 @@ import reflex as rx
 
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.date_navigator import date_navigator
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State
 
 from ._parts import BORDER, _card, _note, _row, _section, _table
 from ._sim_states import CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
@@ -97,13 +99,26 @@ def _controls() -> rx.Component:
                 ),
                 spacing="1",
             ),
-            _text_input("Jumlah candle (50 sampai 2000)", "Bars_Text", S.Bars_Text, "150px"),
+            rx.vstack(
+                rx.text("Jumlah candle (50 sampai ", S.Bars_Max, ")", size="1", color_scheme="gray"),
+                rx.input(
+                    value=S.Bars_Text,
+                    aria_label="Jumlah candle",
+                    size="1",
+                    width="150px",
+                    on_change=lambda v: S.set_text("Bars_Text", v),
+                ),
+                spacing="1",
+                align="stretch",
+                min_width="0",
+            ),
+            _text_input("Timeframe (menit, bebas 1 sampai 1440)", "Timeframe_Text", S.Timeframe_Text, "190px", "60"),
             rx.button(
                 "Tampilkan",
                 size="1",
                 variant="soft",
                 on_click=S.go,
-                title="Pakai nomor trade dan jumlah candle",
+                title="Pakai nomor trade, jumlah candle, dan timeframe",
             ),
             _text_input("Lompat ke tanggal (WITA)", "Date_Text", S.Date_Text, "150px", "2024-03-15"),
             rx.button("Cari", size="1", variant="soft", on_click=S.go_date, title="Trade pertama sejak tanggal itu"),
@@ -215,6 +230,8 @@ def _legend_row(row) -> rx.Component:
 def _field(row) -> rx.Component:
     """Satu isian panel setting: saklar untuk pilihan nyala atau mati, selain itu angka bebas."""
     return rx.box(
+        # Judul kelompok (mis. "Profil", "Footprint") di atas isian pertama kelompok itu.
+        rx.cond(row["head"] != "", rx.box(_section(row["head"]), padding="2px 0 4px 0")),
         rx.cond(
             row["kind"] == ci.BOOL,
             rx.flex(
@@ -502,6 +519,12 @@ def _usage_card() -> rx.Component:
             "chart membuat Volume Profile dan TPO untuk rentang itu; seret tepinya untuk mengubah, seret batang di "
             "dasar kotaknya untuk memindahkan."
         ),
+        _note(
+            "Pindah tanggal: klik tab tanggal di tepi bawah layar. Pilih tahun dan bulan di kiri, lalu klik tanggal "
+            "di kanan atau candle di chart bulanan. Chart membuka session tanggal itu (08.00 sampai 08.00 WITA); "
+            "beberapa tanggal yang dicentang dibuka sebagai satu rentang dari yang pertama sampai yang terakhir. "
+            "Pilihan tanggal ini sama dengan yang di tab Research."
+        ),
         _section("Batasan"),
         _note(
             "Garis strategi pada walk-forward memakai parameter lipatan yang jendela ujinya memuat candle itu, jadi "
@@ -529,8 +552,12 @@ def sim_tab() -> rx.Component:
         ),
         _usage_card(),
         _picker(),
+        # Navigator tanggal kaca milik Research (tahun, bulan, chart bulanan, tanggal). Chartnya Plotly; chart
+        # Simulasi tetap lightweight. Memilih tanggal membuka chart Simulasi di tanggal itu.
+        date_navigator(on_pick=S.open_days),
         spacing="3",
         width="100%",
         align="stretch",
-        on_mount=S.open,
+        # Chart session Research tidak tampil di sini: dijeda agar klik tanggal tidak menunggu hitungannya.
+        on_mount=[Chart_State.pause_figures, S.open],
     )

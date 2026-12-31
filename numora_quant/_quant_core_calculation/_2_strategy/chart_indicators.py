@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pandas as pd
@@ -32,6 +32,8 @@ import pandas as pd
 from .._1_data_n_research.features._examples.ema import ema as _ema_frame
 from .._1_data_n_research.features._examples.vwap import vwap as _vwap_frame
 from .._1_data_n_research.features.incremental import batch
+from .._1_data_n_research.features.kit import examples as _script_examples  # noqa: F401  (mendaftarkan skrip contoh)
+from .._1_data_n_research.features.kit import script as kit_script
 
 PANE_PRICE = "price"  # digambar di atas candle
 PANE_OWN = "own"  # digambar di panel sendiri di bawah chart
@@ -39,7 +41,11 @@ KIND_LINES = "lines"  # garis biasa dari `function`
 KIND_PROFILE = "profile"  # Volume Profile atau TPO harian (dihitung `sim_view` lewat `Segmented_TPO`)
 KIND_SERIES = "series"  # batang bawaan chart (volume, delta); tidak punya `function`
 KIND_RANGE = "range"  # profil rentang: dipilih dari daftar lalu ditarik dengan mouse di chart
+KIND_SESSION = "session"  # profil tiap session di layar, tata letak tab Research (hitungan = profil rentang)
 KIND_STRATEGY = "strategy"  # garis milik strategi yang diuji (`StrategySpec.plots`), dengan parameter catatannya
+KIND_SCRIPT = "script"  # skrip kit indikator (`features/kit`): plot dan gambar, lihat docs/INDICATOR_MANUAL.md
+SCRIPT_PREFIX = "skrip_"  # kunci katalog skrip = awalan ini + key skrip, supaya tidak bertabrakan dengan bawaan
+SCRIPT_GROUP = "Skrip"
 INT, FLOAT, BOOL = "int", "float", "bool"
 MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
 
@@ -62,6 +68,8 @@ class ParamSpec:
         kind: `INT`, `FLOAT`, atau `BOOL` (saklar).
         minimum, maximum: Batas isi (termasuk). Di luar batas ditolak dengan pesan, tidak dibulatkan diam-diam.
         hint: Satu kalimat: apa artinya angka ini dan apa akibat membesarkan atau mengecilkannya.
+        group: Judul kelompok di panel setting (mis. "Profil", "Footprint"). Isian berurutan dengan judul yang
+            sama ditampilkan di bawah satu judul. Kosong = tanpa judul.
     """
 
     key: str
@@ -71,6 +79,7 @@ class ParamSpec:
     minimum: float = 1
     maximum: float = MAX_PERIOD
     hint: str = ""
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,7 +102,8 @@ class ChartIndicator:
         read: Cara membaca.
         limits: Batasan.
         pane: `PANE_PRICE` atau `PANE_OWN`.
-        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, atau `KIND_STRATEGY`.
+        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_SESSION`, `KIND_STRATEGY`, atau
+            `KIND_SCRIPT`.
         params: Angka yang bisa diubah.
         function: `(bars, params) -> {nama garis: deret}` untuk `KIND_LINES`.
         warmup: `(params) -> jumlah candle` sebelum layar yang perlu ikut dihitung supaya nilai di candle
@@ -103,6 +113,7 @@ class ChartIndicator:
         level_fn: `(params) -> garis mendatar` yang letaknya bergantung pada angka (mis. ambang lonjakan).
         dashed: Nama garis yang digambar putus-putus.
         single: True = hanya boleh dipasang sekali.
+        script: Key skrip kit (`kit.script.SCRIPTS`) untuk `KIND_SCRIPT`.
     """
 
     key: str
@@ -121,6 +132,7 @@ class ChartIndicator:
     level_fn: Callable[[Params], tuple[Level, ...]] | None = None
     dashed: tuple[str, ...] = ()
     single: bool = False
+    script: str = ""
 
     def defaults(self) -> dict[str, Any]:
         """Nilai bawaan semua angka."""
@@ -185,7 +197,7 @@ def _parse(spec: ParamSpec, raw: Any) -> Any:
 
 
 CATALOG: dict[str, ChartIndicator] = {}
-GROUPS = ("Strategi", "Tren", "Volatilitas", "Momentum", "Order flow", "Profil", "Level")
+GROUPS = ("Strategi", "Tren", "Volatilitas", "Momentum", "Order flow", "Profil", "Level", SCRIPT_GROUP)
 
 
 def register(indicator: ChartIndicator) -> ChartIndicator:
@@ -200,8 +212,41 @@ def register(indicator: ChartIndicator) -> ChartIndicator:
     return indicator
 
 
+def sync_scripts() -> list[str]:
+    """Masukkan skrip kit yang terdaftar (`@indicator`) ke katalog. Mengembalikan kunci katalog yang baru masuk.
+
+    Dipanggil tiap kali katalog dibaca, jadi skrip yang didaftarkan setelah modul ini dimuat tetap muncul. Isian
+    skrip (`inputs.int` dan sejenisnya) menjadi `ParamSpec`, sehingga panel setting tidak perlu tahu bedanya.
+    Skrip yang kelompoknya tidak dikenal masuk kelompok "Skrip".
+    """
+    added = []
+    for spec in kit_script.SCRIPTS.values():
+        key = SCRIPT_PREFIX + spec.key
+        if key in CATALOG:
+            continue
+        CATALOG[key] = ChartIndicator(
+            key=key,
+            name=spec.name,
+            group=spec.group if spec.group in GROUPS else SCRIPT_GROUP,
+            use=spec.use,
+            read=spec.read,
+            limits=spec.limits,
+            pane=PANE_PRICE if spec.overlay else PANE_OWN,
+            kind=KIND_SCRIPT,
+            params=tuple(
+                ParamSpec(item.key, item.title, item.default, item.kind, item.minval, item.maxval, item.tooltip)
+                for item in spec.inputs
+            ),
+            warmup=spec.warmup_bars,
+            script=spec.key,
+        )
+        added.append(key)
+    return added
+
+
 def get(key: Any) -> ChartIndicator:
     """Ambil indikator dari katalog."""
+    sync_scripts()
     if not isinstance(key, str) or key not in CATALOG:
         raise IndicatorError(f"Indikator '{key}' tidak ada di katalog.")
     return CATALOG[key]
@@ -209,6 +254,7 @@ def get(key: Any) -> ChartIndicator:
 
 def listing(search: str = "") -> list[dict[str, str]]:
     """Baris daftar indikator untuk layar, urut kelompok lalu nama. `search` menyaring nama dan kegunaan."""
+    sync_scripts()
     needle = search.strip().lower()
     rows = []
     for indicator in sorted(CATALOG.values(), key=lambda item: (GROUPS.index(item.group), item.name.lower())):
@@ -583,24 +629,122 @@ register(
         short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
     )
 )
+_RANGE_PROFILE = "Profil"
+_RANGE_FOOTPRINT = "Footprint"
+_RANGE_PARAMS = (
+    replace(_PROFILE_PARAMS[0], group=_RANGE_PROFILE),
+    replace(_PROFILE_PARAMS[1], group=_RANGE_PROFILE),
+    ParamSpec(
+        "vp",
+        "Volume total (batang kanan)",
+        True,
+        BOOL,
+        hint="Batang ke kanan dari garis tegak: volume total tiap baris harga.",
+        group=_RANGE_PROFILE,
+    ),
+    ParamSpec(
+        "delta",
+        "Delta (batang kiri)",
+        True,
+        BOOL,
+        hint="Batang ke kiri dari garis tegak: volume sisi Bull dikurangi sisi Bear tiap baris. Hijau = Bull "
+        "lebih besar, merah = Bear lebih besar.",
+        group=_RANGE_PROFILE,
+    ),
+    ParamSpec("tpo", "TPO", False, BOOL, hint="Gambar TPO rentang ini di sisi kanan rentang.", group=_RANGE_PROFILE),
+    replace(_PROFILE_PARAMS[2], group=_RANGE_PROFILE),
+    ParamSpec(
+        "fp_segment",
+        "Footprint segment (tiap candle)",
+        False,
+        BOOL,
+        hint="Angka Bear | Bull per baris harga di tiap candle dalam rentang. Baru terlihat saat chart diperbesar "
+        "sampai candle cukup lebar.",
+        group=_RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_ticks",
+        "Tick per baris segment",
+        1000,
+        INT,
+        1,
+        100_000,
+        "Tinggi baris footprint tiap candle dalam tick. 1000 = baris setinggi 100 USDT.",
+        _RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_session",
+        "Footprint session (seluruh rentang)",
+        False,
+        BOOL,
+        hint="Satu tabel Bear | Bull per baris harga untuk seluruh rentang, digambar tepat di kanan rentang.",
+        group=_RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "fp_session_ticks",
+        "Tick per baris session",
+        1000,
+        INT,
+        1,
+        100_000,
+        "Tinggi baris footprint session dalam tick. Diperbesar otomatis bila rentang menjadi terlalu banyak baris.",
+        _RANGE_FOOTPRINT,
+    ),
+    ParamSpec(
+        "imb_pct",
+        "Threshold imbalance (%)",
+        300,
+        INT,
+        100,
+        10_000,
+        "Satu sisi ditandai bila volumenya minimal sekian persen dari sisi lawan di baris sebelahnya (diagonal). "
+        "300 = tiga kali lipat.",
+        _RANGE_FOOTPRINT,
+    ),
+)
 register(
     ChartIndicator(
         key="range",
         name="Profil rentang (seret di chart)",
         group="Profil",
-        use="Volume Profile dan TPO untuk rentang waktu yang kamu tarik sendiri di chart, seperti Fixed Range Volume "
-        "Profile di TradingView.",
-        read="Pilih, lalu seret dari candle awal ke candle akhir. Seret tepi kiri atau kanan untuk mengubah rentang, "
-        "seret batang judul di atasnya untuk memindahkan. Profil dihitung ulang saat mouse dilepas.",
-        limits="Rentang sampai 24 jam dihitung seperti profil harian. Rentang lebih panjang = gabungan potongan 24 "
-        "jam (volume dan TPO tiap baris dijumlahkan). Paling panjang 31 hari. Dihitung dari candle 1 menit.",
+        use="Volume Profile, delta, TPO, dan footprint untuk rentang waktu yang kamu tarik sendiri di chart, seperti "
+        "Fixed Range Volume Profile di TradingView. Tata letaknya sama dengan tab Research: delta di kiri, volume "
+        "total di kanan.",
+        read="Pilih, lalu seret dari candle awal ke candle akhir. Dari garis tegak di kiri rentang: batang ke kanan "
+        "= volume total (kuning = POC, hijau tua = value area), batang ke kiri = delta (hijau = sisi Bull lebih "
+        "besar, merah = sisi Bear lebih besar). Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, "
+        "tepi terang atau bintang = imbalance. Seret tepi kiri atau kanan untuk mengubah rentang, seret batang "
+        "judul untuk memindahkan.",
+        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
+        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
+        "perkiraan. Rentang lebih dari 24 jam = gabungan potongan 24 jam. Paling panjang 92 hari. Bila rentang "
+        "menjadi lebih dari 800 baris harga, tick per baris diperbesar otomatis dan ditulis di legenda. Footprint "
+        "segment hanya untuk rentang sampai 300 candle.",
         kind=KIND_RANGE,
-        params=(
-            *_PROFILE_PARAMS[:2],
-            ParamSpec("vp", "Volume Profile", True, BOOL, hint="Gambar Volume Profile rentang ini."),
-            ParamSpec("tpo", "TPO", False, BOOL, hint="Gambar TPO rentang ini."),
-            _PROFILE_PARAMS[2],
-        ),
+        params=_RANGE_PARAMS,
+        short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
+    )
+)
+register(
+    ChartIndicator(
+        key="session",
+        name="Profil session (tata letak Research)",
+        group="Profil",
+        use="Volume Profile, delta, TPO, dan footprint untuk TIAP session di layar (session = 08.00 WITA sampai 08.00 "
+        "WITA esok hari), otomatis, dengan tata letak tab Research: delta di kiri, volume total di kanan. Tidak "
+        "perlu menyeret rentang satu per satu.",
+        read="Dari garis tegak di awal tiap session: batang ke kanan = volume total (kuning = POC, hijau tua = value "
+        "area), batang ke kiri = delta (hijau = sisi Bull lebih besar, merah = sisi Bear lebih besar). TPO di sisi "
+        "kanan session. Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, tepi terang atau bintang = "
+        "imbalance.",
+        limits="Dihitung dari candle 1 menit, bukan dari tiap transaksi. Sisi Bull dan Bear mengikuti arah candle 1 "
+        "menit (naik = Bull, turun = Bear), bukan pembeli dan penjual agresif, jadi delta dan footprint di sini "
+        "perkiraan. Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung sampai candle "
+        "terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session yang berisi "
+        "sampai 300 candle chart.",
+        kind=KIND_SESSION,
+        params=_RANGE_PARAMS,
+        single=True,
         short=lambda p: f"{int(p['ticks_per_row'])} tick · VA {int(p['va_percent'])}%",
     )
 )
@@ -639,6 +783,7 @@ __all__ = [
     "KIND_PROFILE",
     "KIND_RANGE",
     "KIND_SERIES",
+    "KIND_SESSION",
     "KIND_STRATEGY",
     "PANE_OWN",
     "PANE_PRICE",

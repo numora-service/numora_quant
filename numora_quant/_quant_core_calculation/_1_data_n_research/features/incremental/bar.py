@@ -10,6 +10,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..kit._time import epoch_ms, open_times_ms
+
 
 @dataclass(frozen=True, slots=True)
 class Bar:
@@ -42,27 +44,6 @@ class Bar:
             volume=float(event.volume),
             taker_buy_base=float(event.taker_buy_base),
         )
-
-
-def epoch_ms(datetimes: pd.Series) -> pd.Series:
-    """Ubah kolom waktu menjadi milidetik sejak epoch (UTC), apa pun satuan dan zonanya.
-
-    Kolom tanpa zona dianggap UTC. Fungsi ini ada karena `astype("int64")` pada kolom waktu memberi angka
-    dalam satuan kolom itu (ns, us, atau ms), sehingga hitungan yang mengandaikan nanodetik bisa salah diam-diam.
-    """
-    values = pd.to_datetime(datetimes)
-    if values.dt.tz is not None:
-        values = values.dt.tz_convert("UTC").dt.tz_localize(None)
-    return values.dt.as_unit("ms").astype("int64")
-
-
-def open_times_ms(df: pd.DataFrame) -> pd.Series:
-    """Waktu buka tiap baris dalam milidetik (UTC), dari kolom `datetime` atau `open_time`."""
-    if "datetime" in df.columns:
-        return epoch_ms(df["datetime"])
-    if "open_time" in df.columns:
-        return df["open_time"].astype("int64")
-    raise KeyError("DataFrame candle harus punya kolom 'datetime' atau 'open_time'.")
 
 
 def bars_from_frame(df: pd.DataFrame) -> Iterator[Bar]:

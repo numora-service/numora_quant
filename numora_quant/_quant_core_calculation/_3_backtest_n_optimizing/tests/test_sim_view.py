@@ -15,6 +15,7 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing import strate
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.bars import resample_minutes
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.engine import TRADE_COLUMNS
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 
 from ._helpers import DAY, HOUR, MINUTE, T0, random_bars, raw_klines
 
@@ -134,6 +135,9 @@ def test_unknown_record_missing_archive_and_bad_inputs_are_refused_with_a_messag
     for bad in (sv.MIN_BARS - 1, sv.MAX_BARS + 1, "300", True):
         with pytest.raises(sv.SimError, match="Jumlah candle"):
             view(runs, store, bars=bad)
+    for bad in (0, -15, sv.MAX_TIMEFRAME + 1, "15", True, 7.5):
+        with pytest.raises(sv.SimError, match="Timeframe diisi bilangan bulat"):
+            view(runs, store, timeframe=bad)
     with pytest.raises(sv.SimError, match="timeframe"):
         sv.build([record(timeframe_minutes="60")], RUN, runs_root=root, data_dir=store)
     with pytest.raises(sv.SimError, match="tidak ada di store"):
@@ -246,12 +250,12 @@ def test_trade_at_reads_the_date_as_wita(runs):
 # ---------------------------------------------------------------------- indikator terpasang
 def test_default_active_and_new_item_rules():
     active = sv.default_active("donchian_breakout")
-    assert [item["key"] for item in active] == ["strategy", "volume", "vp"]
+    assert [item["key"] for item in active] == ["strategy", "volume", "session"]
     assert [item["id"] for item in active] == ["i1", "i2", "i3"] and all(item["visible"] for item in active)
-    assert [item["key"] for item in sv.default_active("random_entry")] == ["volume", "vp"]
-    assert [item["key"] for item in sv.default_active("tidak_terdaftar")] == ["volume", "vp"]
+    assert [item["key"] for item in sv.default_active("random_entry")] == ["volume", "session"]
+    assert [item["key"] for item in sv.default_active("tidak_terdaftar")] == ["volume", "session"]
     with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
-        sv.new_item("vp", active)
+        sv.new_item("session", active)
     first = sv.new_item("ema", active, {"period": "50"})
     assert first == {"id": "i4", "key": "ema", "params": {"period": 50}, "visible": True}
     second = sv.new_item("ema", [active[0], active[2], first])  # nomor yang kosong dipakai lagi
@@ -304,8 +308,8 @@ def test_place_range_adds_moves_and_refuses():
 
 # ---------------------------------------------------------------------- isi chart
 def test_legend_panes_and_hidden_indicators(runs, store):
-    active = sv.default_active("donchian_breakout")
-    for key in ("ema", "rsi", "delta", "atr"):
+    active = sv.default_active("donchian_breakout")[:2]
+    for key in ("vp", "ema", "rsi", "delta", "atr"):
         active.append(sv.new_item(key, active))
     out = view(runs, store, trade_no=3, active=active)
     payload, legend = out["payload"], out["legend"]
@@ -401,7 +405,8 @@ def test_range_profile_in_and_out_of_the_window(runs, store):
     (entry,) = out["payload"]["ranges"]
     assert entry["id"] == "i1" and entry["range"] is True and entry["from"] == (first + 5 * HOUR) // 1000
     assert entry["to"] == (first + 16 * HOUR) // 1000 and entry["span"] == 12 * 3600
-    assert entry["show"] == {"vp": True, "tpo": False, "both": False, "levels": True}
+    assert entry["show"] == {"vp": True, "tpo": False, "delta": True, "both": False, "levels": True}
+    assert "fp_session" not in entry and "prints" not in entry  # footprint mati kecuali dinyalakan
     assert len(entry["prices"]) == len(entry["vp"]) == len(entry["tpo"]) and sum(entry["vp"]) == pytest.approx(12 * 60)
     assert entry["vp_val"] <= entry["vp_poc"] <= entry["vp_vah"]
     assert "WITA" in out["legend"][0]["detail"] and "terpotong" not in out["legend"][0]["detail"]
@@ -422,6 +427,95 @@ def test_range_profile_in_and_out_of_the_window(runs, store):
     tiny[0]["params"]["ticks_per_row"] = 1  # di bawah batas mesin: pesannya sampai ke legenda, chart tetap jalan
     refused = view(runs, store, trade_no=3, active=tiny)
     assert refused["payload"]["ranges"][0].get("empty") is True and refused["legend"][0]["detail"]
+    assert refused["payload"]["ranges"][0]["reason"] == refused["legend"][0]["detail"]  # sebabnya ikut ke chart
+
+
+def test_range_profile_enlarges_ticks_instead_of_refusing(runs, store):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    narrow = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 7 * HOUR), "i1", {"ticks_per_row": "10"})
+    plain = view(runs, store, trade_no=3, active=narrow)
+    assert plain["payload"]["ranges"][0]["row_size"] == 1 and "dipakai" not in plain["legend"][0]["detail"]
+
+    # 36 jam dengan baris setinggi 1 USDT menjadi lebih dari 800 baris: dulu ditolak, sekarang barisnya ditebalkan.
+    wide = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 40 * HOUR), "i1", {"ticks_per_row": "10"})
+    out = view(runs, store, trade_no=3, active=wide)
+    (entry,) = out["payload"]["ranges"]
+    assert "prices" in entry and not entry.get("empty")
+    assert entry["row_size"] > 1 and len(entry["prices"]) <= lp.MAX_ROWS_PER_DAY + 1
+    assert (entry["prices"][-1] - entry["prices"][0]) > lp.MAX_ROWS_PER_DAY  # memang tidak muat dengan baris 1 USDT
+    assert sum(entry["vp"]) == pytest.approx(36 * 60, rel=1e-4)  # volumenya utuh, hanya barisnya lebih tebal
+    assert f"dipakai {entry['row_size'] * 10} tick per baris (diminta 10" in out["legend"][0]["detail"]
+
+
+def test_range_footprints_segment_and_session(runs, store):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    placed = sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR)
+    active = sv.with_params(
+        placed,
+        "i1",
+        {"ticks_per_row": "10", "fp_segment": "1", "fp_session": "1", "fp_ticks": "50", "fp_session_ticks": "100"},
+    )
+    out = view(runs, store, trade_no=3, active=active)
+    (entry,) = out["payload"]["ranges"]
+    candles = {row["time"]: row for row in out["payload"]["candles"]}
+
+    prints = entry["prints"]
+    assert [row["time"] for row in prints] == [(first + hour * HOUR) // 1000 for hour in range(5, 17)]
+    for row in prints:
+        candle = candles[row["time"]]
+        assert row["row_size"] == 5 and len(row["prices"]) == len(row["buy"]) == len(row["sell"])
+        assert sum(row["buy"]) + sum(row["sell"]) == pytest.approx(candle["volume"], rel=1e-6)
+        assert row["prices"][-1] >= candle["high"] and row["prices"][0] - row["row_size"] < candle["low"]
+        assert row["delta"] == pytest.approx(sum(row["buy"]) - sum(row["sell"]), abs=1e-4)
+        assert row["poc"] in row["prices"]
+    assert "footprint segment 12 candle" in out["legend"][0]["detail"]
+
+    session = entry["fp_session"]
+    assert session["row_size"] == 10 and session["prices"] == sorted(session["prices"])
+    assert session["ticks"] == 100  # dipakai chart untuk menyarankan tick bila barisnya terlalu tipis
+    assert sum(session["buy"]) + sum(session["sell"]) == pytest.approx(sum(entry["vp"]), rel=1e-6)
+    assert sum(session["buy"]) == pytest.approx(sum(sum(row["buy"]) for row in prints), rel=1e-6)
+    assert all(0 <= index < len(session["prices"]) for index in session["buy_marks"] + session["sell_marks"])
+
+    same = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "10", "ticks_per_row": "10"})
+    shared = view(runs, store, trade_no=3, active=same)["payload"]["ranges"][0]
+    assert shared["fp_session"]["prices"] == shared["prices"] and shared["fp_session"]["buy"] == shared["vp_bull"]
+    assert "prints" not in shared  # fp_segment kembali ke bawaan (mati)
+
+    strict = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "100", "imb_pct": "100"})
+    loose = sv.with_params(active, "i1", {"fp_session": "1", "fp_session_ticks": "100", "imb_pct": "10000"})
+    marks = [
+        len(view(runs, store, trade_no=3, active=items)["payload"]["ranges"][0]["fp_session"]["buy_marks"])
+        for items in (strict, loose)
+    ]
+    assert marks[0] >= marks[1]  # ambang makin tinggi, tanda imbalance tidak bertambah
+
+    old = [dict(placed[0], params={key: placed[0]["params"][key] for key in ("from_ms", "to_ms", "ticks_per_row")})]
+    old[0]["params"].update(va_percent=70, vp=True, tpo=False, levels=True)  # rentang dari versi sebelum footprint
+    assert view(runs, store, trade_no=3, active=old)["payload"]["ranges"][0]["show"]["delta"] is True
+
+
+def test_range_footprint_segment_refuses_too_many_candles(runs, store, monkeypatch):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    active = sv.with_params(sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR), "i1", {"fp_segment": "1"})
+    monkeypatch.setattr(lp, "MAX_FOOTPRINT_CANDLES", 5)
+    out = view(runs, store, trade_no=3, active=active)
+    (entry,) = out["payload"]["ranges"]
+    assert entry["prints"] == [] and "prices" in entry  # profilnya tetap digambar
+    assert (
+        "footprint segment tidak digambar" in out["legend"][0]["detail"] and "12 candle" in out["legend"][0]["detail"]
+    )
+
+
+def test_edit_fields_carry_group_headings():
+    fields = sv.edit_fields(sv.new_item("range", []))
+    heads = [(field["key"], field["head"]) for field in fields if field["head"]]
+    assert heads == [("ticks_per_row", "Profil"), ("fp_segment", "Footprint")]
+    assert [field["key"] for field in fields][:6] == ["ticks_per_row", "va_percent", "vp", "delta", "tpo", "levels"]
+    assert all(field["head"] == "" for field in sv.edit_fields(sv.new_item("bollinger", [])))
 
 
 def test_daily_profiles_merge_when_vp_and_tpo_share_settings(runs, store):
@@ -447,3 +541,312 @@ def test_caches_are_bounded_and_cleared(runs, store):
     sv.clear_cache()
     assert not sv._RUNS and not sv._MINUTES
     assert "bukan pengujian" in sv.NOT_A_TEST.lower() and "aggTrades" in sv.NO_FOOTPRINT
+
+
+# ---------------------------------------------------------------------- skrip kit indikator
+def test_scripts_send_styled_plots_and_drawings(runs, store, minute_bars):
+    import json
+
+    from numora_quant._quant_core_calculation._1_data_n_research.features.kit import run as run_script
+
+    active = [
+        sv.new_item("skrip_contoh_kotak_hari", []),
+    ]
+    active.append(sv.new_item("skrip_contoh_macd", active))
+    active.append(sv.new_item("skrip_contoh_rsi", active, {"period": "7"}))
+    active.append(sv.new_item("skrip_contoh_zigzag", active, {"bars": "2"}))
+    out = view(runs, store, active=active)
+    payload = out["payload"]
+    json.dumps(payload)
+    by_group = {}
+    for line in payload["overlays"]:
+        by_group.setdefault(line["group"], []).append(line)
+    assert [line["style"] for line in by_group["i1"]] == ["stepline"] and by_group["i1"][0]["pane"] == 0
+    macd = by_group["i2"]
+    assert [(line["name"], line["style"], line["pane"]) for line in macd] == [
+        ("Histogram", "columns", 1),
+        ("MACD", "line", 1),
+        ("Sinyal", "line", 1),
+    ]
+    assert macd[0]["title"] == "Contoh: MACD 12 26 9" and macd[1]["title"] == ""
+    assert all("color" in point for point in macd[0]["data"] if "value" in point)  # batang diwarnai per candle
+    assert by_group["i3"][0]["pane"] == 2 and "i4" not in by_group  # zigzag hanya objek gambar
+
+    layers = {(layer["group"], layer["pane"]): layer for layer in payload["drawings"]}
+    assert set(layers) == {("i1", 0), ("i2", 1), ("i3", 2), ("i4", 0)}
+    assert layers[("i2", 1)]["anchor"] == "i2-0" and layers[("i3", 2)]["anchor"] == "i3-0"
+    assert layers[("i1", 0)]["boxes"] and layers[("i1", 0)]["lines"] and layers[("i1", 0)]["labels"]
+    assert len(layers[("i3", 2)]["hlines"]) == 3 and layers[("i3", 2)]["fills"][0]["band"] == [30.0, 70.0]
+    assert len(layers[("i4", 0)]["polylines"]) == 1
+    first, last = payload["candles"][0]["time"], payload["candles"][-1]["time"]
+    assert all(first <= item["time"] <= last for item in layers[("i1", 0)]["bgcolors"])
+
+    # Nilai plot = skrip dijalankan pada seluruh riwayat (bukan hanya jendela layar).
+    frame, _ = resample_minutes(minute_bars, 60)
+    whole = run_script("contoh_rsi", frame, {"period": 7}).frame()["RSI"]
+    by_time = dict(zip((frame["open_time"] // 1000).tolist(), whole.tolist(), strict=True))
+    points = by_group["i3"][0]["data"]
+    assert sum("value" in point for point in points) >= 40
+    for point in points:
+        if "value" in point:
+            assert point["value"] == pytest.approx(by_time[point["time"]], abs=1e-3)
+        else:
+            assert np.isnan(by_time[point["time"]])
+
+    legend = {row["id"]: row for row in out["legend"]}
+    assert legend["i1"]["title"] == "Contoh: kotak hari" and "boxes" in legend["i1"]["detail"]
+    assert legend["i3"]["title"] == "Contoh: RSI berpita 7 70 30" and legend["i3"]["settings"]
+    assert [field["key"] for field in sv.edit_fields(active[2])] == ["period", "upper", "lower"]
+    assert sv.about("skrip_contoh_rsi")["limits"]
+
+    hidden = [dict(item, visible=False) for item in active]
+    quiet = view(runs, store, active=hidden)["payload"]
+    assert quiet["overlays"] == [] and quiet["drawings"] == []
+
+
+def test_a_broken_script_says_why_and_the_chart_survives(runs, store):
+    from numora_quant._quant_core_calculation._1_data_n_research.features.kit import SCRIPTS, indicator
+
+    before = dict(SCRIPTS)
+    try:
+        indicator("Uji rusak", use="a", read="b", limits="c", key="uji_rusak")(lambda s: s.plot(s.bars["tidak_ada"]))
+        indicator("Uji gaya", use="a", read="b", limits="c", key="uji_gaya")(lambda s: s.plot(s.close, style="x"))
+        active = [sv.new_item("skrip_uji_rusak", [])]
+        active.append(sv.new_item("skrip_uji_gaya", active))
+        active.append(sv.new_item("ema", active))
+        out = view(runs, store, active=active)
+        legend = {row["id"]: row["detail"] for row in out["legend"]}
+        assert legend["i1"].startswith("tidak bisa dihitung: KeyError") and "tidak_ada" in legend["i1"]
+        assert "ScriptError" in legend["i2"] and "stepline" in legend["i2"]  # pesan menyebut pilihan yang sah
+        assert {line["group"] for line in out["payload"]["overlays"]} == {"i3"} and out["payload"]["drawings"] == []
+    finally:
+        SCRIPTS.clear()
+        SCRIPTS.update(before)
+        for key in ("skrip_uji_rusak", "skrip_uji_gaya"):
+            ci.CATALOG.pop(key, None)
+
+
+# ---------------------------------------------------------------------- navigator tanggal
+def test_days_window_spans_first_to_last_picked_day():
+    one = sv.days_window(["2024-01-05T08:00:00+08:00"])  # awal session WITA = 00.00 UTC
+    assert one == (T0 + 4 * DAY, T0 + 5 * DAY)
+    assert sv.days_window(["2024-01-05"]) == one  # tanpa zona waktu: hari mulai 08.00 WITA
+    assert sv.days_window(["2024-01-05T00:00:00+00:00"]) == one
+    # urutan klik bebas, tanggal tidak berurutan menjadi satu rentang
+    assert sv.days_window(["2024-01-09T08:00:00+08:00", "2024-01-05T08:00:00+08:00"]) == (T0 + 4 * DAY, T0 + 9 * DAY)
+    with pytest.raises(sv.SimError, match="Belum ada tanggal"):
+        sv.days_window([])
+    with pytest.raises(sv.SimError, match="tidak dikenal"):
+        sv.days_window(["kemarin"])
+
+
+def test_date_window_shows_that_day_and_picks_its_first_trade(runs, store):
+    window = sv.days_window(["2024-01-05"])
+    out = view(runs, store, trade_no=4, window=window)
+    times = [row["time"] * 1000 for row in out["payload"]["candles"]]
+    assert times == [T0 + 4 * DAY + hour * HOUR for hour in range(24)]  # tepat satu session, tidak lebih
+    assert out["trade_no"] == 2 and out["payload"]["focus"] == 2  # trade jam ke-100 ada di hari itu
+    assert out["bars"] == 24 and out["head"]["candles"] == "24"
+    assert out["head"]["window"] == "2024-01-05 08:00 sampai 2024-01-06 08:00 WITA"
+    assert [row["no"] for row in out["rows"]] == ["2"]
+    assert any("navigator tanggal" in note for note in out["notes"])
+    assert not any("Tidak ada trade" in note for note in out["notes"])
+    # jumlah candle isian tidak dipakai di mode tanggal
+    assert view(runs, store, bars=sv.MAX_BARS, window=window)["payload"]["candles"] == out["payload"]["candles"]
+
+    several = view(runs, store, window=sv.days_window(["2024-01-07", "2024-01-05"]))
+    assert len(several["payload"]["candles"]) == 72 and several["trade_no"] == 2
+
+
+def test_date_window_without_trades_keeps_the_trade_card_and_says_so(runs, store):
+    out = view(runs, store, trade_no=3, window=sv.days_window(["2024-01-01"]))
+    assert out["trade_no"] == 3 and out["rows"] == []
+    assert any("Tidak ada trade di tanggal itu" in note and "#3" in note for note in out["notes"])
+
+
+def test_date_window_is_clipped_to_the_record_and_to_the_screen_limit(runs, store, monkeypatch):
+    with pytest.raises(sv.SimError, match="di luar data catatan"):
+        view(runs, store, window=sv.days_window(["2025-03-01"]))
+    with pytest.raises(sv.SimError, match="di luar data catatan"):
+        view(runs, store, window=sv.days_window(["2023-12-25"]))
+    for bad in ((1,), ("a", "b"), None.__class__):
+        with pytest.raises(sv.SimError, match="Jendela tanggal"):
+            view(runs, store, window=bad)
+    edge = view(runs, store, window=(T0 - 2 * DAY, T0 + DAY))  # sebagian di luar: dipotong ke awal data
+    assert edge["payload"]["candles"][0]["time"] * 1000 == T0 and len(edge["payload"]["candles"]) == 24
+
+    monkeypatch.setattr(sv, "MAX_BARS", 60)
+    cut = view(runs, store, window=sv.days_window(["2024-01-05", "2024-01-07"]))  # 72 candle diminta
+    assert len(cut["payload"]["candles"]) == 60
+    assert cut["payload"]["candles"][0]["time"] * 1000 == T0 + 4 * DAY  # yang dibuang adalah ujung belakang
+    assert any("dipotong menjadi 60 candle" in note for note in cut["notes"])
+
+
+def test_date_window_never_enters_the_holdout():
+    span = sv._span(record(data_end="2026-12-01 00:00"))  # catatan berakhir di dalam holdout: dipotong di awalnya
+    day = PROJECT_HOLDOUT.start_ms
+    for window in ((day, day + DAY), (day + 30 * DAY, day + 31 * DAY)):
+        with pytest.raises(sv.SimError, match="di luar data catatan"):
+            sv._date_window(window, HOUR, span)
+    # jendela yang melewati batas dipotong tepat di awal holdout
+    assert sv._date_window((day - DAY, day + DAY), HOUR, span) == (day - DAY, day, False)
+
+
+# ---------------------------------------------------------------------- timeframe bebas (menit)
+def test_free_timeframe_draws_candles_resampled_from_the_one_minute_store(runs, store, minute_bars):
+    base = view(runs, store, trade_no=3)
+    same = view(runs, store, trade_no=3, timeframe=60)
+    assert same["payload"] == base["payload"] and same["head"] == base["head"]  # 60 = timeframe catatan
+    assert base["timeframe"] == base["own_timeframe"] == 60 and base["bars_limit"] == sv.MAX_BARS
+    assert not any("timeframe" in note for note in base["notes"])
+
+    frame = minute_bars.assign(taker_buy_base=0.5)
+    for minutes in (15, 45, 7, 1):
+        out = view(runs, store, trade_no=3, timeframe=minutes)
+        payload, candles = out["payload"], out["payload"]["candles"]
+        assert out["tf_ms"] == minutes * MINUTE and out["timeframe"] == minutes and out["own_timeframe"] == 60
+        assert payload["chart_seconds"] == minutes * 60 and len(candles) == 60
+        assert set(np.diff([candle["time"] for candle in candles]).tolist()) == {minutes * 60}
+        expected, _ = resample_minutes(frame, minutes)
+        by_time = expected.set_index("open_time")
+        for candle in (candles[0], candles[-1]):
+            row = by_time.loc[candle["time"] * 1000]
+            assert (candle["open"], candle["high"], candle["low"], candle["close"], candle["volume"]) == pytest.approx(
+                (row["open"], row["high"], row["low"], row["close"], float(minutes))
+            )
+        assert out["head"]["timeframe"] == f"{minutes} menit (catatan 60 menit)"
+        assert any(f"timeframe {minutes} menit" in note and "Trade arsip tetap" in note for note in out["notes"])
+        assert payload["view_key"] != base["payload"]["view_key"] and payload["key"] != base["payload"]["key"]
+        assert out["total"] == len(PLAN) and out["trade_no"] == 3  # trade arsip tidak berubah
+
+
+def test_trades_sit_on_the_chart_candle_that_holds_their_time(runs, store):
+    quarter = 15 * MINUTE
+    trades = make_trades()
+    trades.loc[0, "entry_time"] = T0 + 30 * HOUR + 20 * MINUTE  # masuk di tengah jam: candle 15 menit yang memuatnya
+    root = runs[0].parent / "runs_quarter"
+    rec = save(root, record(), trades)
+    out = sv.build([rec], RUN, trade_no=1, bars=60, timeframe=15, runs_root=root, data_dir=store)
+    box = next(row for row in out["payload"]["trades"] if row["no"] == 1)
+    assert box["from"] * 1000 == T0 + 30 * HOUR + 15 * MINUTE
+    assert box["to"] * 1000 == (T0 + 34 * HOUR + HOUR - 1) // quarter * quarter
+    assert not box["open_left"] and not box["open_right"]
+
+
+def test_screen_limit_follows_the_timeframe(runs, store, monkeypatch):
+    assert [sv.bars_limit(minutes) for minutes in (1, 15, 60, 61, 240, 1440)] == [2000, 2000, 2000, 1967, 500, 83]
+    monkeypatch.setattr(sv, "MAX_SPAN_MINUTES", 55 * 120)
+    assert sv.bars_limit(120) == 55 and sv.bars_limit(1440) == sv.MIN_BARS  # tidak pernah di bawah batas bawah
+    out = view(runs, store, trade_no=3, bars=80, timeframe=120)
+    assert out["bars"] == 55 == out["bars_limit"] and len(out["payload"]["candles"]) == 55
+    assert any("dikecilkan dari 80 menjadi 55" in note for note in out["notes"])
+    ok = view(runs, store, trade_no=3, bars=55, timeframe=120)
+    assert not any("dikecilkan" in note for note in ok["notes"])
+    cut = view(runs, store, timeframe=120, window=sv.days_window(["2024-01-03", "2024-01-09"]))  # 84 candle diminta
+    assert len(cut["payload"]["candles"]) == 55 and any("dipotong menjadi 55 candle" in note for note in cut["notes"])
+
+
+def test_strategy_lines_keep_the_record_timeframe_and_are_spread_over_smaller_candles(runs, store):
+    active = sv.default_active("donchian_breakout")[:1]
+    screen = (T0 + 96 * HOUR, T0 + 156 * HOUR)  # layar yang sama untuk dua timeframe: 60 jam
+    hourly = view(runs, store, active=active, window=screen)
+    lines = {line["name"]: {p["time"]: p.get("value") for p in line["data"]} for line in hourly["payload"]["overlays"]}
+
+    out = view(runs, store, active=active, timeframe=15, window=screen)
+    assert out["legend"][0]["detail"].startswith("dihitung di timeframe catatan (60 menit) · ")
+    spread = out["payload"]["overlays"]
+    assert [line["name"] for line in spread] == list(lines)
+    for line in spread:
+        assert len(line["data"]) == 240
+        for point in line["data"]:  # tiap candle 15 menit memakai nilai candle 60 menit yang memuatnya
+            assert point.get("value") == lines[line["name"]][point["time"] // 3600 * 3600]
+    assert any("value" in point for point in spread[0]["data"])
+
+    # Layar yang berakhir di tengah jam: jam yang belum selesai di tepi layar tidak punya nilai (tidak melihat
+    # candle sesudah layar).
+    half = view(runs, store, active=active, timeframe=15, window=(T0 + 96 * HOUR, T0 + 100 * HOUR + 30 * MINUTE))
+    tail = half["payload"]["overlays"][0]["data"]
+    assert len(tail) == 18 and all("value" in point for point in tail[:16])
+    assert all("value" not in point for point in tail[16:])
+
+    for minutes in (45, 7, 120):  # tidak membagi habis 60: tidak digambar, sebabnya ditulis
+        other = view(runs, store, trade_no=3, active=active, timeframe=minutes, bars=50)
+        assert other["payload"]["overlays"] == [] and "tidak membagi habis" in other["legend"][0]["detail"]
+        assert "mis. 5, 15, 30" in other["legend"][0]["detail"]
+    assert sv._divisor_hint(1) == "1" and sv._divisor_hint(240) == "30, 60, 120"
+
+
+def test_indicators_are_computed_on_the_chart_timeframe(runs, store, minute_bars):
+    active = [sv.new_item("ema", [], {"period": "20"})]
+    out = view(runs, store, trade_no=3, active=active, timeframe=15)
+    (line,) = out["payload"]["overlays"]
+    frame, _ = resample_minutes(minute_bars.assign(taker_buy_base=0.5), 15)
+    expected = frame["close"].ewm(span=20, adjust=False).mean()
+    by_time = dict(zip(frame["open_time"] // 1000, expected, strict=True))
+    for point in (line["data"][0], line["data"][-1]):
+        assert point["value"] == pytest.approx(by_time[point["time"]], rel=1e-3)
+
+
+# ---------------------------------------------------------------------- profil session (tata letak Research)
+def test_session_profiles_cover_every_day_on_screen_without_reading_past_it(runs, store):
+    active = [sv.new_item("session", [])]
+    out = view(runs, store, trade_no=3, active=active)
+    payload = out["payload"]
+    times = [candle["time"] * 1000 for candle in payload["candles"]]
+    days = sorted({time // DAY * DAY for time in times})
+    entries = payload["ranges"]
+    assert len(entries) == len(days) >= 3 and out["legend"][0]["detail"].startswith(f"{len(days)} session")
+    assert out["legend"][0]["title"].startswith("Profil session") and out["legend"][0]["settings"] is True
+    assert payload["profiles"] == []  # profil harian lama tidak ikut terpasang
+    for day, entry in zip(days, entries, strict=True):
+        inside = [time for time in times if day <= time < day + DAY]
+        assert entry["fixed"] is True and entry["range"] is True and entry["id"] == f"i1@{day // 1000}"
+        assert (entry["from"] * 1000, entry["to"] * 1000) == (inside[0], inside[-1])
+        assert entry["show"] == {"vp": True, "tpo": False, "delta": True, "both": False, "levels": True}
+        assert len(entry["prices"]) == len(entry["vp"]) and entry["vp_val"] <= entry["vp_poc"] <= entry["vp_vah"]
+    # Session pertama dan tengah dihitung satu hari penuh (sebagian candle-nya di kiri layar, itu masa lalu).
+    assert sum(entries[0]["vp"]) == pytest.approx(1440) and sum(entries[1]["vp"]) == pytest.approx(1440)
+    # Session di tepi kanan layar berhenti di candle terakhir yang terlihat: tidak ada menit sesudah layar.
+    seen = (times[-1] + HOUR - days[-1]) // MINUTE
+    assert 0 < seen < 1440 and sum(entries[-1]["vp"]) == pytest.approx(seen)
+
+    # Satu session penuh = profil rentang yang diseret tepat di hari itu.
+    dragged = sv.place_range([], "", days[1], days[1] + 23 * HOUR)
+    (same,) = view(runs, store, trade_no=3, active=dragged)["payload"]["ranges"]
+    for name in ("prices", "vp", "tpo", "vp_poc", "vp_vah", "vp_val", "vp_bull", "vp_bear"):
+        assert entries[1][name] == same[name], name
+    assert "fixed" not in same
+
+    # Timeframe chart tidak mengubah hitungannya: profil selalu dari candle 1 menit.
+    fine = view(runs, store, active=active, timeframe=15, window=(days[1], days[1] + DAY))["payload"]["ranges"]
+    assert len(fine) == 1 and fine[0]["vp"] == entries[1]["vp"] and fine[0]["span"] == 24 * 3600
+
+    hidden = [dict(active[0], visible=False)]
+    assert view(runs, store, trade_no=3, active=hidden)["payload"]["ranges"] == []
+    with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
+        sv.new_item("session", active)
+
+
+def test_session_profiles_with_tpo_footprints_and_a_dragged_range(runs, store, monkeypatch):
+    active = [sv.new_item("session", [], {"tpo": "1", "fp_segment": "1", "fp_session": "1"})]
+    base = view(runs, store, trade_no=3, active=active)
+    first = base["start_ms"]
+    active = sv.place_range(active, "", first + 5 * HOUR, first + 16 * HOUR)
+    out = view(runs, store, trade_no=3, active=active)
+    fixed = [entry for entry in out["payload"]["ranges"] if entry.get("fixed")]
+    loose = [entry for entry in out["payload"]["ranges"] if not entry.get("fixed")]
+    assert len(loose) == 1 and loose[0]["id"] == "i2" and len(fixed) >= 3
+    assert all(entry["show"]["tpo"] and entry["show"]["both"] for entry in fixed)
+    assert all(entry["fp_session"]["prices"] and entry["prints"] for entry in fixed)
+    printed = sum(len(entry["prints"]) for entry in fixed)
+    detail = out["legend"][0]["detail"]
+    assert printed == 60 and f"footprint segment {printed} candle" in detail and detail.count("footprint segment") == 1
+
+    monkeypatch.setattr(lp, "MAX_DAYS", 2)
+    few = view(runs, store, trade_no=3, active=active[:1])
+    assert len(few["payload"]["ranges"]) == 2 and "hanya 2 session terakhir" in few["legend"][0]["detail"]
+    assert few["payload"]["ranges"][-1]["to"] == out["payload"]["candles"][-1]["time"]
+
+    bad = [dict(active[0], params={**active[0]["params"], "ticks_per_row": 0})]  # di bawah batas mesin
+    refused = view(runs, store, trade_no=3, active=bad)
+    assert refused["payload"]["ranges"] == [] and refused["legend"][0]["detail"].startswith("tidak digambar")

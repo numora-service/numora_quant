@@ -1,7 +1,11 @@
 """Periksa state dan susunan sub-tab Simulasi tanpa server, jaringan, atau data pasar asli."""
 
+import asyncio
 import json
+from datetime import date
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 import reflex as rx
 
@@ -17,6 +21,9 @@ from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests._helper
     raw_klines,
 )
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing.tests.test_sim_view import DAYS, PLAN, record, save
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_calendar_cmp import (
+    CalendarViewState,
+)
 from numora_quant._quant_core_visual._2_strategy import _sim_states as states
 from numora_quant._quant_core_visual._2_strategy._sim_states import Sim_State
 from numora_quant._quant_core_visual._2_strategy._sim_tab import sim_tab
@@ -61,13 +68,14 @@ def test_open_lists_archived_results_and_draws_the_latest(state):
     assert event is not None and not state.Error and not state.Busy
     assert len(state.Runs) == 2 and state.Run == state.Runs[0] and "T000002" in state.Run
     assert state.Total == len(PLAN) and state.Trade_No == 1 and state.Trade_Text == "1"
-    assert keys(state) == ["volume", "vp"]  # masuk acak tidak punya garis strategi
+    assert keys(state) == ["volume", "session"]  # masuk acak tidak punya garis strategi
+    assert state.Timeframe_Text == "60" and state.Bars_Max == sim.MAX_BARS and state._tf == 0
     assert state.Head["verdict"] == "BELUM LAYAK" and state.Head["trade"] == "#1 LONG"
     assert [row["no"] for row in state.Rows] == ["1"] and state.Rows[0]["selected"] == "1"
     assert [row["visible"] for row in state.Legend] == ["1", "1"]
-    assert {row["key"] for row in state.Listing} >= {"ema", "vp", "tpo", "range", "strategy"}
+    assert {row["key"] for row in state.Listing} >= {"ema", "vp", "tpo", "range", "session", "strategy"}
     taken = {row["key"] for row in state.Listing if row["taken"] == "1"}
-    assert {"volume", "vp"} <= taken and "ema" not in taken
+    assert {"volume", "session"} <= taken and "ema" not in taken and "vp" not in taken
     assert [row["first"] for row in state.Listing].count("1") == len({row["group"] for row in state.Listing})
 
 
@@ -75,13 +83,13 @@ def test_switching_record_swaps_strategy_lines_and_keeps_other_indicators(state)
     state.open()
     state.add("ema")
     state.range_taken(json.dumps({"from": (T0 + 2 * HOUR) // 1000, "to": (T0 + 9 * HOUR) // 1000}))
-    assert keys(state) == ["volume", "vp", "ema", "range"]
+    assert keys(state) == ["volume", "session", "ema", "range"]
     assert state.set_run("tidak ada") is None and state.set_run(state.Run) is None
     state.step(1)
     assert state.Trade_No == 2
     assert state.set_run(state.Runs[1]) is not None
     assert "T000001" in state.Run and state.Trade_No == 1 and not state.Edit_Id
-    assert keys(state) == ["strategy", "volume", "vp", "ema"]  # rentang milik catatan lama dibuang
+    assert keys(state) == ["strategy", "volume", "session", "ema"]  # rentang milik catatan lama dibuang
     assert state.Legend[0]["title"] == "Garis strategi donchian_breakout" and state.Legend[0]["settings"] == "0"
 
 
@@ -114,11 +122,142 @@ def test_navigation_by_step_number_date_and_table_row(state):
     assert state.set_wheel(False) is not None and state.Wheel is False
 
 
+def test_date_navigator_opens_the_picked_days_and_trade_navigation_leaves_it(state, monkeypatch):
+    picked = SimpleNamespace(Selected_Days=[])
+
+    async def other_state(self, cls):
+        assert cls is states.Chart_State
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    assert asyncio.run(state.open_days()) is None and state._window == []  # belum ada tanggal: chart dibiarkan
+
+    picked.Selected_Days = ["2024-01-05T08:00:00+08:00"]
+    assert asyncio.run(state.open_days()) is not None and not state.Error
+    assert state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    assert state.Head["candles"] == "24" and state.Head["window"].startswith("2024-01-05 08:00")
+    assert state.Trade_No == 2 and state.Trade_Text == "2"  # trade pertama di tanggal itu
+    assert any("navigator tanggal" in note for note in state.Notes)
+
+    state.add("ema")  # memasang indikator tidak keluar dari tanggal yang dipilih
+    assert state.Head["candles"] == "24" and state._window
+
+    picked.Selected_Days = ["2030-01-01T08:00:00+08:00"]  # di luar data catatan: ditolak, chart lama tetap
+    assert asyncio.run(state.open_days()) is None
+    assert "di luar data catatan" in state.Error and state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    picked.Selected_Days = ["bukan tanggal"]
+    asyncio.run(state.open_days())
+    assert "tidak dikenal" in state.Error and state._window == [T0 + 96 * HOUR, T0 + 120 * HOUR]
+
+    assert state.step(1) is not None and state._window == [] and state.Head["candles"] == "60"  # kembali ke trade
+    picked.Selected_Days = ["2024-01-05T08:00:00+08:00", "2024-01-07T08:00:00+08:00"]
+    asyncio.run(state.open_days())
+    assert state.Head["candles"] == "72"
+    assert state.set_run(state.Runs[1]) is not None and state._window == []
+
+
+def test_free_timeframe_in_minutes_is_typed_and_applied_by_the_show_button(state, monkeypatch):
+    state.open()
+    state.set_run(state.Runs[1])  # Donchian: punya garis strategi
+    assert state.Head["timeframe"] == stv.timeframe_text(record()) and state.Timeframe_Text == "60"
+
+    state.set_text("Timeframe_Text", "15")
+    assert state.go() is not None and not state.Error
+    assert state._tf == 15 and state.Timeframe_Text == "15" and state.Head["timeframe"] == "15 menit (catatan 60 menit)"
+    assert state.Head["candles"] == "60" and any("timeframe 15 menit" in note for note in state.Notes)
+    assert "dihitung di timeframe catatan (60 menit)" in state.Legend[0]["detail"]
+
+    state.set_text("Timeframe_Text", "45")  # bebas, tetapi tidak membagi habis 60: garis strategi tidak digambar
+    assert state.go() is not None and state._tf == 45 and "tidak membagi habis" in state.Legend[0]["detail"]
+
+    for text, message in (("0", "1 sampai 1440"), ("1441", "1 sampai 1440"), ("7,5", "bulat"), ("x", "bulat")):
+        state.set_text("Timeframe_Text", text)
+        assert state.go() is None and message in state.Error and state._tf == 45
+    assert state.Head["timeframe"].startswith("45 menit")  # chart lama tetap
+
+    state.set_text("Timeframe_Text", "")  # dikosongkan = kembali ke timeframe catatan
+    assert state.go() is not None and state._tf == 0 and state.Timeframe_Text == "60"
+    state.set_text("Timeframe_Text", "60")  # sama dengan timeframe catatan = tetap ikut catatan
+    state.go()
+    assert state._tf == 0 and not state.Error
+
+    monkeypatch.setattr(sim, "MAX_SPAN_MINUTES", 50 * 240)  # batas jumlah candle mengikuti timeframe
+    state.set_text("Timeframe_Text", "240")
+    assert state.go() is not None and state.Bars_Max == 50
+    assert (
+        state._bars == 50 and state.Bars_Text == "50" and any("dikecilkan dari 60 menjadi 50" in n for n in state.Notes)
+    )
+    assert state.set_run(state.Runs[0]) is not None and state._tf == 240  # timeframe pilihan ikut ke catatan lain
+
+
+def test_changing_only_the_timeframe_keeps_the_picked_date(state, monkeypatch):
+    picked = SimpleNamespace(Selected_Days=["2024-01-05T08:00:00+08:00"])
+
+    async def other_state(self, cls):
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    asyncio.run(state.open_days())
+    window = [T0 + 96 * HOUR, T0 + 120 * HOUR]
+    assert state._window == window and state.Head["candles"] == "24" and state.Bars_Text == "60"
+
+    state.set_text("Timeframe_Text", "30")
+    assert state.go() is not None and state._window == window  # tetap di tanggal itu
+    assert state.Head["candles"] == "48" and state._tf == 30 and state._bars == 60 and state.Bars_Text == "60"
+    state.set_text("Timeframe_Text", "2000")  # ditolak: tanggal dan timeframe yang tampil tetap
+    assert state.go() is None and state._window == window and state._tf == 30
+
+    assert state.go() is None  # isian masih salah
+    state.set_text("Timeframe_Text", "30")
+    assert state.go() is not None and state._window == []  # Tampilkan tanpa mengganti timeframe: kembali ke trade
+    assert state.Head["candles"] == "60" and state._tf == 30
+
+
+def test_navigator_outside_research_skips_the_heavy_research_charts(monkeypatch):
+    chart = states.Chart_State(_reflex_internal_init=True)
+    days = pd.DataFrame({"datetime": pd.date_range("2021-01-01 08:00", periods=3, freq="D", tz="Asia/Makassar")})
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("chart Research tidak boleh dihitung selama dijeda")
+
+    monkeypatch.setattr(states.Chart_State, "_selected_starts", touched)
+    monkeypatch.setattr(states.Chart_State, "_load_drill_window", touched)
+    assert chart.Figures_Paused is False
+    chart.pause_figures()
+    chart.Monthly_Dataframe = days
+    chart.Selected_Days = [days["datetime"][1].isoformat()]
+    chart.Drill_Hours = [3]
+    for figure in (chart.Session_Figures, chart.Hour_Figures, chart.Minute_Figures):
+        assert not figure.data  # hanya gambar tunggu, tanpa membaca data
+
+    chart.Selected_Days = []
+    chart.resume_figures()  # kembali ke Research tanpa tanggal terpilih: hari pertama bulan itu, seperti semula
+    assert chart.Figures_Paused is False
+    assert chart.Selected_Days == [days["datetime"][0].isoformat()] and chart.Session_PointIndex == [0]
+    chart.Selected_Days = [days["datetime"][2].isoformat()]
+    chart.resume_figures()  # tanggal yang dipilih di Simulasi dipertahankan
+    assert chart.Selected_Days == [days["datetime"][2].isoformat()]
+
+
+def test_research_reopens_on_the_month_last_shown_in_the_navigator():
+    view = CalendarViewState(_reflex_internal_init=True)
+    untouched = view.restore_view()
+    assert "set_date" in str(untouched.handler.fn.__qualname__) and "2021" not in str(untouched.args)
+    view.view_date = date(2021, 2, 1)
+    moved = view.restore_view()
+    assert "2021-02-01" in str(moved.args)
+
+
 def test_add_edit_hide_and_remove_an_indicator(state):
     state.open()
     state.set_picker(True)
     state.set_search("rsi")
-    assert state.Picker_Open and [row["key"] for row in state.Listing] == ["rsi"]
+    assert state.Picker_Open and [row["key"] for row in state.Listing] == [
+        "rsi",
+        "skrip_contoh_rsi",
+    ]  # bawaan dulu, lalu kelompok Skrip
     state.set_picker(True)
     assert state.Search == "" and len(state.Listing) > 5
     assert state.add("rsi") is not None and not state.Picker_Open
@@ -150,8 +289,8 @@ def test_add_edit_hide_and_remove_an_indicator(state):
     state.remove(item["id"])
     assert "rsi" not in keys(state) and state.Edit_Id == "" and len(state.Legend) == 2
 
-    state.add("vp")
-    assert "sudah terpasang" in state.Error and keys(state).count("vp") == 1
+    state.add("session")
+    assert "sudah terpasang" in state.Error and keys(state).count("session") == 1
     state.add("tidak_ada")
     assert "tidak ada di katalog" in state.Error
     assert state.add("volume") is None  # sekali pasang

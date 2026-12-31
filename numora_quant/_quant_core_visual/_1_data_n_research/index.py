@@ -10,7 +10,8 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 from ._components.data_cmp.Upload_cmp               import upload_cmp
 # from ._components.research_cmp.charting1        import research_cmp
 # from ._components.research_cmp.composite_chart  import numora_composite_chart
-from ._components.research_cmp.research_calendar_cmp    import research_calendar, research_calendar_str
+from ._components.research_cmp.date_navigator           import date_navigator
+from ._components.research_cmp.research_calendar_cmp   import CalendarViewState
 from ._components.research_cmp.tutorial_cmp             import tutorial_section
 from ._components.research_cmp.research_lab             import research_lab_section
 # from ._components.research_cmp.research_chart_cmp       import research_chart_cmp, render_monthly_btc_chart
@@ -36,24 +37,6 @@ def Tab_Data()->rx.Component:
         key="Tab_Data"
     )
     
-def Triger()->rx.Component:
-    return rx.box(
-                research_calendar_str(),
-                
-                border_radius   = "15px 15px 0 0",
-                background      = "rgba(255, 255, 255, 0.1)" ,
-                backdrop_filter = "blur(5px)",
-                border          = "1px solid rgba(255, 255, 255, 0.2)",
-                box_shadow      = "0 4px 30px rgba(0, 0, 0, 0.1)",
-                padding         = "10px",
-                
-                justify_items   = "center",
-                position        = "fixed", 
-                top             = "100%",
-                left            = "50%",
-                transform       = "translate(-50%, -100%)",
-                z_index         = "99"
-            ) 
 
 def Tab_Research()->rx.Component:
     
@@ -67,64 +50,7 @@ def Tab_Research()->rx.Component:
         
         rx.grid (
             
-            rx.drawer.root(
-            rx.drawer.trigger(Triger()),
-            rx.drawer.overlay(z_index="5"),
-            rx.drawer.portal(
-                rx.drawer.content(  
-                    # rx.drawer.close(
-                    #             Triger()
-                    #         ),
-                    rx.box(
-                       
-                        rx.grid(
-                            # rx.text("Symbol Info "),
-                            # render_monthly_btc_chart(),
-                            research_calendar(mode="month", include_header=False),
-                            Monthly_Chart(),
-                            research_calendar(mode="point_picker", include_header=False),
-                                                       
-                            # research_calendar(mode="day", include_header=False),
-                            
-                            columns="3",
-                            justify_items="center",
-                            align_items= "stretch",
-                            
-                            grid_template_areas="symbol year day",
-                            grid_template_columns="0.7fr 1fr 0.7fr",
-                            spacing="1"
-                        ),
-                        
-                        align_items="center",
-                        direction="column",
-                        
-                        width="100%",   
-                        
-                        # Glass Effect
-                        border_radius   = "15px",
-                        background      = "rgba(255, 255, 255, 0.1)" ,
-                        backdrop_filter = "blur(5px)",
-                        border          = "1px solid rgba(255, 255, 255, 0.3)",
-                        box_shadow      = "0 4px 30px rgba(0, 0, 0, 0.1)",
-                        padding         = "10px",
-                       
-               
-                        
-                    ),
-                    top     = "auto",
-                    right   = "auto",
-                    width   = "100%",
-                    padding ="0 2em 1em 2em",
-                   
-                    # background_color=rx.color("blue", 3),
-                    
-                )
-            ),
-            direction="bottom",
-            modal=False,
-            handle_only=True, 
-            prevent_scroll_restoration=False
-        ),
+            date_navigator(),
             
             
             
@@ -155,7 +81,8 @@ def Tab_Research()->rx.Component:
     route="/terminal/data_n_research", 
     title="Numora | Data & Research",
     on_load=[
-        Research_State.set_date(),
+        Chart_State.resume_figures,  # Simulasi menjeda chart Research saat memakai navigator tanggal yang sama
+        CalendarViewState.restore_view,  # bulan terakhir di navigator; belum disentuh = Research_State.set_date()
         Chart_State.set_session_selection,
         Chart_State.set_Monthly_DF,
         # TestPlotlyState.init_chart

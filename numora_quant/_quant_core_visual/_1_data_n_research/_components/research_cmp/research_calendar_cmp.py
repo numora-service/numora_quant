@@ -69,6 +69,17 @@ class CalendarViewState(rx.State):
 
     
 
+    @rx.event
+    def restore_view(self):
+        """Saat halaman Research dibuka: pakai lagi bulan yang terakhir dipilih di navigator (termasuk dari Simulasi).
+
+        Navigator belum disentuh = perilaku lama (bulan dari empat minggu lalu). Tanpa ini label navigator dan
+        chart bulanannya bisa menunjuk bulan yang berbeda sesudah pindah halaman.
+        """
+        if self.view_date == self.view_today:
+            return Research_State.set_date()
+        return Research_State.set_date(self.date_str)
+
     # --- VARIABEL UNTUK HEADER & DROPDOWN ---
     @rx.var
     def current_month_name(self) -> str:
@@ -274,7 +285,12 @@ def _body_day() -> rx.Component:
         
     )
     
-def _body_day2_point_picker()-> rx.Component:
+def _body_day2_point_picker(on_pick: Any = None)-> rx.Component:
+    """`on_pick`: kejadian tambahan sesudah pilihan tanggal berubah (dipakai sub-tab Simulasi). None = tanpa tambahan."""
+    def picked(index):
+        chosen = Chart_State.set_session_selection_date(index)
+        return chosen if on_pick is None else [chosen, on_pick]
+
     return rx.vstack(
             rx.grid(
                 rx.foreach(
@@ -294,7 +310,7 @@ def _body_day2_point_picker()-> rx.Component:
                                 # item["label"],
                                 id = f"{item["label"]}",
                                 as_child=True,
-                                on_change=lambda: Chart_State.set_session_selection_date(item["points"]),     
+                                on_change=lambda: picked(item["points"]),
                                 
                                 # variant=rx.cond(item["full_date"] == Research_State.research_date, "solid", "soft"),
                                 # variant=rx.cond(Chart_State.Session_PointIndex.contains(item["points"]), "solid", "soft"),
@@ -495,9 +511,10 @@ def research_calendar_str():
 # ==========================================
 # 5. KOMPONEN UTAMA (REUSABLE)
 # ==========================================
-def research_calendar(mode: str = "day", include_header:bool=True,**props):
+def research_calendar(mode: str = "day", include_header:bool=True, on_pick: Any = None, **props):
     """
     Komponen utama kalender. Memilih header dan body berdasarkan mode.
+    `on_pick` hanya dipakai mode "point_picker": kejadian tambahan sesudah pilihan tanggal berubah.
     """
     return rx.box(
         rx.vstack(
@@ -516,7 +533,7 @@ def research_calendar(mode: str = "day", include_header:bool=True,**props):
                 ("day", _body_day()),
                 ("month", _body_month2()),
                 ("year", _body_year()),
-                ("point_picker", _body_day2_point_picker()),
+                ("point_picker", _body_day2_point_picker(on_pick)),
                 _body_day() # default
             ),
             
