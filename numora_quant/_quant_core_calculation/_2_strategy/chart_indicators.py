@@ -52,12 +52,19 @@ _DAY_MS = 86_400_000  # satu session: 00.00 UTC sampai 00.00 UTC (08.00 WITA)
 MAX_PERIOD = 5000  # periode di atas ini butuh riwayat yang terlalu panjang untuk satu layar
 OI_COLUMN = "sum_open_interest"  # kolom arsip metrics (`io/metrics_store.py`) yang ditempel `sim_view` ke candle
 OI_VALUE_COLUMN = "sum_open_interest_value"
-METRICS_KEYS = frozenset({"open_interest", "oi_change"})  # indikator yang butuh kolom arsip metrics di `bars`
+# Indikator yang butuh kolom arsip metrics di `bars`.
+METRICS_KEYS = frozenset({"open_interest", "oi_change", "long_short_ratio"})
+# Tiga kolom rasio arsip metrics. Artinya dicocokkan 31 Des 2026 dengan REST `/futures/data/*` untuk 30 Des 2026:
+# selisih terbesar 0,0005 pada cap waktu yang sama (lihat docs/DATA_OPEN_INTEREST.md).
+RATIO_TOP_ACCOUNTS = "count_toptrader_long_short_ratio"  # topLongShortAccountRatio
+RATIO_TOP_POSITIONS = "sum_toptrader_long_short_ratio"  # topLongShortPositionRatio
+RATIO_ALL_ACCOUNTS = "count_long_short_ratio"  # globalLongShortAccountRatio
 GEX_KEYS = frozenset({"gex", "gex_walls"})  # indikator yang butuh kolom `io/option_store.py` di `bars`
-GEX_NET, GEX_TOTAL, GEX_CALL_WALL, GEX_PUT_WALL = "net_gex", "total_gex", "call_wall", "put_wall"
+GEX_NET, GEX_TOTAL, GEX_CALL_WALL, GEX_PUT_WALL = "net_gex", "total_gex", "call_oi_wall", "put_oi_wall"
 GEX_MISSING = (
-    "arsip opsi tidak ada untuk tanggal ini (Binance hanya menerbitkan 18 Mei sampai 23 Okt 2023); unduh dengan "
-    "`python scripts/sync_option_gex.py`"
+    "data opsi tidak ada untuk tanggal ini. Arsip Binance hanya 18 Mei sampai 23 Okt 2023 (unduh dengan "
+    "`python scripts/sync_option_gex.py`); sesudah itu hanya ada potret yang kamu kumpulkan sendiri dengan "
+    "`python scripts/collect_option_gex.py`"
 )
 OI_MISSING = (
     "arsip open interest belum ada untuk tanggal ini; unduh dengan `python scripts/sync_open_interest.py` "
@@ -400,6 +407,38 @@ def _oi_change(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"Perubahan OI (%)": (series / series.shift(int(params["period"])) - 1.0) * 100.0}
 
 
+def _long_short_ratio(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Rasio long/short akun dan posisi dari arsip metrics: potret 5 menit terakhir sebelum candle tutup."""
+    chosen = (
+        ("Trader besar, akun", RATIO_TOP_ACCOUNTS, "top_accounts"),
+        ("Trader besar, posisi", RATIO_TOP_POSITIONS, "top_positions"),
+        ("Semua akun", RATIO_ALL_ACCOUNTS, "all_accounts"),
+    )
+    lines = {name: _oi_series(bars, column) for name, column, key in chosen if params[key]}
+    if not lines:
+        raise IndicatorError("nyalakan paling sedikit satu garis rasio")
+    return lines
+
+
+def _taker_ratio(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
+    """Volume beli agresif dibagi volume jual agresif tiap candle, dari kolom taker buy candle.
+
+    Untuk candle 5 menit angkanya cocok dengan kolom `sum_taker_long_short_vol_ratio` arsip metrics pada potret
+    bercap AKHIR candle (15 Agu 2023 dan 10 Mar 2025: selisih median 0,0000 dan 0,0005, terbesar 0,08 dan 0,03),
+    tetapi dihitung dari candle supaya benar untuk timeframe berapa pun. Kosong bila volume jual agresif nol.
+    """
+    if "taker_buy_base" not in bars.columns:
+        raise IndicatorError("kolom taker buy tidak ada di candle store")
+    buy = pd.to_numeric(bars["taker_buy_base"], errors="coerce")
+    sell = pd.to_numeric(bars["volume"], errors="coerce") - buy
+    ratio = (buy / sell).where(sell > 0)
+    period = int(params["period"])
+    if period > 1:
+        buy_sum, sell_sum = buy.rolling(period).sum(), sell.rolling(period).sum()
+        ratio = (buy_sum / sell_sum).where(sell_sum > 0)
+    return {"Beli/jual taker": ratio}
+
+
 def _gex_series(bars: pd.DataFrame, column: str) -> pd.Series:
     """Kolom GEX yang ditempel `sim_view`; galat yang bisa dibaca bila arsip opsi tanggal itu tidak ada."""
     if column not in bars.columns:
@@ -419,8 +458,18 @@ def _gex(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
 
 
 def _gex_walls(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
-    """Strike dengan GEX call terbesar dan strike dengan GEX put terbesar pada potret terakhir."""
-    return {"Call wall": _gex_series(bars, GEX_CALL_WALL), "Put wall": _gex_series(bars, GEX_PUT_WALL)}
+    """Strike dengan open interest call terbesar dan strike dengan open interest put terbesar.
+
+    Wall yang jaraknya dari harga tutup candle lebih dari `max_distance` persen tidak digambar (garis terputus),
+    supaya skala harga tidak ikut melebar sampai candle sulit dibaca.
+    """
+    close = pd.to_numeric(bars["close"], errors="coerce")
+    limit = float(params["max_distance"]) / 100.0
+    lines = {}
+    for name, column in (("Call wall", GEX_CALL_WALL), ("Put wall", GEX_PUT_WALL)):
+        wall = _gex_series(bars, column)
+        lines[name] = wall.where((wall - close).abs() <= close * limit)
+    return lines
 
 
 def _session_levels(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
@@ -745,16 +794,63 @@ register(
 )
 register(
     ChartIndicator(
-        key="gex",
-        name="Gamma exposure (opsi Binance, 2023)",
+        key="long_short_ratio",
+        name="Rasio long/short (futures)",
         group="Order flow",
-        use="Taksiran gamma exposure dari opsi BTC di Binance, per jam, di panel sendiri. Untuk mempelajari apakah "
+        use="Perbandingan akun atau posisi long terhadap short di futures Binance, di panel sendiri. Untuk melihat "
+        "ke sisi mana trader condong, dan apakah trader besar berbeda dari kebanyakan akun.",
+        read='Di atas 1: lebih banyak long daripada short. Di bawah 1: lebih banyak short. "Trader besar" = 20% '
+        'akun dengan saldo margin terbesar. "akun" menghitung jumlah akun (tiap akun sekali), "posisi" '
+        'menghitung besar posisi. "Semua akun" = jumlah akun long dibagi akun short di seluruh bursa.',
+        limits="Ini bukan long dibanding short seluruh pasar: tiap kontrak selalu punya satu long dan satu short, "
+        "jadi rasio ini hanya mengatakan sisi mana yang dipegang lebih banyak AKUN atau oleh trader BESAR. Dari "
+        "arsip yang sama dengan open interest (potret 5 menit, unduh dengan `python scripts/sync_open_interest.py`); "
+        "sekitar 14% potret trader besar kosong di arsip, dan garis terputus di sana. Belum pernah diuji sebagai "
+        "sinyal.",
+        pane=PANE_OWN,
+        params=(
+            ParamSpec("top_accounts", "Trader besar, akun", True, BOOL, hint="Rasio jumlah akun trader besar."),
+            ParamSpec("top_positions", "Trader besar, posisi", True, BOOL, hint="Rasio besar posisi trader besar."),
+            ParamSpec("all_accounts", "Semua akun", True, BOOL, hint="Rasio jumlah akun seluruh trader."),
+        ),
+        function=_long_short_ratio,
+        levels=(Level(1.0, "1"),),
+        dashed=("Semua akun",),
+        single=True,
+    )
+)
+register(
+    ChartIndicator(
+        key="taker_ratio",
+        name="Rasio taker beli/jual",
+        group="Order flow",
+        use="Volume beli agresif dibagi volume jual agresif, di panel sendiri. Bentuk rasio dari Volume delta.",
+        read="Di atas 1: pembeli agresif (yang mengambil harga jual) lebih banyak daripada penjual agresif pada "
+        "candle itu. Di bawah 1: sebaliknya. Periode di atas 1 menjumlahkan beberapa candle dulu supaya lebih halus.",
+        limits="Dihitung dari kolom taker buy candle, bukan dari arsip, supaya benar untuk timeframe berapa pun; "
+        "untuk candle 5 menit angkanya cocok dengan kolom rasio taker di arsip metrics (selisih median 0, terbesar "
+        "0,08 pada dua hari yang dicek). Rasio bisa sangat besar "
+        "pada candle bervolume kecil. Belum pernah diuji sebagai sinyal.",
+        pane=PANE_OWN,
+        params=(_period("Periode (candle)", 1, "Jumlah candle yang dijumlahkan. Bawaan 1 = candle itu saja."),),
+        function=_taker_ratio,
+        warmup=lambda p: int(p["period"]),
+        levels=(Level(1.0, "1"),),
+    )
+)
+register(
+    ChartIndicator(
+        key="gex",
+        name="Gamma exposure (opsi Binance)",
+        group="Order flow",
+        use="Taksiran gamma exposure dari opsi BTC di Binance, di panel sendiri. Untuk mempelajari apakah "
         "gerak harga berbeda saat net GEX positif dan saat negatif.",
         read="Net GEX = GEX call dikurangi GEX put, dalam juta USDT per gerak harga 1%. Menurut teorinya, net "
         "positif berarti lindung nilai dealer cenderung meredam gerak, net negatif cenderung memperbesar gerak. "
         "Total GEX (garis putus-putus) = call ditambah put: besar posisi opsi tanpa anggapan arah.",
-        limits="Riwayat HANYA 18 Mei sampai 23 Okt 2023 (itu saja yang diterbitkan Binance), dengan 12 hari "
-        "tanpa berkas. Tanda net GEX adalah KONVENSI (anggapan dealer memegang call dan menjual put), bukan "
+        limits="Riwayat: arsip Binance 18 Mei sampai 23 Okt 2023 (per jam, 12 hari tanpa berkas), lalu hanya "
+        "potret yang kamu kumpulkan sendiri dengan `python scripts/collect_option_gex.py`; di antaranya kosong. "
+        "Tanda net GEX adalah KONVENSI (anggapan dealer memegang call dan menjual put), bukan "
         "posisi dealer yang teramati; untuk kripto anggapan itu belum terbukti. Binance hanya sebagian kecil "
         "pasar opsi BTC. Angka melonjak menjelang kedaluwarsa 16.00 WITA bila ada strike di dekat harga. Belum "
         "pernah diuji sebagai sinyal; `gamma_exposure` di Method Library tetap BLOCKED.",
@@ -778,16 +874,33 @@ register(
 register(
     ChartIndicator(
         key="gex_walls",
-        name="Gamma walls (opsi Binance, 2023)",
+        name="Option walls (OI terbesar, opsi Binance)",
         group="Order flow",
-        use="Dua garis di atas candle: strike dengan GEX call terbesar (call wall) dan strike dengan GEX put "
-        "terbesar (put wall). Untuk mempelajari apakah harga bereaksi di strike yang posisinya paling besar.",
+        use="Dua garis di atas candle: strike dengan open interest call terbesar (call wall) dan strike dengan open "
+        "interest put terbesar (put wall). Untuk mempelajari apakah harga bereaksi di strike yang posisinya paling "
+        "besar.",
         read="Call wall di atas harga sering dibaca sebagai calon penahan naik, put wall di bawah harga sebagai "
-        "calon penahan turun. Garis berpindah saat strike terbesar berganti, biasanya sesudah kedaluwarsa.",
-        limits="Riwayat HANYA 18 Mei sampai 23 Okt 2023. Dihitung dari opsi Binance saja, yang hanya sebagian kecil "
-        "pasar opsi BTC, jadi strike terbesar di sini belum tentu strike terbesar di pasar. Menjelang kedaluwarsa "
-        "kedua garis sering menempel di strike terdekat dengan harga. Belum pernah diuji sebagai sinyal.",
+        "calon penahan turun. Garis berpindah saat strike terbesar berganti, biasanya sesudah kedaluwarsa. Wall "
+        "bisa jauh dari harga (di arsip 2023 jarak median 10% untuk call dan 4,6% untuk put).",
+        limits="Riwayat: arsip Binance 18 Mei sampai 23 Okt 2023, lalu hanya potret yang kamu kumpulkan sendiri. "
+        "Dihitung dari opsi Binance saja, yang hanya sebagian kecil pasar opsi BTC, jadi strike terbesar di sini "
+        "belum tentu strike terbesar di pasar. Open interest tidak mengatakan siapa yang membeli dan siapa yang "
+        "menjual. Wall menurut GEX terbesar dibuang karena di arsip itu call dan put jatuh di strike yang sama "
+        "pada 53,8% potret (strike terdekat dengan harga). Belum pernah diuji sebagai sinyal.",
+        params=(
+            ParamSpec(
+                "max_distance",
+                "Jarak terjauh dari harga (%)",
+                25.0,
+                FLOAT,
+                1.0,
+                100.0,
+                "Wall yang lebih jauh dari ini tidak digambar, supaya skala harga tidak melebar. Di arsip 2023, "
+                "14% potret put wall berjarak lebih dari 20%. Isi 100 untuk menggambar semuanya.",
+            ),
+        ),
         function=_gex_walls,
+        short=lambda p: f"maks {float(p['max_distance']):g}%",
         dashed=("Put wall",),
         single=True,
     )

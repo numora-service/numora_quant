@@ -179,10 +179,19 @@ tanggal itu belum ada, legenda menulis perintah itu dan chart tetap terbuka. OI 
 turun = posisi ditutup atau dilikuidasi; OI tidak mengatakan sisi mana yang masuk. Lubang arsip membuat garis
 terputus, tidak ditambal. Rinciannya di [DATA_OPEN_INTEREST.md](DATA_OPEN_INTEREST.md).
 
-**Gamma exposure dan Gamma walls (opsi Binance, 2023).** Taksiran gamma exposure dari arsip opsi BTCUSDT Binance:
-net GEX dan total GEX di panel bawah (juta USDT per gerak harga 1%), call wall dan put wall sebagai dua garis di atas
-candle. Arsip itu HANYA mencakup 18 Mei sampai 23 Okt 2023; unduh dengan `python scripts/sync_option_gex.py`, lalu
-pakai "Lompat ke tanggal" ke rentang itu. Di luar rentang, legenda menulis bahwa arsip tidak ada. Tanda net GEX
+**Rasio long/short (futures) dan Rasio taker beli/jual.** Rasio long/short: tiga garis di panel bawah dari arsip
+yang sama dengan open interest (trader besar menurut akun, trader besar menurut posisi, semua akun), tiap garis
+dengan saklar, dan garis 1. Rasio taker: volume beli agresif dibagi volume jual agresif tiap candle, dihitung dari
+candle itu sendiri sehingga benar untuk timeframe berapa pun. Rasio long/short bukan long dibanding short seluruh
+pasar (jumlah keduanya selalu sama); ia hanya mengatakan sisi mana yang dipegang lebih banyak akun atau oleh trader
+besar. Arti kolomnya dan cara mencocokkannya di [DATA_OPEN_INTEREST.md](DATA_OPEN_INTEREST.md).
+
+**Gamma exposure dan Option walls (opsi Binance).** Taksiran gamma exposure dari opsi BTCUSDT Binance: net GEX dan
+total GEX di panel bawah (juta USDT per gerak harga 1%), call wall dan put wall (strike dengan open interest
+terbesar) sebagai dua garis di atas candle; wall yang jaraknya lebih dari 25% dari harga tidak digambar (bisa
+diubah). Arsip Binance HANYA mencakup 18 Mei sampai 23 Okt 2023; unduh dengan `python scripts/sync_option_gex.py`,
+lalu pakai "Lompat ke tanggal" ke rentang itu. Sesudah itu hanya ada potret yang dikumpulkan sendiri dengan
+`python scripts/collect_option_gex.py`. Di luar keduanya, legenda menulis bahwa data opsi tidak ada. Tanda net GEX
 adalah konvensi (dealer dianggap memegang call dan menjual put), bukan posisi yang teramati, dan Binance hanya
 sebagian kecil pasar opsi BTC. Rumus, batasan, dan hasil unduhan nyata di
 [DATA_GAMMA_EXPOSURE.md](DATA_GAMMA_EXPOSURE.md).
@@ -330,8 +339,8 @@ Batasan:
 | Tren | EMA, SMA, VWAP harian | di atas candle |
 | Volatilitas | Bollinger Bands, Donchian Channel, ATR, Realized volatility | Bollinger dan Donchian di atas candle; ATR dan volatilitas di panel sendiri |
 | Momentum | RSI, Momentum, Squeeze Momentum (LazyBear) | panel sendiri |
-| Order flow | Aggression z-score, CVD (delta kumulatif), Gamma exposure (opsi Binance, 2023), Open interest (futures), Perubahan open interest, Volume delta, Volume | panel sendiri |
-| Order flow | Gamma walls (opsi Binance, 2023) | di atas candle |
+| Order flow | Aggression z-score, CVD (delta kumulatif), Gamma exposure (opsi Binance), Open interest (futures), Perubahan open interest, Rasio long/short (futures), Rasio taker beli/jual, Volume delta, Volume | panel sendiri |
+| Order flow | Option walls (OI terbesar, opsi Binance) | di atas candle |
 | Profil | Profil session (tata letak Research), Profil rentang, Volume Profile harian, TPO harian | di atas candle |
 | Level | Level session (high, low, close kemarin, median berjalan) | di atas candle |
 

@@ -2543,6 +2543,69 @@ Binance kecil.
 - Tanda net GEX mengikuti konvensi pasar saham; untuk kripto belum terbukti. Total GEX tidak memakai anggapan itu.
 - Bukan pengujian: hitungan pengujian tetap 2.646, holdout tidak dibuka.
 
+## Potret opsi maju, wall menurut open interest, rasio long/short (1 Jan 2027 dini hari)
+
+Cabang `feat/gex-collector-walls-ratios`. Tiga jawaban pemilik atas pertanyaan butir 41 dan 40: pengumpul potret
+maju "oke", definisi wall "pilih yang terbaik", empat kolom rasio "mau gambar juga". Tidak ada strategi yang
+dijalankan; hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- `io/option_store.py`: `fetch_snapshot` (REST publik `eapi`: `exchangeInfo`, `mark`, `openInterest` per tanggal
+  kedaluwarsa), `append_snapshot` (tambah ke `option/eoh/` dan hitung ulang `option/gex_1h/` hari itu, potret
+  bercap sama diganti, holdout diperiksa sebelum menulis), `collect_snapshot`. HTTP 451 menjadi
+  `RegionBlockedError`, 418 dan 429 menjadi `RateLimitError`.
+- `scripts/collect_option_gex.py`: satu potret lalu selesai, atau `--every MENIT` sampai Ctrl+C. Satu baris per
+  potret (waktu WITA, kontrak, net dan total GEX, wall).
+- Wall diganti: `call_oi_wall` dan `put_oi_wall` = strike dengan open interest terbesar. Kolom `call_wall` dan
+  `put_wall` (menurut GEX) dihapus. Berkas `gex_1h` versi lama dihitung ulang dari `option/eoh/` tanpa unduh:
+  `sync_gex` melaporkan `rebuilt`, dan `read_gex` menghitung ulang di memori bila berkas lama belum diganti.
+- Indikator `gex_walls` berganti nama "Option walls (OI terbesar, opsi Binance)" dengan isian jarak terjauh dari
+  harga (bawaan 25%). Indikator `gex` berganti nama "Gamma exposure (opsi Binance)".
+- Indikator baru `long_short_ratio` (tiga garis dari arsip metrics, tiap garis bersaklar, garis 1) dan
+  `taker_ratio` (dari kolom taker buy candle, periode bebas, garis 1). Keduanya di kelompok Order flow.
+- `gex_summary` menghitung jam terisi, bukan jumlah potret, supaya potret yang lebih rapat dari satu jam tidak
+  memberi angka lubang negatif.
+
+### Ukuran yang dipakai untuk memilih wall (3.489 potret arsip 2023, bukan uji sinyal)
+
+| Definisi | Dua wall sama | Call pada/atas harga | Put pada/bawah harga | Jarak median call, put | Pindah call, put |
+| --- | --- | --- | --- | --- | --- |
+| GEX terbesar, semua kontrak | 53,8% | 74,5% | 62,9% | 1,35%, 1,20% | 5,9%, 6,8% |
+| GEX terbesar, sisa umur > 24 jam | 59,0% | 73,8% | 58,2% | 1,83%, 1,60% | 3,4%, 4,0% |
+| GEX terbesar, sisa umur > 72 jam | 56,8% | 75,6% | 54,6% | 2,16%, 1,89% | 2,0%, 2,5% |
+| Open interest terbesar (dipakai) | 15,9% | 86,1% | 77,1% | 10,06%, 4,64% | 0,9%, 3,0% |
+
+### Pencocokan kolom rasio (dari jaringan pemilik, 31 Des 2026)
+
+Arsip metrics 30 Des 2026 06.00 sampai 06.55 UTC dibanding REST `/futures/data/*`: trader besar akun selisih
+terbesar 0,0003; trader besar posisi persis; semua akun 0,0005; rasio taker 0,0007 sesudah digeser satu potret
+(REST bercap awal jendela, arsip bercap akhir jendela). Rasio taker dari candle 5 menit dibanding kolom arsip:
+15 Agu 2023 selisih median 0,0000 terbesar 0,08; 10 Mar 2025 median 0,0005 terbesar 0,03.
+
+### Pemeriksaan
+
+- Arsip opsi di sandbox dibangun ulang dengan `sync_option_gex.py`: `rebuilt` 147 hari, 3.489 potret, tanpa unduh
+  ulang (12 hari tanpa berkas tetap dicoba dan tetap tidak ada).
+- Browser, Simulasi, 16 Agu 2023, 300 candle 60 menit: Option walls (2 garis di panel harga), Rasio long/short
+  (3 garis), Rasio taker (1 garis), Gamma exposure (2 garis) semuanya tergambar di empat panel. Panel per jam dan
+  per menit tidak dicek untuk indikator baru.
+
+### Yang gagal atau belum
+
+- Pengumpul potret BELUM PERNAH dijalankan sungguhan: REST `eapi` ditolak dari sandbox (HTTP 451). Tesnya memakai
+  jawaban tiruan yang bentuknya disalin dari jawaban asli 30 Des 2026. Harus dicoba sekali di Mac.
+- Tidak ada layanan latar: pengumpul hanya berjalan selama jendela Terminal terbuka dan Mac menyala.
+- Wall yang jauh dari harga melebarkan skala harga chart; ditangani dengan tidak menggambar wall di luar batas
+  jarak, bukan dengan mengubah skala otomatis chart.
+
+### Keputusan dan asumsi
+
+- Wall menurut GEX dibuang, bukan dijadikan pilihan (aturan pemilik: opsi yang lebih buruk dibuang).
+- Rasio taker dihitung dari candle, tidak dibaca dari arsip, karena kolom arsip hanya berlaku untuk jendela 5 menit.
+- ASUMSI: satu potret per jam cukup untuk pengumpul; pemilik bebas memilih jarak mulai 5 menit.
+- Tidak ada yang diuji sebagai sinyal. `gamma_exposure` tetap BLOCKED.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3026,3 +3089,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    diuji dari sandbox) supaya riwayat GEX bertambah mulai sekarang; (b) mau wall menurut open interest terbesar
    sebagai ganti atau tambahan wall menurut GEX; (c) tanda net GEX tetap konvensi call positif, put negatif.
    Jangan memakai GEX sebagai sinyal: datanya 5 bulan dan `gamma_exposure` tetap BLOCKED.
+42. Potret opsi maju, wall, rasio (1 Jan 2027): pemilik me-merge PR ini, menarik `main`, menjalankan
+   `python scripts/sync_option_gex.py` sekali lagi (membangun ulang berkas GEX lama, tanpa unduh), lalu
+   `python scripts/collect_option_gex.py` sekali untuk memastikan pengumpul bekerja dari jaringannya, dan bila mau
+   membiarkannya berjalan dengan `--every 60`. Berikutnya di sesi yang sama: fitur unduh yang bisa diklik untuk
+   open interest, kline, dan aggTrades dengan daftar tanggal yang sudah dan belum terunduh.

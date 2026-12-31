@@ -1078,8 +1078,8 @@ def test_open_interest_comes_from_the_archive_and_breaks_at_holes(runs, store, m
     stamps = np.arange(T0, T0 + DAYS * DAY, ms.STEP_MS)
     amounts = 1000.0 + np.arange(len(stamps), dtype=float)
     table = pd.DataFrame({ms.TIME: stamps, ms.OPEN_INTEREST: amounts, ms.OPEN_INTEREST_VALUE: amounts * 2.0})
-    for name in ms.RATIOS:
-        table[name] = 1.0
+    for number, name in enumerate(ms.RATIOS, start=1):
+        table[name] = number + amounts / 1e6  # tiap kolom rasio membawa angka yang bisa dikenali
     hole = (table[ms.TIME] >= T0 + 101 * HOUR) & (table[ms.TIME] < T0 + 102 * HOUR)  # satu jam tanpa potret
     table = table[~hole]
     folder = ms.metrics_folder(root, "BTCUSDT")
@@ -1109,6 +1109,20 @@ def test_open_interest_comes_from_the_archive_and_breaks_at_holes(runs, store, m
     (line,) = [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
     assert line["name"] == "OI (USDT)" and line["data"][0]["value"] == 2 * by_time[line["data"][0]["time"] * 1000]
 
+    # Rasio long/short: tiga garis dari kolom arsip yang sama, potret yang sama dengan open interest.
+    ratios = [sv.new_item("long_short_ratio", [])]
+    out = view(runs, root, trade_no=2, active=ratios)
+    drawn = [row for row in out["payload"]["overlays"] if row["group"] == ratios[0]["id"]]
+    assert [row["name"] for row in drawn] == ["Trader besar, akun", "Trader besar, posisi", "Semua akun"]
+    assert {row["pane"] for row in drawn} == {1} and drawn[0]["levels"] == [{"price": 1.0, "title": "1"}]
+    columns = (ci.RATIO_TOP_ACCOUNTS, ci.RATIO_TOP_POSITIONS, ci.RATIO_ALL_ACCOUNTS)
+    for row, column in zip(drawn, columns, strict=True):
+        points = {point["time"] * 1000: point.get("value") for point in row["data"]}
+        assert points[T0 + 101 * HOUR] is None
+        assert points[T0 + 100 * HOUR] == pytest.approx(
+            ms.RATIOS.index(column) + 1 + by_time[T0 + 100 * HOUR] / 1e6, abs=1e-6
+        )
+
     # Store tanpa arsip: chart tetap terbuka dan legenda mengatakan apa yang harus diunduh.
     out = view(runs, store, trade_no=2, active=active)
     assert not [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
@@ -1124,7 +1138,8 @@ def test_gamma_exposure_comes_from_the_option_archive_and_never_uses_a_later_sna
     order = (stamps - T0) // HOUR  # potret bercap jam ke-k membawa angka k
     table = pd.DataFrame({ms.TIME: stamps, "spot": 100.0})
     table = table.assign(call_gex=order * 2e6, put_gex=order * 1e6, net_gex=order * 1e6, total_gex=order * 3e6)
-    table = table.assign(call_wall=30_000.0 + order, put_wall=20_000.0 + order, call_oi=1.0, put_oi=1.0, contracts=2)
+    walls = {ops.CALL_WALL: 30_000.0 + order, ops.PUT_WALL: 20_000.0 + order}
+    table = table.assign(**walls, call_oi=1.0, put_oi=1.0, contracts=2)
     table = table[list(ops.GEX_COLUMNS)]
     table = table[table[ms.TIME] != T0 + 101 * HOUR]  # satu jam tanpa potret
     folder = ops.option_folder(root, "BTCUSDT", "gex_1h")
