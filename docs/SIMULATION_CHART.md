@@ -31,8 +31,11 @@ indikator yang dipilih muncul di chart, dan angkanya (mis. periode) diubah di pa
    (hapus). Indikator yang sama boleh dipasang beberapa kali, mis. EMA 20 dan EMA 50.
 7. **Profil rentang**: tekan tombolnya (atau pilih "Profil rentang" di daftar), lalu seret di chart dari candle awal
    ke candle akhir. Volume Profile dan TPO dihitung hanya untuk candle di rentang itu, saat mouse dilepas. Seret
-   tepi kiri atau kanan untuk memperlebar atau mempersempit; seret pita di dasar rentang untuk memindahnya. Paling
-   banyak 8 rentang, masing-masing paling panjang 92 hari. Rentang ikut terhapus saat catatan diganti. Isi dan
+   tepi kiri atau kanan untuk memperlebar atau mempersempit; seret garis biru di dasar rentang untuk memindahnya.
+   Sesudah ditaruh, rentang tidak punya latar: yang tampak hanya dua garis putus-putus setinggi profilnya, pegangan
+   kecil di tengahnya, dan garis tipis di dasar panel. Bingkai penuh dan batang judul muncul saat kursor ada di
+   pegangan itu. Tepi hanya bisa dipegang setinggi profilnya, jadi menggeser chart di atas atau di bawah profil
+   tidak ikut menyeret rentang. Paling banyak 8 rentang, masing-masing paling panjang 92 hari. Rentang ikut terhapus saat catatan diganti. Isi dan
    tata letaknya dijelaskan di bagian "Profil rentang" di bawah.
 8. Saklar "Zoom roda mouse" mengatur apakah roda mouse men-zoom chart. Tombol perbesar, perkecil, tampilkan semua
    candle, dan muat ulang selalu ada.

@@ -88,6 +88,8 @@
     ["tpo_median", RANGE_MEDIAN, [], false],
   ];
   var RANGE_BAR = 16; // tinggi batang judul rentang (pegangan untuk memindah)
+  var RANGE_STRIP = 3; // tinggi garis di dasar panel saat rentang tidak disentuh (batang judul muncul saat disentuh)
+  var RANGE_PAD = 10; // piksel di atas dan di bawah profil yang masih dihitung bagian dari tepi rentang
   var TRADE_RISK_FILL = 0.1;
   var TRADE_RESULT_FILL = 0.26;
   var charts = {};
@@ -1489,9 +1491,12 @@
     held.ranges.forEach(function (range) {
       if (range.fixed) return; // profil session: tanpa latar, hanya garis batas (lihat drawRangeFrames)
       if (live && live.id === range.id) return; // sedang diseret: digambar sebagai pratinjau di bawah
+      // Sesudah ditaruh, rentang TANPA latar supaya candle dan panel lain tidak tertutup. Latar tipis hanya
+      // muncul saat kursor ada di pegangannya (tepi atau batang judul), sebagai tanda rentang mana yang kena.
+      if (held.rangeHot !== range.id) return;
       var at = rangeEdges(held, range.from, range.to);
       if (!at) return;
-      ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.07)";
+      ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.05)";
       ctx.fillRect(at.left, 0, at.right - at.left, size.height);
     });
     if (live) {
@@ -1538,6 +1543,42 @@
     }
   }
 
+  // Batas atas dan bawah profil sebuah rentang di layar (piksel), dijepit ke panel harga. null bila profilnya
+  // belum ada atau seluruhnya di luar layar; pemanggil lalu memakai tinggi panel penuh.
+  function rangeExtent(held, range, height) {
+    if (!range.prices || !range.prices.length || !held.candle) return null;
+    var top = held.candle.priceToCoordinate(range.prices[range.prices.length - 1]);
+    var bottom = held.candle.priceToCoordinate(range.prices[0] - range.row_size);
+    if (top === null || bottom === null) return null;
+    top = Math.max(top - RANGE_PAD, 0);
+    bottom = Math.min(bottom + RANGE_PAD, height - RANGE_BAR);
+    if (bottom - top < 24) return null;
+    return { top: top, bottom: bottom };
+  }
+
+  // Rentang yang sudah ditaruh dan tidak sedang disentuh: hanya dua garis putus-putus setinggi profilnya, pegangan
+  // kecil di tengahnya, dan garis tipis di dasar panel (tempat menyeret untuk memindah). Tidak ada latar dan tidak
+  // ada batang judul, supaya candle di dalam dan di sekitar rentang tetap terbaca.
+  function rangeQuiet(ctx, size, at, extent) {
+    ctx.strokeStyle = "rgba(" + RANGE_RGB + ",0.45)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    [at.left, at.right].forEach(function (x) {
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, extent.top);
+      ctx.lineTo(Math.round(x) + 0.5, extent.bottom);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    var middle = (extent.top + extent.bottom) / 2;
+    ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.85)";
+    [at.left, at.right].forEach(function (x) {
+      ctx.fillRect(Math.round(x) - 2, middle - 8, 5, 16);
+    });
+    ctx.fillStyle = "rgba(" + RANGE_RGB + ",0.5)";
+    ctx.fillRect(at.left, size.height - RANGE_STRIP, at.right - at.left, RANGE_STRIP);
+  }
+
   function drawRangeFrames(held, ctx, size) {
     var live = dragSpan(held);
     ctx.save();
@@ -1557,6 +1598,12 @@
         ctx.setLineDash([]);
         return;
       }
+      var extent = held.rangeHot === range.id ? null : rangeExtent(held, range, size.height);
+      if (extent) {
+        rangeQuiet(ctx, size, at, extent);
+        return;
+      }
+      // Bingkai penuh: kursor di pegangannya, atau profilnya tidak ada (batang judul memuat sebabnya).
       var why = range.reason ? "  tidak digambar: " + range.reason : "  tidak ada data";
       var title = "Profil rentang" + (range.prices ? "" : range.stale ? "  menghitung..." : why);
       rangeFrame(ctx, size, at, title + "   seret untuk pindah", false);
@@ -1845,8 +1892,12 @@
         if (range.fixed) continue; // profil session mengikuti hari, tidak bisa diseret
         var at = rangeEdges(held, range.from, range.to);
         if (!at) continue;
-        if (Math.abs(point.x - at.left) <= RANGE_GRIP) return { mode: "left", range: range };
-        if (Math.abs(point.x - at.right) <= RANGE_GRIP) return { mode: "right", range: range };
+        // Tepi hanya bisa dipegang setinggi profilnya (tempat garisnya digambar), supaya menggeser chart di atas
+        // atau di bawah profil tidak ikut menyeret rentang. Saat bingkai penuh tampil, seluruh tinggi tepi berlaku.
+        var extent = held.rangeHot === range.id ? null : rangeExtent(held, range, size.height);
+        var reach = !extent || (point.y >= extent.top && point.y <= extent.bottom);
+        if (reach && Math.abs(point.x - at.left) <= RANGE_GRIP) return { mode: "left", range: range };
+        if (reach && Math.abs(point.x - at.right) <= RANGE_GRIP) return { mode: "right", range: range };
         if (point.y >= size.height - RANGE_BAR - 2 && point.x > at.left && point.x < at.right) {
           return { mode: "move", range: range };
         }
@@ -1943,13 +1994,26 @@
       var cursor = !found ? "" : found.mode === "new" ? "crosshair" : found.mode === "move" ? "grab" : "ew-resize";
       if (el.style.cursor !== cursor) el.style.cursor = cursor;
       held.hoverMode = found ? found.mode : "";
+      var hot = found && found.range ? found.range.id : null;
+      if (held.rangeHot !== hot) {
+        held.rangeHot = hot;
+        redrawRanges(held);
+      }
+    }
+
+    function leave() {
+      if (held.drag || !held.rangeHot) return;
+      held.rangeHot = null;
+      redrawRanges(held);
     }
 
     el.addEventListener("mousedown", down, true);
     el.addEventListener("mousemove", hover, true);
+    el.addEventListener("mouseleave", leave);
     held.removeTool = function () {
       el.removeEventListener("mousedown", down, true);
       el.removeEventListener("mousemove", hover, true);
+      el.removeEventListener("mouseleave", leave);
       window.removeEventListener("mousemove", move, true);
       window.removeEventListener("mouseup", up, true);
       el.style.cursor = "";

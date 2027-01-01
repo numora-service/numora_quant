@@ -2713,6 +2713,21 @@ TIDAK masuk tracker. Semuanya `donchian_breakout` BTCUSDT futures 60 menit, buka
 Hitungan resmi tetap 2.646 (25 catatan). Pertanyaan ke pemilik: apakah lima pengujian ini mau ikut dihitung.
 Bila ya, hitungannya ditambah lewat catatan tracker di sesi berikutnya. Holdout tidak dibuka.
 
+## Profil rentang tidak lagi menutupi chart (1 Jan 2027 pagi)
+
+Cabang `fix/range-box-unobtrusive`. Permintaan pemilik: "di bagian profil rentang kotaknya menghalangi chart
+lainnya, coba diatur agar tidak menghalangi ketika ditaruh". Hanya tampilan; hitungan pengujian tetap 2.646.
+
+- `assets/numora_live_chart.js`: rentang yang sudah ditaruh tidak punya latar dan batang judul. Yang digambar
+  (`rangeQuiet`): dua garis putus-putus setinggi profil (`rangeExtent`), pegangan kecil, dan garis 3 piksel di dasar
+  panel. Bingkai penuh (`rangeFrame`) hanya saat kursor di pegangan (`held.rangeHot`), saat diseret, atau saat
+  profilnya tidak ada (batang judul memuat sebabnya).
+- Tepi hanya bisa dipegang setinggi profilnya; sebelumnya seluruh tinggi panel, sehingga menggeser chart di dekat
+  tepi ikut menyeret rentang.
+- Dicek di browser (T000023, 60 menit): menaruh rentang dengan menyeret, keadaan diam tanpa kotak, kursor di dasar
+  rentang memunculkan batang judul, memindah dan melebarkan tetap bekerja, kursor di tepi di atas profil tidak
+  mengubah kursor. Tidak dicek: panel per jam dan per menit (memakai berkas JS yang sama).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
