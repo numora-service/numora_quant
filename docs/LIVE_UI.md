@@ -127,6 +127,47 @@ Cara membaca profil di chart:
 Profil dan delta adalah alat baca. Tidak ada yang diuji sebagai sinyal, dan engine tidak memakainya untuk
 mengambil keputusan.
 
+## Tombol Indikator (semua indikator chart Simulasi)
+
+Tombol **Indikator** ada di pojok kiri atas chart, di samping tombol zoom. Klik, pilih satu indikator dari daftar
+(bisa dicari), dan ia langsung terpasang. Daftar dan hitungannya SAMA dengan chart Simulasi: kode yang dipakai
+`sim_view.draw_items`, dipanggil dari `live_indicators.py`. Tidak ada rumus baru.
+
+Yang tersedia: EMA, SMA, VWAP harian, ATR, Bollinger Bands, Donchian Channel, realized volatility, momentum, RSI,
+Aggression z-score, CVD, rasio taker, level session kemarin, **profil session tata letak Research** (Volume
+Profile, TPO, Delta VP, garis developing, zona imbalance), dan semua skrip indikator di folder skrip pemilik.
+
+Tiap indikator terpasang punya satu baris di kiri atas chart: nama dengan angka settingnya, nilai di candle bawah
+kursor, lalu tiga ikon.
+
+| Ikon | Fungsi |
+| --- | --- |
+| Mata | Sembunyikan atau tampilkan lagi tanpa menghapus setting |
+| Gerigi | Buka panel setting: angka bebas, tombol Terapkan dan Bawaan, lalu Kegunaan, Cara baca, Batasan |
+| X | Hapus dari chart |
+
+Panah kecil di bawah daftar melipat legenda. Indikator berpanel sendiri (RSI, ATR, CVD, dan lain-lain) ditaruh di
+bawah panel ekuitas dan volume delta, dan chart bertambah tinggi 90 piksel per panel supaya candle tidak terjepit.
+Daftar indikator disimpan di browser, jadi tetap ada setelah halaman dimuat ulang.
+
+Cara kerjanya tiap detik: garis dihitung ulang dari candle yang dimuat dan hanya 4 titik terakhir tiap garis yang
+dikirim ke chart (`overlay_tail`), jadi garis ikut bergerak bersama candle berjalan. Profil session dihitung ulang
+saat candle dasar 1 menit bertambah. Bila ada skrip yang menggambar (kotak, label, zigzag), chart dibangun ulang
+sekali tiap candle dasar bertambah dengan posisi gulir dipertahankan.
+
+Batasan:
+
+- Indikator dihitung dari candle yang dimuat chart (isian "Jumlah candle"). Periode yang lebih panjang dari itu
+  belum terisi. Nilai di candle berjalan berubah sampai candle tutup.
+- Profil session memakai candle dasar 1 menit sesi (`base.jsonl`). Sesi tanpa candle dasar 1 menit: legenda
+  menulis alasannya dan profil tidak digambar. Footprint di dalam profil session butuh arsip transaksi yang
+  tidak ada di sesi live; pakai saklar Footprint halaman ini.
+- Tidak disertakan: open interest, perubahan OI, rasio long/short, gamma exposure (butuh arsip unduhan), garis
+  strategi (butuh catatan pengujian), dan profil rentang yang ditarik dengan mouse. Volume, volume delta, Volume
+  Profile harian, dan TPO harian sudah ada sebagai saklar di kartu Setting chart.
+- Paling banyak 20 indikator.
+- Ini tampilan saja: tidak ada order, bukan pengujian, dan tidak mengubah keputusan engine.
+
 ## Footprint per candle
 
 Footprint memecah satu candle menjadi baris harga. Tiap baris punya dua angka: volume jual agresif (kiri) dan
@@ -392,6 +433,12 @@ baris "Batas atas gerak (90%)".
   00.00 UTC (08.00 WITA), hitungan tangan "sudah X% dari tebakan", bukti tanpa look-ahead, serta uji impor
   dan pembangunan pohon komponen halaman Execution.
 
+- `_4_execution_n_paper_trade/tests/test_live_indicators.py`: daftar indikator chart live, garis dibandingkan
+  dengan `chart_indicators.compute`, nomor panel, profil session dari candle dasar, hitungan ringan, sesi tanpa
+  candle 1 menit, candle tanpa volume taker, sidik candle, dan pembersihan simpanan browser.
+- `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_indicators.py`: pasang, sembunyikan, atur,
+  kembalikan bawaan, hapus; kiriman penuh lalu kiriman ekor; profil session dikirim ulang saat candle dasar
+  bertambah; tinggi chart; simpanan browser; indikator yang gagal tidak mematikan candle.
 - `_4_execution_n_paper_trade/tests/test_session_view.py`: penggabungan candle, candle berjalan, penanda,
   garis posisi, kotak posisi (hitungan tangan PnL, stop, target), kesehatan sesi, file KILL, order ditolak, teks kartu, daftar sesi, cache, dan penolakan nama
   sesi yang menunjuk ke luar folder.

@@ -37,6 +37,9 @@
  *   NumoraLive.setRanges(id, payload) ganti profil rentang tanpa membangun ulang chart
  *   NumoraLive.takeRange(id)          rentang yang baru selesai ditarik (dibaca Python setelah tombol tersembunyi
  *                                     ber-id "<id>-range-event" diklik oleh file ini)
+ * Chart live Execution memakai payload.overlays, payload.drawings, dan payload.ranges yang sama (tombol Indikator),
+ * ditambah di NumoraLive.update: payload.overlay_tail = [{id, data}] (ekor tiap garis untuk candle berjalan) dan
+ * payload.ranges (profil session, dikirim saat candle dasar bertambah).
  * Rentang yang sudah ada bisa diubah dengan menyeret tepi kiri atau kanannya, dan dipindah dengan menyeret batang
  * judul di atasnya. Selama diseret hanya kotaknya yang bergerak; profilnya dihitung ulang Python saat mouse dilepas.
  */
@@ -2611,19 +2614,20 @@
       });
       var values = {};
       var rows = (line.data || []).map(function (point) {
-        var time = shift(point.time, payload);
-        if (point.value === undefined || point.value === null) return { time: time };
-        values[time] = point.value;
-        var row = { time: time, value: point.value };
-        if (point.color && style === "area") {
-          row.lineColor = point.color;
-          row.topColor = fade(point.color, 0.35);
-          row.bottomColor = fade(point.color, 0.03);
-        } else if (point.color) row.color = point.color;
+        var row = overlayRow(point, payload, style);
+        if (row.value !== undefined) values[row.time] = row.value;
         return row;
       });
       series.setData(rows);
-      held.overlays.push({ id: line.id, group: line.group, name: line.name || "", pane: line.pane || 0, values: values });
+      held.overlays.push({
+        id: line.id,
+        group: line.group,
+        name: line.name || "",
+        pane: line.pane || 0,
+        values: values,
+        style: style,
+        last: rows.length ? rows[rows.length - 1].time : null, // titik terakhir; kiriman ekor hanya boleh sesudahnya
+      });
     });
     var panes = chart.panes();
     // Tiga panel atau kurang: pembagian lama (halaman Execution). Lebih banyak (chart simulasi): dibagi rata.
@@ -2757,6 +2761,41 @@
     }
   }
 
+  // Satu titik garis indikator dari kiriman Python. Titik tanpa nilai = garis terputus di candle itu.
+  function overlayRow(point, payload, style) {
+    var time = shift(point.time, payload);
+    if (point.value === undefined || point.value === null) return { time: time };
+    var row = { time: time, value: point.value };
+    if (point.color && style === "area") {
+      row.lineColor = point.color;
+      row.topColor = fade(point.color, 0.35);
+      row.bottomColor = fade(point.color, 0.03);
+    } else if (point.color) row.color = point.color;
+    return row;
+  }
+
+  // Kiriman ekor garis indikator (chart live): titik terakhir ditimpa, titik baru ditambah. Titik yang lebih lama
+  // dari titik terakhir dilewati, karena seri Lightweight Charts hanya bisa diperbarui di ujungnya.
+  function applyOverlayTail(held, payload) {
+    var byId = {};
+    held.overlays.forEach(function (line) {
+      byId[line.id] = line;
+    });
+    payload.overlay_tail.forEach(function (tail) {
+      var line = byId[tail.id];
+      var series = held.overlaySeries[tail.id];
+      if (!line || !series) return;
+      (tail.data || []).forEach(function (point) {
+        var row = overlayRow(point, payload, line.style);
+        if (line.last !== null && row.time < line.last) return;
+        series.update(row);
+        if (row.value === undefined) delete line.values[row.time];
+        else line.values[row.time] = row.value;
+        line.last = row.time;
+      });
+    });
+  }
+
   function setData(id, payload) {
     var el = document.getElementById(id);
     if (!el || !lib()) return "need_full";
@@ -2862,6 +2901,12 @@
     if (payload.profiles !== undefined && payload.profiles !== null) {
       held.profiles = toProfiles(payload);
       if (held.redraw) held.redraw();
+    }
+    // Garis indikator chart live: ekornya ikut candle berjalan. Profil session dikirim saat candle dasar bertambah.
+    if (payload.overlay_tail !== undefined && payload.overlay_tail !== null) applyOverlayTail(held, payload);
+    if (payload.ranges !== undefined && payload.ranges !== null) {
+      held.ranges = toRanges(payload);
+      redrawRanges(held);
     }
     // Footprint: `footprints` mengganti semuanya (pengaturan berubah), `footprint_tail` menambah atau menimpa
     // candle yang berubah, `footprint_drop` menghapus yang sudah tidak ada di Python.

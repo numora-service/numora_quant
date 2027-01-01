@@ -784,6 +784,18 @@ def _profiles(
     return out, note, ""
 
 
+def minute_rows(view: Mapping[str, Any]) -> list[Row]:
+    """Candle dasar sesi yang sudah tutup (`base.jsonl`, dibersihkan), untuk indikator profil di chart live.
+
+    Kosong bila sesi tidak menyimpan candle dasar atau candle dasarnya bukan 1 menit: profil session memakai
+    hitungan per menit yang sama dengan tab Research, jadi candle dasar yang lebih besar tidak dipakai.
+    """
+    if int(view["identity"]["base_minutes"]) != 1:
+        return []
+    base = _cached(Path(str(view["directory"])) / "base.jsonl", _parse_lines, None)
+    return clean_base_cached(base) if base else []
+
+
 NO_FLOW_NOTE = (
     "Footprint belum ada: sesi ini tidak punya ringkasan transaksi (flow.jsonl). Footprint dihitung dari tiap "
     "transaksi (stream aggTrade), jadi hanya terisi selama proses sesi berjalan dengan kode terbaru dan tanpa "
