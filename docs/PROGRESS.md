@@ -2870,6 +2870,8 @@ takeprofit dan stoplossnya". Tidak ada strategi yang dijalankan; hitungan penguj
 - 17 tes baru (12 hitungan + 5 keadaan halaman), tanpa jaringan, hanya menulis ke folder sementara.
 - Dicek di browser sandbox dengan sesi buatan (candle acak, 6 trade, sebagian dengan take profit): kotak posisi,
   area stop dan take profit, klik baris, ganti timeframe ke 5 menit, tombol Otomatis. Data contoh dihapus.
+- Akun asli dicek di browser dengan berkas buatan dua trade: hari di dalam holdout ditolak dengan pesan, hari
+  yang belum ada di store meminta unduhan. Saklar zoom roda mouse menyala dan chart digambar ulang.
 
 ### Yang belum atau tidak diuji
 

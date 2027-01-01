@@ -32,7 +32,7 @@ SNAP_GUIDE = (
     "Cara baca snapshot: chart memuat satu hari tempat trade itu masuk (08.00 WITA sampai 08.00 WITA besoknya); "
     "bila trade keluar di hari lain, chart diperpanjang sampai hari keluar. Garis putih = harga masuk. Area merah "
     "= jarak harga masuk ke stop loss (risiko yang dipasang). Area hijau tipis = jarak harga masuk ke take profit. "
-    "Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Segitiga = masuk, silang = keluar. "
+    "Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Panah = masuk, titik = keluar. "
     "Trade yang dipilih bergaris tepi putih. Snapshot hanya untuk melihat; pola yang tampak di sini belum teruji."
 )
 ACCEPT = {

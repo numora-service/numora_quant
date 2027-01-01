@@ -112,7 +112,7 @@ hari lain, chart diperpanjang sampai akhir hari keluar, paling banyak 7 hari.
 | Area merah tipis | Jarak harga masuk ke stop loss (risiko yang dipasang) |
 | Area hijau tipis | Jarak harga masuk ke take profit (bila dipasang) |
 | Area hijau atau merah pekat | Jarak harga masuk ke harga keluar (hasil) |
-| Segitiga dan `#nomor` | Candle masuk. Titik = candle keluar, dengan alasan keluar dan hasil dalam R |
+| Panah dan `#nomor` | Candle masuk. Titik = candle keluar, dengan alasan keluar dan hasil dalam R |
 | Garis tepi putih | Trade yang sedang dipilih; trade lain di hari yang sama ikut digambar tanpa garis tepi |
 
 Di bawah chart ada rinciannya: waktu dan harga masuk, keluar, stop loss, take profit (dengan jarak persen dari
@@ -123,7 +123,8 @@ Asal candle:
 - **Sesi demo**: candle yang dicatat sesi itu sendiri. Kelipatan timeframe sesi memakai `bars.jsonl`; angka lain
   memakai `base.jsonl` (candle dasar, bawaan 1 menit). Sesi lama tanpa `base.jsonl` hanya bisa digambar pada
   timeframe sesi dan kelipatannya. Candle hanya ada sejak sesi dijalankan.
-- **Akun asli**: candle 1 menit dari store aplikasi (tab Data). Bila hari itu belum diunduh, layar memintanya.
+- **Akun asli**: candle 1 menit dari store aplikasi (diisi lewat tab Download). Bila hari itu belum diunduh,
+  layar memintanya.
   Pembacaan melewati pemeriksaan holdout yang sama dengan chart Simulasi, jadi trade yang harinya di dalam
   holdout (1 Mei sampai 25 Des 2026) **tidak digambar**; angka dan tabelnya tetap tampil.
 
