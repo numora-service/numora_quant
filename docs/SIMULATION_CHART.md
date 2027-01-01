@@ -60,6 +60,21 @@ Hal yang sering membingungkan:
 - Tidak semua tembusan garis menjadi trade. Sinyal bisa ditolak aturan risiko, atau posisi sebelumnya masih terbuka.
 - Hasil di kotak adalah hasil bersih: sesudah fee, slippage, dan funding.
 
+## Legenda di kiri atas chart
+
+- Baris pertama: waktu candle di bawah kursor, lalu O H L C. Angka O H L C **hijau bila candle itu naik, merah bila
+  turun** (aturan yang sama dengan warna candle). Volume, delta, dan ekuitas tetap abu-abu. Berlaku di chart
+  Simulasi, panel per jam dan per menit, dan chart Execution.
+- Satu baris per indikator: nama dengan **angka settingnya** (mis. `EMA 20`, `Garis strategi donchian_breakout 24
+  12 14 2`), lalu nilainya di candle bawah kursor. Angka garis strategi adalah parameter lipatan terakhir yang
+  tampil di layar.
+- Keterangan panjang (sumber volume, jumlah session, lipatan yang dipakai) tidak ditulis di chart. Diamkan kursor
+  di atas nama indikator untuk membacanya. Kalimat "legenda menulis ..." di bagian lain dokumen ini merujuk ke
+  keterangan itu.
+- Hanya indikator yang TIDAK digambar yang menulis sebabnya, berwarna oranye (mis. data opsi belum diunduh).
+- Panah kecil di bawah daftar melipat daftar indikator menjadi "N indikator" supaya chart lega. Indikator dan
+  settingnya tidak berubah.
+
 ## Profil rentang
 
 Tata letaknya mengikuti chart session di tab Research: satu sumbu tegak di dalam rentang, **delta di kiri sumbu**

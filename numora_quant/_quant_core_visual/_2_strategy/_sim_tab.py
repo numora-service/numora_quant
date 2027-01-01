@@ -176,21 +176,32 @@ def _controls() -> rx.Component:
 
 # ---------------------------------------------------------------------- chart, legenda, panel setting
 def _legend_row(row) -> rx.Component:
-    """Satu indikator terpasang di kiri atas chart: nama, nilai di candle bawah kursor, lalu tiga tombol."""
+    """Satu indikator terpasang di kiri atas chart: nama dengan angka settingnya, nilai di candle bawah kursor,
+    lalu tiga tombol. Keterangan panjang tidak ditulis di chart; ia muncul saat kursor diam di atas nama."""
     shown = row["visible"] == "1"
     return rx.flex(
         rx.box(width="8px", height="8px", border_radius="2px", background=row["color"], flex_shrink="0"),
-        rx.text(row["title"], size="1", weight="medium", opacity=rx.cond(shown, "1", "0.45"), style=LEGEND_LINE),
+        rx.text(
+            row["title"],
+            size="1",
+            weight="medium",
+            opacity=rx.cond(shown, "1", "0.45"),
+            title=row["detail"],
+            pointer_events="auto",
+            style=LEGEND_LINE,
+        ),
         rx.text(id=CHART_ID + "-v-" + row["id"], size="1", color_scheme="gray", style=LEGEND_CUT),
         rx.cond(
-            row["detail"] != "",
+            row["problem"] == "1",
+            # Hanya indikator yang TIDAK digambar yang menulis sebabnya, supaya jelas apa yang harus dilakukan.
             rx.text(
                 row["detail"],
                 size="1",
-                color_scheme="gray",
+                color_scheme="orange",
                 title=row["detail"],
                 pointer_events="auto",
                 style=LEGEND_CUT,
+                custom_attrs={"data-numora-sim-problem": row["id"]},
             ),
         ),
         rx.flex(
@@ -324,6 +335,33 @@ def _settings_panel() -> rx.Component:
     )
 
 
+def _legend_fold() -> rx.Component:
+    """Panah kecil di bawah legenda: melipat daftar indikator supaya chart lega; angka = jumlah indikator."""
+    return rx.cond(
+        S.Legend.length() > 0,
+        rx.flex(
+            rx.icon_button(
+                rx.cond(S.Legend_Open, rx.icon("chevron-up", size=12), rx.icon("chevron-down", size=12)),
+                size="1",
+                variant="ghost",
+                color_scheme="gray",
+                title=rx.cond(S.Legend_Open, "Lipat daftar indikator", "Buka daftar indikator"),
+                on_click=S.toggle_legend,
+                custom_attrs={"data-numora-sim-legend-fold": "1"},
+            ),
+            rx.cond(
+                S.Legend_Open,
+                rx.fragment(),
+                rx.text(S.Legend.length().to_string() + " indikator", size="1", color_scheme="gray", style=LEGEND_LINE),
+            ),
+            align="center",
+            spacing="2",
+            padding_top="2px",
+            pointer_events="auto",
+        ),
+    )
+
+
 def _chart() -> rx.Component:
     def line(suffix: str) -> rx.Component:
         return rx.text(id=f"{CHART_ID}-{suffix}", size="1", color_scheme="gray", style=LEGEND_TEXT)
@@ -334,7 +372,8 @@ def _chart() -> rx.Component:
             line("legend"),
             line("profile"),
             line("trade"),
-            rx.foreach(S.Legend, _legend_row),
+            rx.cond(S.Legend_Open, rx.foreach(S.Legend, _legend_row)),
+            _legend_fold(),
             position="absolute",
             top="6px",
             left="10px",

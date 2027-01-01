@@ -98,6 +98,7 @@ class Sim_State(rx.State):
 
     Head: dict[str, str] = {}
     Legend: list[dict[str, str]] = []
+    Legend_Open: bool = True  # daftar indikator di kiri atas chart bisa dilipat agar chart lega
     Rows: list[dict[str, str]] = []
     Notes: list[str] = []
 
@@ -324,6 +325,7 @@ class Sim_State(rx.State):
                 "color": str(row["color"]),
                 "visible": "1" if row["visible"] else "0",
                 "settings": "1" if row["settings"] else "0",
+                "problem": "1" if row["problem"] else "0",
             }
             for row in view["legend"]
         ]
@@ -582,6 +584,11 @@ class Sim_State(rx.State):
             for item in self._active
         ]
         return self._draw()
+
+    @rx.event
+    def toggle_legend(self):
+        """Panah di bawah legenda: lipat atau buka daftar indikator. Chart dan setting tidak berubah."""
+        self.Legend_Open = not self.Legend_Open
 
     @rx.event
     def remove(self, item_id: str):

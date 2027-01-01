@@ -2656,6 +2656,25 @@ yang sudah tanggal berapa belum". Tidak ada strategi yang dijalankan; hitungan p
 - Yang tidak diperiksa: unduhan transaksi pasar spot sungguhan (hanya tes dengan arsip buatan), rentang transaksi
   panjang (ratusan hari), dan tampilan di layar sempit.
 
+## Legenda chart Simulasi dirapikan (1 Jan 2027 dini hari)
+
+Cabang `fix/sim-legend-tidy`. Permintaan pemilik: chart "terlihat messy", angka OHLC saat hover "menyesuaikan
+warna candle", dan indikator "cukup tampilkan berapa angka settingsnya tidak perlu diskripsi / keterangannya".
+Hanya tampilan; tidak ada strategi yang dijalankan, hitungan pengujian tetap 2.646.
+
+- `assets/numora_live_chart.js`: `legendParts` dan `fillLegend` menulis O H L C hijau bila `close >= open`, merah
+  bila tidak. Berlaku untuk semua chart lightweight (Simulasi, panel per jam dan per menit, Execution).
+- `sim_view.build`: baris legenda punya `problem` (True = tidak digambar). Judul garis strategi memuat angka
+  setting lipatan terakhir di layar (`_short_params`). Isi `detail` tidak diubah.
+- `_sim_tab.py`: keterangan pindah ke tooltip nama indikator; hanya baris bermasalah yang menulis sebabnya
+  (oranye). Panah lipat daftar indikator (`Sim_State.Legend_Open`, `toggle_legend`).
+- `chart_indicators.GEX_MISSING`: kalimatnya kini dimulai dengan apa yang harus dijalankan. Sebabnya: pemilik
+  membuka 18 Mei 2023 dan gamma tidak tampil. Di sandbox, sesudah `python scripts/sync_option_gex.py`, catatan
+  T000023 trade 337 timeframe 1 menit menggambar 300 dari 300 titik net GEX, jadi dugaan terkuat arsip opsi belum
+  diunduh di Mac (folder data tidak ikut git). Potret pertama arsip: 18 Mei 2023 pukul 09.00 WITA.
+- Dicek di browser: OHLC berwarna, baris indikator pendek, baris gamma tanpa data berwarna oranye, lipatan
+  menulis "4 indikator". Yang tidak dicek: candle merah lewat gerak kursor (hanya logika dan candle terakhir).
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3148,3 +3167,6 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    `main`, membuka tab Data, dan mencoba: klik baris Transaksi di kartu "Riwayat unduhan", buka sub-tab Belum ada,
    klik Unduh pada satu rentang pendek. Pertanyaan: (a) apakah transaksi dan candle di tanggal holdout mau ikut
    ditolak saat diunduh seperti open interest; (b) apakah candle harian, funding, dan arsip opsi mau masuk riwayat.
+44. Legenda dirapikan (1 Jan 2027): pemilik menjalankan `python scripts/sync_option_gex.py` di Mac lalu membuka
+   lagi 18 Mei 2023 untuk memastikan gamma tampil. Tawaran yang belum dikerjakan: tombol unduh arsip opsi di tab
+   Data (sekarang hanya skrip), dan gamma di tab Research.

@@ -317,8 +317,10 @@ def test_legend_panes_and_hidden_indicators(runs, store):
     out = view(runs, store, trade_no=3, active=active)
     payload, legend = out["payload"], out["legend"]
     assert [row["key"] for row in legend] == ["strategy", "volume", "vp", "ema", "rsi", "delta", "atr"]
-    assert legend[0]["title"] == "Garis strategi donchian_breakout" and legend[0]["settings"] is False
+    # Judul legenda = nama ditambah angka setting; keterangan panjang tinggal di `detail` (tooltip).
+    assert legend[0]["title"] == "Garis strategi donchian_breakout 24 12 14 2" and legend[0]["settings"] is False
     assert legend[3]["title"] == "EMA 20" and legend[3]["settings"] is True
+    assert not any(row["problem"] for row in legend)
     assert payload["options"]["volume"] and payload["options"]["delta"] and payload["options"]["vp"]
     groups = {row["group"]: row["pane"] for row in payload["overlays"]}
     assert groups[active[0]["id"]] == 0 and groups[active[3]["id"]] == 0
@@ -334,6 +336,9 @@ def test_legend_panes_and_hidden_indicators(runs, store):
     assert set(quiet_groups) == {active[3]["id"], active[6]["id"]} and quiet_groups[active[6]["id"]] == 1
     assert not quiet["payload"]["options"]["delta"] and not quiet["payload"]["profiles"]
     assert [row["visible"] for row in quiet["legend"]] == [False, True, False, True, False, False, True]
+    # Indikator yang disembunyikan bukan masalah, dan garis strategi yang tidak dihitung tidak membawa angka.
+    assert not any(row["problem"] for row in quiet["legend"])
+    assert quiet["legend"][0]["title"] == "Garis strategi donchian_breakout"
     assert quiet["payload"]["key"] != payload["key"] and quiet["payload"]["view_key"] == payload["view_key"]
 
 
@@ -373,6 +378,7 @@ def test_strategy_lines_use_the_recorded_parameters(runs, store, minute_bars):
     ):
         other = sv.build([record(**changes)], RUN, bars=60, active=active, runs_root=root, data_dir=store)
         assert not other["payload"]["overlays"] and text in other["legend"][0]["detail"]
+        assert other["legend"][0]["problem"] is True  # tidak digambar: legenda menandainya, sebabnya di `detail`
 
 
 def test_walk_forward_lines_follow_the_fold_that_owns_each_candle(tmp_path, store):
@@ -623,6 +629,7 @@ def test_a_broken_script_says_why_and_the_chart_survives(runs, store):
         legend = {row["id"]: row["detail"] for row in out["legend"]}
         assert legend["i1"].startswith("tidak bisa dihitung: KeyError") and "tidak_ada" in legend["i1"]
         assert "ScriptError" in legend["i2"] and "stepline" in legend["i2"]  # pesan menyebut pilihan yang sah
+        assert [row["problem"] for row in out["legend"]] == [True, True, False]
         assert {line["group"] for line in out["payload"]["overlays"]} == {"i3"} and out["payload"]["drawings"] == []
     finally:
         SCRIPTS.clear()
