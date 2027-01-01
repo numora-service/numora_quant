@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 1 Jan 2027 malam (audit gap penyelesaian pada `main` @ `8a5c7b9`, sesudah PR #66; hanya dokumen).
+Pembaruan terakhir: 1 Jan 2027 malam (hasil uji pemilik: funding sesudah holdout terbukti lewat REST; PR #67 sudah di-merge).
 
 ## Status ringkas (audit 1 Jan 2027 malam, `main` @ `8a5c7b9`)
 
@@ -36,6 +36,8 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - Penolakan order, kode -2022, harga terlewati, posisi yatim, keluar karena sinyal (batal stop lalu tutup).
 - Pengumpul potret opsi (`collect_option_gex.py`): jawaban REST tiruan.
 - Funding sesudah holdout lewat REST (`forward.parquet`): jawaban REST tiruan.
+  Pembaruan 1 Jan 2027, 21.14 WITA: sudah terbukti lewat skrip di Mac pemilik (lihat VERIFIED). Yang masih
+  hanya tiruan: tombol Funding di tab Data (`run_funding_job`) untuk rentang sesudah holdout.
 - Trade Evaluation akun asli: berkas buatan; berkas ekspor Binance sungguhan belum pernah dicoba.
 - Snapshot trade: sesi buatan; sesi Demo Trading sungguhan belum dicoba.
 
@@ -48,6 +50,8 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - Arsip `data.binance.vision` dari sandbox: candle, aggTrades, open interest (2.068 hari), opsi (147 hari),
   funding Jan 2020 sampai Apr 2026 (76 bulan, 6.936 kejadian, checksum dicek).
 - REST futures publik dari Mac pemilik (`risk_check.py`, unduhan candle).
+- Funding sesudah holdout (1 Jan 2027, 21.14 WITA, Mac pemilik): `sync_funding.py --source rest` untuk 26 sampai
+  31 Des 2026 menulis `forward.parquet` berisi 18 kejadian tanpa lubang.
 
 ### BLOCKED
 
@@ -2976,6 +2980,20 @@ detik), sebabnya belum diketahui. Semua angka uang simulasi dan bukan bukti apa 
 Temuan sampingan di Mac: `main` lokal `ahead 1, behind 3`. Commit lokal `4d13106 ok` memuat teks `git pull` yang
 terketik di docstring `bollinger` (`features/incremental/batch.py`) dan `funding.parquet` yang ditulis ulang
 (101.990 menjadi 101.988 byte). Tidak diubah; cara merapikannya ada di `docs/OWNER_VERIFICATION.md`.
+
+Hasil uji pemilik (`docs/OWNER_VERIFICATION.md`), dicatat sesudah tabel di atas ditulis:
+
+- **Bagian 1, funding sesudah holdout: LULUS** (1 Jan 2027, 21.14 WITA, Mac pemilik, tanpa kunci). Perintah:
+  `python scripts/sync_funding.py --start 2026-12-26 --end 2026-12-31 --source rest`. Keluaran: `count` 18 (3
+  kejadian per hari x 6 hari), `dugaan_lubang_ms` kosong. Berkas `forward.parquet` (2.852 byte) muncul di folder
+  funding; ukuran `funding.parquet` tetap 101.988 byte. Rentangnya seluruhnya sesudah holdout, jadi holdout tidak
+  dibuka. Ini data, bukan pengujian strategi: hitungan tetap 2.646. Deskripsi enam hari itu (bukan sinyal, bukan
+  klaim): rata-rata 0,0056% per 8 jam, 17 dari 18 kejadian positif, terbesar 0,01%.
+  Yang terbukti: jalur `funding_store._rest` dan pemisahan berkas `_parts`. Yang belum: tombol Funding di tab
+  Data (`run_funding_job`) untuk rentang yang sama.
+- **Bagian 2, pengumpul potret opsi: belum dijalankan.** Folder `option/eoh/` di Mac masih berakhir 2023-10-23.
+- Commit lokal `ok` di Mac masih ada (sesudah `git pull` nomornya menjadi `bd8f9d8`, `ahead 1`, belum di-push)
+  dan masih memuat salah ketik di `batch.py`.
 
 ### 2. Matriks risk engine: spesifikasi dibanding kode dan tes
 

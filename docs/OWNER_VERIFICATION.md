@@ -38,6 +38,9 @@ git pull
 Status sekarang: BELUM terbukti. Di Mac hanya ada `funding.parquet` (berakhir 30 Apr 2026); `forward.parquet`
 belum ada.
 
+Hasil 1 Jan 2027, 21.14 WITA: LULUS. `count` 18, `dugaan_lubang_ms` kosong, `forward.parquet` (2.852 byte)
+tertulis. Tidak perlu diulang.
+
 ```bash
 python scripts/sync_funding.py --start 2026-12-26 --end 2026-12-31 --source rest
 ls -la numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/BTCUSDT/futures/funding/
