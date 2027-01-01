@@ -39,6 +39,25 @@ def _utc_naive(value) -> pd.Timestamp:
     return ts.tz_convert("UTC").tz_localize(None) if ts.tzinfo else ts
 
 
+def daily_files(folder: Path | str) -> list[Path]:
+    """File harian ``YYYY-MM-DD.parquet`` di folder itu, urut tanggal.
+
+    Folder 1 menit juga bisa berisi file tahunan (``2026.parquet``) hasil ``write_yearly`` saat chart
+    mengunduh hari yang masih berjalan. File itu bukan satu session, jadi pemakai yang menghitung
+    per hari (GMM, prediksi volatilitas) memakai fungsi ini, bukan ``glob`` langsung.
+    """
+    found = []
+    for fp in Path(folder).glob("*.parquet"):
+        if len(fp.stem) != 10 or not _DATE_STEM.match(fp.stem):
+            continue
+        try:
+            datetime.fromisoformat(fp.stem)
+        except ValueError:
+            continue
+        found.append(fp)
+    return sorted(found)
+
+
 def files_in_window(folder: Path, start, end) -> list[Path]:
     """File parquet yang mungkin berisi data di [start, end], dipilih dari namanya.
 

@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import day_types as dt
+from numora_quant._quant_core_calculation._1_data_n_research.io.parquet_store import daily_files
 
 VERSION = 4             # naikkan bila rumus fitur berubah
 _COLS = ["datetime", "open", "high", "low", "close", "volume", "taker_buy_base_asset_volume"]
@@ -118,7 +119,7 @@ def build_features(data_dir, ticks: int, period: int, va: int, symbol: str = "BT
 
     Hanya file 1m lokal yang baru atau berubah yang dihitung ulang.
     """
-    files = sorted((Path(data_dir) / symbol.upper() / "futures" / "1m").glob("*.parquet"))
+    files = daily_files(Path(data_dir) / symbol.upper() / "futures" / "1m")     # file tahunan bukan satu session
     stamps = {fp.stem: f"{fp.stat().st_size}:{fp.stat().st_mtime_ns}" for fp in files}
     path = _cache_path(data_dir, symbol, ticks, period, va, tf)
     try:

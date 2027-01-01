@@ -14,6 +14,7 @@ import pandas as pd
 
 from numora_quant._quant_core_calculation._1_data_n_research.analytics import volatility as vol
 from numora_quant._quant_core_calculation._1_data_n_research.analytics.day_types import MIN_BARS
+from numora_quant._quant_core_calculation._1_data_n_research.io.parquet_store import daily_files
 
 VERSION = 2             # naikkan bila rumus session_row berubah
 _COLS = ["datetime", "open", "high", "low", "close", "volume"]
@@ -48,7 +49,7 @@ def build_days(data_dir, symbol: str = "BTCUSDT", chunk: int = 100):
 
     Session yang belum lengkap tidak dipakai, termasuk session hari ini yang masih berjalan.
     """
-    files = sorted((Path(data_dir) / symbol.upper() / "futures" / "1m").glob("*.parquet"))
+    files = daily_files(Path(data_dir) / symbol.upper() / "futures" / "1m")     # file tahunan bukan satu session
     stamps = {fp.stem: f"{fp.stat().st_size}:{fp.stat().st_mtime_ns}" for fp in files}
     path = vol_dir(data_dir, symbol) / f"days_v{VERSION}.parquet"
     try:

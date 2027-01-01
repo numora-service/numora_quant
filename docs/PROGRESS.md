@@ -2953,6 +2953,27 @@ takeprofit dan stoplossnya". Tidak ada strategi yang dijalankan; hitungan penguj
 - Indikator dan profil (TPO, Volume Profile, Footprint) tidak dipasang di snapshot; yang digambar candle, volume,
   dan posisi.
 
+## Perbaikan: GMM dan prediksi volatilitas gagal karena berkas tahunan di folder 1 menit (1 Jan 2027 malam)
+
+Laporan pemilik: tombol Jalankan di tab ML (Gaussian Mixture) berhenti dengan
+`Gagal: time data "2026" doesn't match format "%Y-%m-%d"`.
+
+- Penyebab: saat chart Research membuka hari yang masih berjalan, `chart_loader._download` menyimpan candle
+  1 menit lewat `ParquetStore.upsert`, yang memecah berkas per tahun. Hasilnya `futures/1m/2026.parquet` dan
+  `2027.parquet` di samping berkas harian `YYYY-MM-DD.parquet`. `gmm_store.build_features` dan
+  `vol_store.build_days` menganggap setiap berkas di folder itu satu session dan memakai nama berkas sebagai
+  tanggal, sehingga muncul "tanggal" bernama `2026`.
+- Perbaikan: fungsi baru `parquet_store.daily_files(folder)` hanya mengembalikan berkas `YYYY-MM-DD.parquet`;
+  GMM dan prediksi volatilitas memakainya. Baris `2026` yang telanjur masuk cache fitur dibuang sendiri saat
+  dijalankan lagi (cache dicocokkan ke daftar berkas harian). Tidak ada rumus fitur yang berubah.
+- Pembaca lain sudah aman dan tidak diubah: `read_range`, Seasonal, dan navigator bulanan membuang candle ganda
+  per waktu; `kline_store`, chart Simulasi, cakupan data, dan kemiripan profil hanya membaca nama bertanggal.
+- Tidak diubah: pemuat chart tetap menulis berkas tahunan di folder 1 menit. Memindahkannya ke berkas harian
+  butuh kolom lengkap (`close_time`, `quote_asset_volume`, dan lainnya) yang tidak dibawa `BinanceAPI.fetch_klines`;
+  menulis berkas harian berkolom kurang berisiko merusak `sync_klines`. Dicatat di "Utang dan risiko".
+- Tes: +2 (GMM harian dan intraday dengan berkas tahunan serta cache lama yang tercemar; prediksi volatilitas).
+- Belum dicek di Mac pemilik. Tidak ada pengujian strategi, holdout tidak dibuka, tidak ada order.
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang
@@ -3277,6 +3298,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   di mainnet maupun testnet (`userRole` = missing); akun tidak punya API wallet aktif (`extraAgents` kosong).
   Jadi saat diperiksa kunci itu tidak bisa dipakai untuk trading. Jangan pernah menyetujui (approve) alamat
   kunci itu lagi dan jangan mengirim dana ke alamatnya.
+- Folder `futures/1m` punya dua tata letak: berkas harian dari `sync_klines` dan berkas tahunan (`2026.parquet`)
+  dari pemuat chart Research saat membuka hari yang masih berjalan. Kode yang menghitung per hari wajib memakai
+  `parquet_store.daily_files`, bukan `glob("*.parquet")`. Menyatukan tata letaknya belum dikerjakan.
 - Lint kode lama saat M0 dibuat: 381 pasangan file dan aturan ruff yang dikecualikan; 101 error mypy di 15
   file (8 di antaranya file UI yang ikut terbaca lewat impor). Coverage `_quant_core_calculation` 65%.
 - Lima file cadangan bernama spasi (`... backup.py`) dikecualikan dari lint; salah satunya memakai nama yang
