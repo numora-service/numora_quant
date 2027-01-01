@@ -265,12 +265,12 @@ angka berlaku saat kotaknya ditinggalkan. Angka di luar batas ditolak dengan pes
 
 | Kartu | Isinya |
 | --- | --- |
-| Footprint | Footprint per candle (saklar, tick per baris, banding imbalance) dan footprint profil session (segment, tick, threshold imbalance, zona imbalance) |
+| Footprint | Footprint per candle (saklar, tick per baris, banding imbalance), tabel footprint session (Show Session, tick, threshold imbalance), dan Gaya (Statis atau Dinamis) |
 | TPO | Show Session, Developing, Median, Developing Median, tick per baris TPO |
-| Volume Profile | Show Session, Developing, tick per baris |
+| Volume Profile | Show Session, Developing, Developing Bull, Developing Bear, tick per baris |
 | Volume Delta | Show Session (batang ke kiri) dan saklar panel Volume delta di bawah chart |
 | CVD | Tampilkan CVD (candle di panel bawah), Reset per session, dengan kegunaan, cara baca, dan batasannya |
-| Umum | Sub tab Level (garis POC/VAH/VAL, garis open session, value area, data transaksi), Harian (profil harian ringkas yang lama), Simpan |
+| Umum | Sub tab Level (tata letak profil Menyatu atau Berjarak, garis POC/VAH/VAL, garis open session, value area, data transaksi), Harian (profil harian ringkas yang lama), Simpan |
 
 Catatan isi:
 
@@ -284,7 +284,7 @@ Catatan isi:
   boleh desimal (2,5), bawaan 3. Candle yang menjadi lebih dari 400 baris harga dilewati dan jumlahnya disebut di
   catatan kartu. Dihitung untuk paling banyak 300 candle chart terakhir.
 - Isian angka hanya menerima deretan angka 0 sampai 9, paling banyak 9 digit.
-- Tabel footprint session belum tersedia di chart live (tersedia di Simulasi).
+- Tabel footprint session tersedia lewat saklar Show Session di kartu Footprint (dihitung dari candle 1 menit).
 
 ### CVD sebagai candle
 
@@ -311,6 +311,26 @@ di ujung kanan.
   chart tidak sejajar). Session yang awalnya tidak ada di data (mis. sesi live baru dimulai siang hari) tidak
   bergaris, supaya garis tidak pernah berisi harga selain harga buka session yang sebenarnya.
 - Garis ini tidak butuh profil: boleh dinyalakan sendiri tanpa TPO atau Volume Profile.
+
+### Jarak antar session, gaya footprint, developing Bull dan Bear
+
+Ketiganya sama dengan dock Simulasi (penjelasan lengkap di `docs/SIMULATION_CHART.md`, bagian dengan judul yang
+sama) dan bawaannya mati:
+
+- **Tata letak profil** (kartu Umum, sub tab Level): Menyatu atau Berjarak, dan Lebar jarak (2 sampai 50 candle,
+  bawaan 12). Berjarak = ruang kosong sesudah tiap session, tempat Volume Profile, Delta, TPO, dan tabel footprint
+  session digambar, sehingga candle session berikutnya tidak tertutup. Session yang sedang berjalan memakai ruang
+  kosong di kanan chart; tombol "Tampilkan semua" dan "Ke candle terakhir" mempertahankan ruang itu. Saat candle
+  pertama session baru masuk, ruang kosong untuk session yang baru selesai disisipkan tanpa memuat ulang chart.
+- **Show Session** di kartu Footprint: tabel footprint session (Bear dan Bull per baris harga) kini tersedia di
+  chart live, dengan tick per baris session dan threshold imbalance sendiri.
+- **Gaya** di kartu Footprint: Statis atau Dinamis, berlaku untuk footprint per candle dan tabel footprint session.
+- **Developing Bull** dan **Developing Bear** di kartu Volume Profile.
+
+Batasan di chart live: tabel footprint session dan garis developing Bull dan Bear dihitung dari candle 1 menit
+sesi, jadi Bull dan Bear adalah arah candle 1 menit, bukan pembeli dan penjual agresif. Footprint segment dari
+candle 1 menit dan zona imbalance belum ada di chart live. Profil harian ringkas (sub tab Harian) tidak ikut mode
+berjarak.
 
 ### Simpan
 

@@ -24,8 +24,8 @@ from ._sim_states import Sim_State
 S = Sim_State
 _SPECS = {spec.key: spec for spec in ci.get("session").params}
 NOT_YET = (
-    "Belum tersedia di chart Simulasi (ada di tab Research): bentuk kotak TPO, warna dan gaya garis kustom, garis "
-    "developing terpisah untuk sisi Bull dan Bear, serta zona imbalance per segment."
+    "Belum tersedia di chart Simulasi (ada di tab Research): bentuk kotak TPO, warna dan gaya garis kustom, serta "
+    "zona imbalance per segment."
 )
 _SIDES = (
     "Bull dan Bear = pembeli agresif dan penjual agresif bila berkas transaksi (aggTrades) tanggal itu ada dan "
@@ -77,6 +77,21 @@ def _switch(text: str, key: str, hint: str = "") -> rx.Component:
             size="1",
             aria_label=f"{text} ({_SPECS[key].label})",
             on_change=lambda v: S.set_profile_switch(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
+def _choice(text: str, key: str, labels: tuple[str, str], hint: str = "") -> rx.Component:
+    """Pilihan dua keadaan untuk satu saklar profil session: `labels` = (teks saat mati, teks saat nyala)."""
+    return _line(
+        text,
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in labels],
+            value=rx.cond(S.Profile[key] == "1", labels[1], labels[0]),
+            size="1",
+            on_change=lambda v: S.set_profile_choice(key, v),
         ),
         hint,
         _SPECS[key].hint,
@@ -174,6 +189,9 @@ def _footprint() -> rx.Component:
         _section("Tampil"),
         _switch("Show Segment", "fp_segment", "Di tiap candle; perbesar chart"),
         _switch("Show Session", "fp_session", "Tabel di kanan session"),
+        _section("Visual"),
+        _choice("Gaya", "fp_dynamic", ci.SESSION_CHOICES["fp_dynamic"], "Segment dan session"),
+        _note(ci.FP_STYLE_NOTE),
         _section("Tick per baris"),
         _number("Segment", "fp_ticks", "Baris tiap candle"),
         _number("Session", "fp_session_ticks", "Baris tabel session"),
@@ -216,6 +234,8 @@ def _volume() -> rx.Component:
         _section("Tampil"),
         _switch("Show Session", "vp", "Batang ke kanan"),
         _switch("Developing", "dev_vp", "POC, VAH, VAL berjalan"),
+        _switch("Developing Bull", "dev_vp_bull", "Dari volume sisi Bull saja"),
+        _switch("Developing Bear", "dev_vp_bear", "Dari volume sisi Bear saja"),
         _section("Tick per baris"),
         _number("Session", "ticks_per_row", "Dipakai juga oleh Delta"),
         _section("Cara baca"),
@@ -224,6 +244,7 @@ def _volume() -> rx.Component:
             "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda. Garis "
             "developing Volume Profile selalu dihitung dari candle 1 menit."
         ),
+        _note(ci.DEV_SIDE_NOTE),
     )
 
 
@@ -264,6 +285,10 @@ def _general() -> rx.Component:
     return _card(
         "Umum",
         "sliders-horizontal",
+        _section("Tata letak profil"),
+        _choice("Profil", "gap", ci.SESSION_CHOICES["gap"], "Di atas candle atau di ruang sendiri"),
+        _number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        _note(ci.LAYOUT_NOTE),
         _section("Level"),
         _switch("Garis POC, VAH, VAL", "levels", "Untuk VP dan TPO"),
         _number("Value area (%)", "va_percent", "Bawaan 70"),

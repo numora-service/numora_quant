@@ -287,8 +287,8 @@ sebuah setting dimuat, keduanya dibiarkan seperti yang sedang tampil. Berkasnya
 `runtime/settings/sim_indicator_sets.json` di komputermu (tidak masuk git), paling banyak 30 setting. Indikator
 yang sudah tidak ada (mis. skrip yang dihapus) dilewati dan disebut di catatan.
 
-Yang ada di panel Research tetapi belum ada di sini: bentuk kotak TPO, warna dan gaya garis kustom, garis
-developing terpisah untuk sisi Bull dan Bear, serta zona imbalance per segment.
+Yang ada di panel Research tetapi belum ada di sini: bentuk kotak TPO, warna dan gaya garis kustom, serta zona
+imbalance per segment.
 
 Mengubah setting hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian.
 
@@ -343,6 +343,58 @@ Batasannya:
   itu. Jangan membacanya seolah-olah zona sudah diketahui di awal blok.
 - Paling banyak 400 zona per session (yang paling awal). Zona per segment (tiap candle) belum ada.
 - Dengan semua garis menyala, labelnya bisa bertumpuk di session yang sempit; matikan yang tidak dipakai.
+
+## Jarak antar session, gaya footprint, developing Bull dan Bear
+
+Ditambahkan 2 Jan 2027. Semuanya bawaan mati, jadi chart yang sudah terpasang tidak berubah sampai saklarnya
+dinyalakan. Berlaku untuk profil session di chart Simulasi (Bebas dan Pengujian) dan chart live.
+
+### Profil menyatu atau berjarak (kartu Umum, bagian "Tata letak profil")
+
+- **Menyatu** (bawaan): profil digambar di atas candle, seperti sebelumnya. Tabel footprint session menempel di
+  kanan session dan bisa menutup candle session berikutnya.
+- **Berjarak**: sesudah candle terakhir tiap session disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta
+  tabel footprint session digambar di ruang itu. Candle session berikutnya tidak tertutup.
+- **Lebar jarak (candle)**: lebar ruang kosong dalam jumlah candle, 2 sampai 50, bawaan 12. Karena satuannya
+  candle, lebarnya di layar ikut zoom.
+- Ruang dibagi untuk bagian yang menyala, urut dari kiri: Delta dan Volume Profile (satu bagian), TPO (satu
+  bagian), tabel footprint (dua bagian karena berisi angka). Bagian yang mati tidak mengambil ruang.
+- Session terakhir memakai ruang kosong di kanan chart, yang dilebarkan otomatis selebar jarak.
+- Angka footprint ditulis bila selnya cukup lebar (34 piksel per kolom) dan barisnya cukup tinggi. Bila hanya
+  lebarnya yang kurang, di bawah tabel tertulis "perlebar jarak": naikkan Lebar jarak atau zoom chart. Bila
+  barisnya yang terlalu tipis, naikkan tick per baris session.
+
+Cara bacanya sama dengan mode menyatu; yang berubah hanya tempat menggambar. Garis POC, VAH, VAL diteruskan sampai
+ujung ruang kosong. Garis indikator lain (EMA, garis strategi) melintas lurus di ruang kosong karena di sana tidak
+ada candle.
+
+Batasan:
+
+- Jarak hanya tampilan. Tidak ada candle atau waktu yang ditambahkan ke data, dan hitungan indikator tidak berubah.
+- Sumbu waktu tidak diberi label di ruang kosong, dan kursor di ruang kosong menunjuk waktu candle terakhir session
+  itu.
+- Panel per jam dan per menit tidak diberi jarak (satu rentangnya bukan satu session).
+- Profil rentang buatan sendiri (tombol Profil rentang) tetap digambar di atas candle.
+
+### Footprint statis atau dinamis (kartu Footprint, bagian "Visual")
+
+- **Statis** (bawaan): tiap sel kotak penuh, besar volume dibaca dari kepekatan warna, baris POC kuning.
+- **Dinamis** (gaya TradingView, sama dengan tab Research): lebar sel mengikuti volumenya dibanding sel terbesar,
+  Bear tumbuh ke kiri dan Bull ke kanan dari garis tengah, baris POC putih.
+
+Angkanya sama persis; hanya cara gambarnya yang berbeda. Satu pilihan berlaku untuk footprint segment dan session.
+Bawaan di sini Statis (tampilan yang sudah ada); di tab Research bawaannya dinamis.
+
+### Developing Bull dan Developing Bear (kartu Volume Profile)
+
+Garis POC, VAH, VAL berjalan yang dihitung dari volume satu sisi saja, dengan hitungan yang sama dengan garis
+"Dev Bullish" dan "Dev Bearish" tab Research (`Segmented_TPO(dev_split=True)`). Bull hijau, Bear merah; POC garis
+tebal, VAH dan VAL putus-putus. Gunanya melihat di harga mana pembeli dan penjual masing-masing paling aktif
+sepanjang session, dan apakah keduanya berpisah atau menumpuk di harga yang sama.
+
+Batasan: selalu dihitung dari candle 1 menit, jadi Bull dan Bear di sini adalah arah candle 1 menit (naik atau
+turun), bukan pembeli dan penjual agresif dari data transaksi. Nilai di tiap candle hanya memakai data sampai
+candle itu ditutup (tanpa look-ahead). Garis ini alat baca, bukan sinyal yang teruji.
 
 ## Navigator tanggal
 

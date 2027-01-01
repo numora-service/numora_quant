@@ -524,7 +524,7 @@ def test_edit_fields_carry_group_headings():
     heads = [(field["key"], field["head"]) for field in fields if field["head"]]
     assert heads == [("ticks_per_row", "Profil"), ("fp_segment", "Footprint"), ("trades", "Sumber volume")]
     session = [(field["key"], field["head"]) for field in sv.edit_fields(sv.new_item("session", [])) if field["head"]]
-    assert session == [*heads, ("dev_vp", "Garis developing dan median")]
+    assert session == [*heads, ("dev_vp", "Garis developing dan median"), ("gap", "Tata letak")]
     assert [field["key"] for field in fields][:6] == ["ticks_per_row", "va_percent", "vp", "delta", "tpo", "levels"]
     assert all(field["head"] == "" for field in sv.edit_fields(sv.new_item("bollinger", [])))
 
@@ -1457,3 +1457,115 @@ def test_open_line_alone_draws_no_profile_and_is_off_by_default(runs, store, min
     assert "garis open" in out["legend"][0]["title"] + str(out["legend"][0])
     plain = view(runs, store, trade_no=3, active=[sv.new_item("session", [], off)])
     assert plain["payload"]["opens"] == [] and plain["payload"]["profiles"] == []
+
+
+# ---------------------------------------------------------------------- developing Bull dan Bear, jarak, gaya footprint
+def test_session_developing_bull_and_bear_lines_use_one_side_and_never_look_ahead(runs, store):
+    day = T0 + 2 * DAY
+    window = (day, day + DAY)
+    names = {"vpbull_poc", "vpbull_vah", "vpbull_val", "vpbear_poc", "vpbear_vah", "vpbear_val"}
+    quiet = view(runs, store, active=[sv.new_item("session", [])], timeframe=60, window=window)
+    assert "dev" not in quiet["payload"]["ranges"][0]  # bawaan mati: tidak ada garis dan tidak dihitung
+
+    active = [sv.new_item("session", [], {"dev_vp_bull": "1", "dev_vp_bear": "1"})]
+    out = view(runs, store, active=active, timeframe=60, window=window)
+    (entry,) = out["payload"]["ranges"]
+    dev = entry["dev"]
+    assert set(dev) == {"times", *names} and len(dev["times"]) == 24
+    assert dev["times"] == [candle["time"] for candle in out["payload"]["candles"]]
+    prices = entry["prices"]
+    for side in ("bull", "bear"):
+        poc, vah, val = (dev[f"vp{side}_{level}"] for level in ("poc", "vah", "val"))
+        seen = [index for index, value in enumerate(poc) if value is not None]
+        assert seen and seen == list(range(seen[0], 24))  # kosong hanya sebelum sisi itu punya volume
+        for index in seen:
+            assert val[index] <= poc[index] <= vah[index]
+        # Candle terakhir session: POC sisi itu = baris bervolume terbesar sisi itu di profil session.
+        volume = entry[f"vp_{side}"]
+        assert volume[prices.index(poc[-1])] == pytest.approx(max(volume))
+
+    # Hitungannya sama dengan garis developing Bullish dan Bearish tab Research (`Segmented_TPO(dev_split=True)`):
+    # kolom biasa tidak berubah oleh `dev_split`.
+    both = [sv.new_item("session", [], {"dev_vp": "1", "dev_vp_bull": "1", "dev_vp_bear": "1"})]
+    plain = [sv.new_item("session", [], {"dev_vp": "1"})]
+    wide = view(runs, store, active=both, timeframe=60, window=window)["payload"]["ranges"][0]["dev"]
+    narrow = view(runs, store, active=plain, timeframe=60, window=window)["payload"]["ranges"][0]["dev"]
+    assert set(narrow) == {"times", "vp_poc", "vp_vah", "vp_val"} and set(wide) == set(narrow) | names
+    for name in ("vp_poc", "vp_vah", "vp_val"):
+        assert wide[name] == narrow[name], name
+    for name in names:
+        assert wide[name] == dev[name], name
+
+    # Tanpa look-ahead: layar yang berhenti di tengah session memberi nilai yang sama untuk candle yang sama.
+    half = view(runs, store, active=active, timeframe=60, window=(day, day + 12 * HOUR))["payload"]["ranges"][-1]
+    shown = len(half["dev"]["times"])
+    assert 0 < shown < 24 and half["dev"]["times"] == dev["times"][:shown]
+    for name in names:
+        assert half["dev"][name] == dev[name][:shown], name
+
+    only = [sv.new_item("session", [], {"dev_vp_bear": "1"})]
+    bear = view(runs, store, active=only, timeframe=60, window=window)["payload"]["ranges"][0]["dev"]
+    assert set(bear) == {"times", "vpbear_poc", "vpbear_vah", "vpbear_val"}
+    # Semua bagian profil mati kecuali satu garis developing: tetap dihitung dan digambar.
+    alone = [sv.new_item("session", [], {"dev_vp_bull": "1", "vp": "0", "delta": "0"})]
+    assert sv.session_parts_on(alone[0]["params"])
+    assert "vpbull_poc" in view(runs, store, active=alone, timeframe=60, window=window)["payload"]["ranges"][0]["dev"]
+
+
+def test_session_gap_is_off_by_default_and_only_adds_layout_hints_when_switched_on(runs, store):
+    assert sv.session_gap({}) == (0, []) and sv.session_gap({"gap": True, "gap_bars": 9}) == (0, [])
+    on = {"gap": True, "gap_bars": 9, "vp": True, "tpo": True, "fp_session": True}
+    assert sv.session_gap(on) == (9, ["lanes", "tpo", "fp"])
+    assert sv.session_gap({**on, "vp": False, "delta": True, "tpo": False}) == (9, ["lanes", "fp"])
+    assert sv.session_gap({**on, "gap": False}) == (0, ["lanes", "tpo", "fp"])
+    assert sv.session_gap(on, spans=[(0, 1)])[0] == 0  # panel per jam dan per menit: tidak diberi jarak
+    assert sv.session_gap({**on, "gap_bars": 10_000})[0] == ci.MAX_GAP_BARS
+
+    parts = {"tpo": "1", "fp_session": "1"}
+    plain = view(runs, store, trade_no=3, active=[sv.new_item("session", [], parts)])["payload"]
+    assert "session_gap" not in plain["options"]
+    assert all(not {"gap", "gap_parts", "fp_dynamic"} & set(entry["show"]) for entry in plain["ranges"])
+
+    spaced_items = [sv.new_item("session", [], {**parts, "gap": "1", "gap_bars": "9", "fp_dynamic": "1"})]
+    spaced = view(runs, store, trade_no=3, active=spaced_items)["payload"]
+    assert spaced["options"]["session_gap"] == 9 and spaced["key"] != plain["key"]  # chart dibangun ulang
+    assert spaced["view_key"] == plain["view_key"] and spaced["keep_view"] is True  # layar dipertahankan
+    assert spaced["candles"] == plain["candles"]  # jarak hanya tampilan: tidak ada candle yang ditambahkan
+    assert len(spaced["ranges"]) == len(plain["ranges"]) >= 3
+    for before, after in zip(plain["ranges"], spaced["ranges"], strict=True):
+        assert after["show"] == {**before["show"], "gap": 9, "gap_parts": ["lanes", "tpo", "fp"], "fp_dynamic": True}
+        assert {key: value for key, value in after.items() if key != "show"} == {
+            key: value for key, value in before.items() if key != "show"
+        }  # angkanya sama persis; hanya petunjuk tata letak yang bertambah
+
+    # Tick TPO sendiri (dua isi per session): keduanya membawa daftar bagian yang sama, jadi petaknya sama.
+    own = [sv.new_item("session", [], {**parts, "tpo_ticks": "50", "gap": "1"})]
+    bodies = view(runs, store, trade_no=3, active=own)["payload"]["ranges"]
+    assert {tuple(entry["show"]["gap_parts"]) for entry in bodies} == {("lanes", "tpo", "fp")}
+    assert {entry["show"]["gap"] for entry in bodies} == {12} and any(entry["show"]["tpo"] for entry in bodies)
+
+    # Hanya garis (tanpa bagian yang menempati ruang): tidak ada jarak.
+    lines = [sv.new_item("session", [], {"vp": "0", "delta": "0", "dev_vp": "1", "gap": "1"})]
+    assert "session_gap" not in view(runs, store, trade_no=3, active=lines)["payload"]["options"]
+    hidden = [dict(spaced_items[0], visible=False)]
+    assert "session_gap" not in view(runs, store, trade_no=3, active=hidden)["payload"]["options"]
+
+    # Panel per jam dan per menit (blok): profil tetap menyatu.
+    day = T0 + 4 * DAY
+    block = view(runs, store, active=spaced_items, timeframe=60, spans=sv.block_spans(day, 60))["payload"]
+    assert "session_gap" not in block["options"] and all("gap" not in entry["show"] for entry in block["ranges"])
+
+
+def test_footprint_style_is_a_drawing_hint_on_session_and_dragged_profiles(runs, store):
+    base = view(runs, store, trade_no=3)
+    first = base["start_ms"]
+    session_on = [sv.new_item("session", [], {"fp_session": "1", "fp_dynamic": "1"})]
+    session_off = [sv.new_item("session", [], {"fp_session": "1"})]
+    dynamic = view(runs, store, trade_no=3, active=session_on)["payload"]["ranges"]
+    static = view(runs, store, trade_no=3, active=session_off)["payload"]["ranges"]
+    assert all(entry["show"]["fp_dynamic"] is True for entry in dynamic)
+    assert all("fp_dynamic" not in entry["show"] for entry in static)
+    for one, other in zip(dynamic, static, strict=True):
+        assert one["fp_session"] == other["fp_session"]  # angkanya sama; hanya cara gambarnya yang berbeda
+    dragged = sv.place_range([], "", first + 5 * HOUR, first + 16 * HOUR)  # profil rentang: selalu statis
+    assert "fp_dynamic" not in view(runs, store, trade_no=3, active=dragged)["payload"]["ranges"][0]["show"]

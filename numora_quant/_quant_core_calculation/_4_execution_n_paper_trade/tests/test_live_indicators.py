@@ -147,4 +147,5 @@ def test_saved_list_is_cleaned_and_empty_chart_keeps_the_legend(folder):
         "ranges": [],
         "opens": [],
         "notes": [],
+        "session_gap": 0,  # profil session tidak dipasang: tidak ada jarak antar session
     }

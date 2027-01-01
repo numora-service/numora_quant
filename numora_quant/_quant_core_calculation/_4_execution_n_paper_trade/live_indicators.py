@@ -117,14 +117,17 @@ def draw(
         first_pane: Panel di bawah harga yang sudah dipakai halaman (ekuitas, volume delta).
         light_only: Hanya garis ringan (untuk kiriman tiap detik); profil session dan skrip dilewati.
 
-    Mengembalikan dict `legend`, `overlays`, `drawings`, `ranges`, `opens`, `notes` (bentuk `sim_view.draw_items`).
+    Mengembalikan dict `legend`, `overlays`, `drawings`, `ranges`, `opens`, `notes`, dan `session_gap` (bentuk
+    `sim_view.draw_items`).
     Kosong bila belum ada candle.
     """
     active = [dict(item) for item in items if available(str(item.get("key")))]
     if light_only:
         active = [{**item, "visible": False} if ci.get(item["key"]).kind in HEAVY_KINDS else item for item in active]
     bars = frame(view)
-    empty: Row = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": []}
+    empty: Row = {
+        "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+    }  # fmt: skip
     if not active:
         return empty
     if bars.empty:  # indikator tetap terdaftar di legenda supaya masih bisa dihapus atau diatur

@@ -635,6 +635,22 @@ def _session_switch(text: str, key: str, hint: str = "") -> rx.Component:
     )
 
 
+def _session_choice(text: str, key: str, hint: str = "") -> rx.Component:
+    """Pilihan dua keadaan untuk satu saklar profil session (teks dan artinya sama dengan dock chart Simulasi)."""
+    labels = ci.SESSION_CHOICES[key]
+    return _line(
+        text,
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in labels],
+            value=rx.cond(S.Profile[key] == "1", labels[1], labels[0]),
+            size="1",
+            on_change=lambda v: Execution_State.set_profile_choice(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
 def _session_number(text: str, key: str, hint: str = "") -> rx.Component:
     """Angka profil session, diterapkan saat kotaknya ditinggalkan. `key` kotak memuat nilainya supaya ikut berganti."""
     return _line(
@@ -713,6 +729,10 @@ def _footprint_card() -> rx.Component:
             "Isi tiap candle per baris harga: jual agresif di kiri, beli agresif di kanan. Dari tiap transaksi.",
             "Di tiap candle",
         ),
+        _session_switch("Show Session", "fp_session", "Tabel di kanan session"),
+        _section("Visual"),
+        _session_choice("Gaya", "fp_dynamic", "Segment dan session"),
+        _note(ci.FP_STYLE_NOTE),
         _section("Tick per baris"),
         _number(
             "Segment",
@@ -721,14 +741,16 @@ def _footprint_card() -> rx.Component:
             "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 100 = 10 USDT, minimal 10).",
             "Baris tiap candle",
         ),
+        _session_number("Session", "fp_session_ticks", "Baris tabel session"),
         _section("Imbalance"),
         _number(
             "Banding",
             "FP_Ratio",
             f"{tf.DEFAULT_RATIO:g}",
             "Angka bebas minimal 1. 3 = satu sisi minimal 3 kali sisi lawannya di baris sebelah (diagonal).",
-            "3 = tiga kali lipat",
+            "Segment; 3 = tiga kali lipat",
         ),
+        _session_number("Threshold session (%)", "imb_pct", "300 = tiga kali lipat"),
         _section("Cara baca"),
         _note(
             "Kiri merah = jual agresif, kanan hijau = beli agresif; makin pekat makin besar volumenya dibanding sel "
@@ -739,8 +761,10 @@ def _footprint_card() -> rx.Component:
         ),
         _section("Batasan"),
         _note(
-            "Dihitung dari stream transaksi, jadi hanya terisi selama proses sesi hidup. Tabel footprint session "
-            "(Show Session di chart Simulasi) belum tersedia di chart live."
+            "Show Segment dihitung dari stream transaksi, jadi hanya terisi selama proses sesi hidup. Show Session "
+            "(tabel Bear | Bull seluruh session, sama dengan chart Simulasi) di chart live dihitung dari candle 1 "
+            "menit: Bear dan Bull = arah candle 1 menit, jadi angkanya perkiraan, bukan jual dan beli agresif dari "
+            "tiap transaksi. Footprint segment dari candle 1 menit dan zona imbalance hanya ada di chart Simulasi."
         ),
         rx.cond(S.Show_Footprint & (S.Footprint_Note != ""), _note(S.Footprint_Note)),
     )
@@ -775,6 +799,8 @@ def _volume_card() -> rx.Component:
         _section("Tampil"),
         _session_switch("Show Session", "vp", "Batang ke kanan"),
         _session_switch("Developing", "dev_vp", "POC, VAH, VAL berjalan"),
+        _session_switch("Developing Bull", "dev_vp_bull", "Dari volume sisi Bull saja"),
+        _session_switch("Developing Bear", "dev_vp_bear", "Dari volume sisi Bear saja"),
         _section("Tick per baris"),
         _session_number("Session", "ticks_per_row", "Dipakai juga oleh Delta"),
         _section("Cara baca"),
@@ -782,6 +808,7 @@ def _volume_card() -> rx.Component:
             "Volume di tiap baris harga selama satu session. Kuning = POC (harga paling ramai), hijau tua = value "
             "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda."
         ),
+        _note(ci.DEV_SIDE_NOTE + " Di chart live sisi Bull dan Bear = arah candle 1 menit."),
         _section("Batasan"),
         _note(_SESSION_LIMIT),
     )
@@ -915,6 +942,10 @@ def _ml_tab() -> rx.Component:
 
 def _general_card() -> rx.Component:
     level_tab = rx.vstack(
+        _section("Tata letak profil"),
+        _session_choice("Profil", "gap", "Di atas candle atau di ruang sendiri"),
+        _session_number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        _note(ci.LAYOUT_NOTE),
         _section("Open session"),
         _session_switch("Garis open session", "open_line", "Putus-putus di harga buka session"),
         _note(

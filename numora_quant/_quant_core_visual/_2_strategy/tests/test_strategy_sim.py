@@ -792,3 +792,33 @@ def test_tab_carries_the_mode_switch_and_the_free_screen_card():
     text = str(sim_tab())
     for needle in ("Bebas", "Pengujian", "Layar chart bebas", "Geser layar", "Session terakhir di layar", "Dua chart"):
         assert needle in text
+
+
+def test_dock_choices_for_footprint_style_profile_gap_and_developing_sides(state):
+    state.open()
+    names = ("dev_vp_bull", "dev_vp_bear", "fp_dynamic", "gap")
+    assert all(state.Profile[name] == "0" for name in names) and state.Profile["gap_bars"] == "12"  # bawaan mati
+    assert state.set_profile_choice("fp_dynamic", "Dinamis") is not None
+    assert session(state)["params"]["fp_dynamic"] is True and state.Profile["fp_dynamic"] == "1"
+    assert state.set_profile_choice("fp_dynamic", "Statis") is not None
+    assert session(state)["params"]["fp_dynamic"] is False
+    assert state.set_profile_choice("gap", "Berjarak") is not None and session(state)["params"]["gap"] is True
+    assert state.set_profile_choice("gap", "entah") is None and session(state)["params"]["gap"] is True
+    assert state.set_profile_choice("vp", "Berjarak") is None  # bukan pilihan dua keadaan
+    assert state.set_profile_number("gap_bars", "20") is not None and session(state)["params"]["gap_bars"] == 20
+    assert state.set_profile_number("gap_bars", "1") is None and "antara" in state.Profile_Error
+    assert session(state)["params"]["gap_bars"] == 20
+    for name in ("dev_vp_bull", "dev_vp_bear"):
+        assert state.set_profile_switch(name, True) is not None and session(state)["params"][name] is True
+    assert not state.Error
+
+
+def test_dock_cards_explain_the_new_profile_controls():
+    from numora_quant._quant_core_visual._2_strategy import _sim_settings as dock
+
+    footprint, volume, general = str(dock._footprint()), str(dock._volume()), str(dock._general())
+    assert "Statis" in footprint and "Dinamis" in footprint and "lebar sel mengikuti volumenya" in footprint
+    assert "Developing Bull" in volume and "Developing Bear" in volume and "bukan sinyal yang teruji" in volume
+    assert "Menyatu" in general and "Berjarak" in general and "Lebar jarak (candle)" in general
+    assert "tidak menutup candle session berikutnya" in general
+    assert "Bull dan Bear" not in dock.NOT_YET  # developing sisi Bull dan Bear sudah tersedia

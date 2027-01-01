@@ -722,8 +722,34 @@ def _day_profiles(
 
 
 _SEGMENT_HINT = "(perbesar chart sampai selnya terlihat)"
+
+
+def session_gap(params: Mapping[str, Any], spans: Sequence[tuple[int, int]] | None = None) -> tuple[int, list[str]]:
+    """Mode Berjarak profil session: lebar ruang kosong sesudah tiap session (candle) dan bagian yang menempatinya.
+
+    Ruang kosong dibagi untuk bagian yang menyala, urut dari kiri: `lanes` (Volume Profile dan Delta), `tpo`,
+    `fp` (tabel footprint session, dua kali lebih lebar; pembagiannya dikerjakan chart). Lebar 0 = profil menyatu
+    dengan candle (tampilan lama): saklarnya mati, tidak ada bagian yang menempati ruang itu, atau chartnya panel
+    per jam atau per menit (`spans`; satu rentangnya bukan satu session).
+    """
+    parts = [
+        name
+        for name, on in (
+            ("lanes", bool(params.get("vp")) or bool(params.get("delta"))),
+            ("tpo", bool(params.get("tpo"))),
+            ("fp", bool(params.get("fp_session"))),
+        )
+        if on
+    ]
+    if not params.get("gap") or spans is not None or not parts:
+        return 0, parts
+    return max(0, min(int(params.get("gap_bars", 0)), ci.MAX_GAP_BARS)), parts
+
+
 _DEV_LINES = (
     ("dev_vp", ("vp_poc", "vp_vah", "vp_val")),
+    ("dev_vp_bull", ("vpbull_poc", "vpbull_vah", "vpbull_val")),
+    ("dev_vp_bear", ("vpbear_poc", "vpbear_vah", "vpbear_val")),
     ("dev_tpo", ("tpo_poc", "tpo_vah", "tpo_val")),
     ("dev_median", ("tpo_median",)),
 )
@@ -796,17 +822,19 @@ def _profile_body(
     trades = trades if params.get("trades", True) else None
     body: Row | None = lp.range_profile(
         rows, symbol=symbol, start_ms=row_start, end_ms=row_stop, ticks_per_row=asked, va_percent=va_percent,
-        fit_rows=True, trades=trades,
+        fit_rows=True, trades=trades, dev_split=bool(params.get("dev_vp_bull") or params.get("dev_vp_bear")),
     )  # fmt: skip
     if body is None:
         return None, []
-    show = {
+    show: dict[str, Any] = {
         "vp": bool(params["vp"]),
         "tpo": bool(params["tpo"]),
         "delta": bool(params["delta"]),
         "both": bool(params["vp"]) and bool(params["tpo"]),
         "levels": bool(params["levels"]),
     }
+    if params.get("fp_dynamic"):  # footprint gaya dinamis; tanpa kunci ini chart memakai gaya statis (bawaan)
+        show["fp_dynamic"] = True
     known = set(times)
     if left not in known:
         left = min(times, key=lambda time: abs(time - left))
@@ -1026,7 +1054,10 @@ def _session_profiles(
     split = bool(params["tpo"]) and int(params["tpo_ticks"]) != int(params["ticks_per_row"])
     # Garis developing TPO ikut hitungan TPO; garis developing VP, median, dan zona imbalance ikut hitungan utama.
     main = {**params, "tpo": False, "dev_tpo": False} if split else params
-    main_names = ("vp", "delta", "fp_session", "fp_segment", "imb_zone", "dev_vp", "median", "dev_median")
+    main_names = (
+        "vp", "delta", "fp_session", "fp_segment", "imb_zone", "dev_vp", "dev_vp_bull", "dev_vp_bear", "median",
+        "dev_median",
+    )  # fmt: skip
     main_on = not split or any(bool(main[name]) for name in main_names)
     tpo_only = {**params, "ticks_per_row": int(params["tpo_ticks"]), **dict.fromkeys(main_names, False)}
     days: dict[int, list[int]] = {}
@@ -1041,6 +1072,8 @@ def _session_profiles(
             if held:
                 days[first], stops[first] = held, last
     unit = "session" if spans is None else "rentang blok"
+    # Daftar bagian sama untuk isi utama dan isi TPO (tick TPO berbeda), supaya keduanya memakai petak yang sama.
+    gap, gap_parts = session_gap(params, spans)
     remarks: list[str] = []
     picked = sorted(days)
     if len(picked) > lp.MAX_DAYS:
@@ -1062,6 +1095,8 @@ def _session_profiles(
             )  # fmt: skip
             if entry is not None:
                 drawn = True
+                if gap:  # hanya ditulis bila menyala, supaya isi lama tidak berubah
+                    entry["show"].update(gap=gap, gap_parts=gap_parts)
                 entries.append(entry)
                 for origin in entry["sources"]:
                     used[origin] = used.get(origin, 0) + 1
@@ -1080,6 +1115,8 @@ def _session_profiles(
             if entry is not None:
                 drawn = True
                 entry["show"]["both"] = bool(params["vp"])  # label level TPO digeser agar tidak menimpa label VP
+                if gap:  # hanya ditulis bila menyala, supaya isi lama tidak berubah
+                    entry["show"].update(gap=gap, gap_parts=gap_parts)
                 entries.append(entry)
                 for note in notes:
                     if f"TPO: {note}" not in remarks:
@@ -1101,7 +1138,8 @@ def _session_profiles(
 
 # Saklar profil session yang gambarnya dihitung dari candle 1 menit (garis open session tidak termasuk).
 SESSION_PARTS = (
-    "vp", "delta", "tpo", "fp_session", "fp_segment", "imb_zone", "dev_vp", "dev_tpo", "median", "dev_median",
+    "vp", "delta", "tpo", "fp_session", "fp_segment", "imb_zone", "dev_vp", "dev_vp_bull", "dev_vp_bear", "dev_tpo",
+    "median", "dev_median",
 )  # fmt: skip
 
 
@@ -1307,7 +1345,8 @@ def draw_items(
 
     Mengembalikan dict: `legend`, `overlays`, `drawings`, `ranges`, `strikes`, `profile_settings` (setting Volume
     Profile dan TPO harian yang menyala), `series` (batang bawaan yang diminta nyala atau mati), `opens` (garis
-    open session, lihat `session_opens`), dan `notes`.
+    open session, lihat `session_opens`), `session_gap` (slot kosong sesudah tiap session, lihat `session_gap`), dan
+    `notes`.
     """
     items = [dict(item) for item in items]
     minutes = tf_ms // MINUTE_MS
@@ -1320,6 +1359,7 @@ def draw_items(
     ranges: list[Row] = []
     strikes: Row | None = None
     opens: list[Row] = []
+    gap = 0  # slot kosong sesudah tiap session (mode Berjarak profil session); 0 = menyatu
     profile_settings: dict[str, Mapping[str, Any]] = {}
     switches: dict[str, bool] = {}
     pane = first_pane
@@ -1386,6 +1426,8 @@ def draw_items(
                     bodies, entry["detail"] = [], f"tidak digambar: {exc}"
                     entry["problem"] = True
                 ranges.extend(bodies)
+                if bodies:
+                    gap = session_gap(params, spans)[0]
             continue
         if indicator.kind == ci.KIND_STRIKES:
             entry["color"] = UP
@@ -1519,6 +1561,7 @@ def draw_items(
         "profile_settings": profile_settings,
         "series": switches,
         "opens": opens,
+        "session_gap": gap,
         "notes": notes,
     }
 
@@ -1775,6 +1818,8 @@ def build(
     legend, overlays, drawings, ranges = drawn["legend"], drawn["overlays"], drawn["drawings"], drawn["ranges"]
     strikes, profile_settings = drawn["strikes"], drawn["profile_settings"]
     options.update(drawn["series"])
+    if drawn["session_gap"]:  # hanya ditulis bila menyala, supaya kunci chart lama tidak berubah
+        options["session_gap"] = drawn["session_gap"]
     notes.extend(drawn["notes"])
 
     try:

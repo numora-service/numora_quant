@@ -1072,6 +1072,8 @@ _RANGE_PROFILE = "Profil"
 _RANGE_FOOTPRINT = "Footprint"
 _RANGE_SOURCE = "Sumber volume"
 _SESSION_LINES = "Garis developing dan median"
+_SESSION_LAYOUT = "Tata letak"
+MAX_GAP_BARS = 50  # jarak antar session paling lebar, dalam candle (harus di bawah 60 detik; lihat chart JS)
 _RANGE_PARAMS = (
     replace(_PROFILE_PARAMS[0], group=_RANGE_PROFILE),
     replace(_PROFILE_PARAMS[1], group=_RANGE_PROFILE),
@@ -1186,6 +1188,16 @@ _SESSION_PARAMS = (
         "footprint session dan threshold imbalance.",
         group=_RANGE_FOOTPRINT,
     ),
+    ParamSpec(
+        "fp_dynamic",
+        "Footprint dinamis (lebar sel mengikuti volume)",
+        False,
+        BOOL,
+        hint="Mati (Statis): tiap sel footprint berupa kotak penuh, besar volume dibaca dari kepekatan warna. Nyala "
+        "(Dinamis, gaya TradingView): lebar sel mengikuti volumenya dibanding sel terbesar, baris POC putih penuh. "
+        "Angkanya sama; hanya cara gambarnya yang berbeda.",
+        group=_RANGE_FOOTPRINT,
+    ),
     _RANGE_PARAMS[-1],  # sumber volume (data transaksi)
     ParamSpec(
         "dev_vp",
@@ -1193,6 +1205,24 @@ _SESSION_PARAMS = (
         False,
         BOOL,
         hint="Garis POC, VAH, dan VAL Volume Profile yang berjalan: nilainya sampai tiap candle ditutup.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_vp_bull",
+        "Developing Volume Profile Bull",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL yang berjalan dari volume sisi Bull saja (sama dengan Developing Bullish di tab "
+        "Research). Kosong selama session itu belum punya volume sisi Bull.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_vp_bear",
+        "Developing Volume Profile Bear",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL yang berjalan dari volume sisi Bear saja (sama dengan Developing Bearish di tab "
+        "Research). Kosong selama session itu belum punya volume sisi Bear.",
         group=_SESSION_LINES,
     ),
     ParamSpec(
@@ -1229,6 +1259,51 @@ _SESSION_PARAMS = (
         "Tidak butuh candle 1 menit dan tetap digambar walau TPO dan Volume Profile dimatikan.",
         group=_SESSION_LINES,
     ),
+    ParamSpec(
+        "gap",
+        "Beri jarak antar session",
+        False,
+        BOOL,
+        hint="Mati (Menyatu): profil digambar di atas candle seperti biasa. Nyala (Berjarak): sesudah tiap session "
+        "disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
+        "itu sehingga tidak menutup candle session berikutnya.",
+        group=_SESSION_LAYOUT,
+    ),
+    ParamSpec(
+        "gap_bars",
+        "Lebar jarak (candle)",
+        12,
+        INT,
+        2,
+        MAX_GAP_BARS,
+        "Lebar ruang kosong sesudah tiap session, dalam jumlah candle. Ruang itu dibagi untuk bagian yang menyala "
+        "(Volume Profile dan Delta, TPO, footprint session dua kali lebih lebar). Perbesar bila angka footprint "
+        "belum muat.",
+        _SESSION_LAYOUT,
+    ),
+)
+# Teks bersama dock Simulasi dan dock live (halaman Execution), supaya kedua chart menjelaskan hal yang sama.
+# Saklar profil session yang ditampilkan sebagai pilihan dua keadaan: (teks saat mati, teks saat nyala).
+SESSION_CHOICES = {"fp_dynamic": ("Statis", "Dinamis"), "gap": ("Menyatu", "Berjarak")}
+FP_STYLE_NOTE = (
+    "Statis: tiap sel kotak penuh, besar volume dibaca dari kepekatan warna, POC kuning. Dinamis (gaya TradingView, "
+    "sama dengan tab Research): lebar sel mengikuti volumenya dibanding sel terbesar, Bear tumbuh ke kiri dan Bull "
+    "ke kanan, baris POC putih. Angkanya sama; hanya cara gambarnya yang berbeda."
+)
+LAYOUT_NOTE = (
+    "Menyatu: profil digambar di atas candle (tampilan lama). Berjarak: sesudah tiap session disisipkan ruang "
+    "kosong selebar angka di atas, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
+    "itu sehingga tidak menutup candle session berikutnya. Ruangnya dibagi untuk bagian yang menyala (tabel footprint "
+    "dua kali lebih lebar karena berisi angka); bila angka footprint belum muat, perbesar lebar jarak atau zoom "
+    "chart. Session terakhir memakai ruang kosong di kanan chart. Jarak ini hanya tampilan: tidak ada candle atau "
+    "waktu yang ditambahkan ke data."
+)
+DEV_SIDE_NOTE = (
+    "Developing Bull dan Bear: garis POC, VAH, VAL berjalan yang dihitung dari volume satu sisi saja (hitungan tab "
+    "Research). Kegunaan: melihat di harga mana pembeli dan penjual masing-masing paling aktif sepanjang session. "
+    "Cara baca: POC oranye (Bull garis utuh, Bear putus-putus), VAH Bull hijau, VAH Bear merah, VAL ungu. "
+    "Batasan: kosong selama sisi itu belum punya volume, dan selalu dihitung dari candle 1 menit. Hanya gambaran, "
+    "bukan sinyal yang teruji."
 )
 PROFILE_KEYS = ("vp", "tpo", "range", "session")  # indikator profil: settingnya tidak ikut setting bernama
 
@@ -1269,14 +1344,19 @@ register(
         "candle: garis yang lama datar berarti level itu bertahan, garis yang melompat berarti nilai pindah. Zona "
         "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar. Garis "
         "open session = garis putus-putus di harga buka session: hijau bila harga penutupan session itu (session "
-        "berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya.",
+        "berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya. Developing Bull "
+        "dan Bear = garis developing dari volume satu sisi saja. Footprint dinamis = lebar sel mengikuti volume "
+        "(statis = kepekatan warna). Beri jarak antar session = profil digambar di ruang kosong sesudah tiap "
+        "session, tidak di atas candle.",
         limits=_SOURCE_LIMIT + "Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung "
         "sampai candle terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session "
         "yang berisi sampai 300 candle chart. Garis developing = nilai POC, VAH, VAL, atau median yang SUDAH "
         "terbentuk sampai candle itu ditutup (tidak memakai data sesudahnya); garis developing Volume Profile selalu "
         "dihitung dari candle 1 menit, jadi ujung kanannya bisa sedikit berbeda dari garis level bila sumbernya "
         "transaksi. Zona imbalance digambar mulai awal blok 30 menit tempat imbalance terbentuk, padahal baru pasti "
-        "di akhir blok itu, dan paling banyak 400 zona per session.",
+        "di akhir blok itu, dan paling banyak 400 zona per session. Jarak antar session hanya tampilan (slot kosong "
+        "di sumbu waktu, bukan candle), tidak dipakai di panel per jam dan per menit, dan bila ruangnya sempit angka "
+        "footprint session tidak ditulis.",
         kind=KIND_SESSION,
         params=_SESSION_PARAMS,
         single=True,

@@ -770,6 +770,14 @@ class Sim_State(rx.State):
         return self._set_profile(key, bool(value))
 
     @rx.event
+    def set_profile_choice(self, key: str, value: str):
+        """Pilihan dua keadaan di dock (gaya footprint Statis atau Dinamis, profil Menyatu atau Berjarak)."""
+        labels = ci.SESSION_CHOICES.get(key)
+        if labels is None or value not in labels:
+            return None
+        return self._set_profile(key, value == labels[1])
+
+    @rx.event
     def set_profile_number(self, key: str, value: str):
         """Angka di dock, diterapkan saat kotaknya ditinggalkan. Yang di luar batas ditolak dengan pesan."""
         if str(value).strip() == self.Profile.get(key, "") and self._item(SESSION_KEY) is not None:

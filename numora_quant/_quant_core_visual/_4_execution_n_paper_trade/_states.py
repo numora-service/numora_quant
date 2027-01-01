@@ -36,6 +36,7 @@ SESSION_KEY = "session"
 CVD_KEY = "cvd"
 # Lencana di samping tombol Setting: (teks, saklar profil session yang menyalakannya).
 BADGES = (
+    ("FP session", ("fp_session",)),
     ("TPO", ("tpo",)),
     ("VP", ("vp",)),
     ("Delta", ("delta",)),
@@ -224,7 +225,9 @@ class Execution_State(rx.State):
 
     def _indicators(self, view: dict, first_pane: int, *, light_only: bool) -> dict[str, Any]:
         """Hitung indikator terpasang. Kegagalan apa pun ditulis sebagai pesan; chart candle tetap jalan."""
-        empty: dict[str, Any] = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": []}
+        empty: dict[str, Any] = {
+            "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+        }  # fmt: skip
         if not self._active:
             self.Indicator_Error = ""
             return empty
@@ -569,6 +572,10 @@ class Execution_State(rx.State):
                     "footprint_ticks": self._fp_ticks,
                     "wheel": self.Wheel_Zoom,
                     "ranges": profiles_on,  # profil session (indikator) digambar lapis profil rentang
+                    # Mode Berjarak profil session: slot kosong sesudah tiap session (0 = menyatu dengan candle).
+                    "session_gap": int(drawn.get("session_gap", 0)),
+                    # Gaya footprint (Statis atau Dinamis) satu saklar untuk footprint per candle dan session.
+                    "footprint_dynamic": bool(self._session_params().get("fp_dynamic")),
                 },
             )
             call = "setData"
@@ -801,6 +808,14 @@ class Execution_State(rx.State):
     def set_profile_switch(self, key: str, value: bool):
         """Saklar profil session di dock (Show Session, Developing, garis level, garis open session)."""
         return self._set_profile(key, bool(value))
+
+    @rx.event
+    def set_profile_choice(self, key: str, value: str):
+        """Pilihan dua keadaan di dock (gaya footprint Statis atau Dinamis, profil Menyatu atau Berjarak)."""
+        labels = ci.SESSION_CHOICES.get(key)
+        if labels is None or value not in labels:
+            return None
+        return self._set_profile(key, value == labels[1])
 
     @rx.event
     def set_profile_number(self, key: str, value: str):
