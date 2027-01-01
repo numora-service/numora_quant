@@ -1,14 +1,19 @@
 """State halaman Execution: penampil sesi paper yang sedang (atau pernah) dijalankan `scripts/run_live.py`.
 
-Halaman ini TIDAK memulai sesi dan TIDAK mengirim order. Ia hanya membaca folder `runtime/live/<sesi>/` sekali
-per detik dan mengirim selisihnya ke chart (TradingView Lightweight Charts lewat `assets/numora_live_chart.js`).
-Satu-satunya hal yang ditulis dari sini adalah file `KILL` (tombol darurat): selama file itu ada, engine menolak
-order pembuka posisi. Semua angka berasal dari `session_view` di `_quant_core_calculation`; tidak ada rumus di sini.
+Halaman ini TIDAK mengirim order. Ia membaca folder `runtime/live/<sesi>/` sekali per detik dan mengirim
+selisihnya ke chart (TradingView Lightweight Charts lewat `assets/numora_live_chart.js`). Yang ditulis dari sini
+hanya file `KILL` (tombol darurat): selama file itu ada, engine menolak order pembuka posisi. Semua angka berasal
+dari `session_view` di `_quant_core_calculation`; tidak ada rumus di sini.
+
+Satu-satunya sesi yang bisa dimulai dari halaman ini adalah "pantau pasar" (tombol "Pantau pasar live"): proses
+`run_live.py --mode watch` yang hanya menampilkan pasar saat ini, tanpa strategi, tanpa posisi, tanpa order, dan
+tidak dihitung sebagai pengujian. Sesi paper dan testnet tetap dimulai dari terminal.
 """
 
 from __future__ import annotations
 
 import json
+import time
 
 import reflex as rx
 
@@ -16,6 +21,8 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import watch as wt
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import WATCH_SESSION
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
 
 CHART_ID = "numora-live-chart"
@@ -68,6 +75,10 @@ class Execution_State(rx.State):
     VA_Percent: str = str(lp.DEFAULT_VA_PERCENT)
     Table_Tab: str = TABLE_TABS[0]
 
+    Watch_Running: bool = False  # proses "pantau pasar" sedang berjalan
+    Watch_Starting: bool = False  # tombol sudah ditekan, candle pertama belum sampai
+    Watch_Note: str = ""
+
     Error: str = ""
     Has_View: bool = False
     Health: str = sv.HEALTH_UNKNOWN
@@ -96,6 +107,7 @@ class Execution_State(rx.State):
     _fp_marks: dict[int, int] = {}  # sidik tiap footprint yang sudah dikirim ke chart (waktu candle -> sidik)
     _sent_last: int = -1  # waktu candle terakhir yang dikirim ke chart (-1 = kiriman terakhir kosong)
     _sent_dropped: int = 0  # jumlah candle dibuang pada kiriman terakhir
+    _watch_since: float = 0.0  # jam tombol Pantau ditekan; denyut sesi yang lebih baru dari ini = sesi baru
 
     # ------------------------------------------------------------------ pembantu
     def _scan(self) -> None:
@@ -104,6 +116,36 @@ class Execution_State(rx.State):
             self.Session = self.Sessions[0] if self.Sessions else ""
             self._minutes = 0
             self.Chart_Minutes = ""
+
+    def _watch_poll(self) -> bool:
+        """Perbarui keadaan proses pantau. True = sesi pantau baru siap dan baru saja dipilih."""
+        try:
+            state = wt.status(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+        except wt.WatchError:
+            return False
+        self.Watch_Running = bool(state["running"])
+        if not self.Watch_Starting:
+            return False
+        if not state["running"]:  # proses mati sebelum candle pertama: tampilkan keluarannya
+            self.Watch_Starting = False
+            self.Watch_Note = "Pantau pasar berhenti sebelum mulai. " + (state["log"] or "Tidak ada keterangan.")
+            return False
+        beat = DEFAULT_RUNTIME_DIR / WATCH_SESSION / "live.json"
+        try:
+            ready = beat.stat().st_mtime >= self._watch_since
+        except OSError:
+            ready = False
+        if not ready:
+            return False
+        self.Watch_Starting = False
+        self.Watch_Note = ""
+        self.Sessions = [row["name"] for row in sv.list_sessions(DEFAULT_RUNTIME_DIR)]
+        if WATCH_SESSION not in self.Sessions:
+            return False
+        self.Session = WATCH_SESSION
+        self.Chart_Minutes = ""
+        self._minutes = 0
+        return True
 
     def _clear(self, message: str) -> None:
         self.Has_View = False
@@ -282,6 +324,7 @@ class Execution_State(rx.State):
     def on_load(self):
         """Halaman dibuka: cari sesi dan kirim data penuh."""
         self._scan()
+        self._watch_poll()
         return self._refresh(full=True)
 
     @rx.event
@@ -289,6 +332,38 @@ class Execution_State(rx.State):
         """Dipanggil sekali per detik oleh halaman."""
         if not self.Session:
             self._scan()
+        return self._refresh(full=True) if self._watch_poll() else self._refresh()
+
+    @rx.event
+    def start_watch(self):
+        """Tombol "Pantau pasar live": mulai proses yang hanya menampilkan pasar saat ini (tanpa order)."""
+        self.Watch_Note = ""
+        self._watch_since = time.time()
+        try:
+            state = wt.start(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+        except wt.WatchError as exc:
+            self.Watch_Note = str(exc)
+            return None
+        self.Watch_Running = True
+        if state.get("started"):
+            self.Watch_Starting = True
+            self.Watch_Note = "Mengunduh candle 3 hari terakhir lalu menyambung ke Binance. Biasanya di bawah 30 detik."
+            return None
+        self._watch_since = 0.0  # sudah berjalan sejak tadi: langsung tampilkan
+        self.Watch_Starting = True
+        return self._refresh(full=True) if self._watch_poll() else None
+
+    @rx.event
+    def stop_watch(self):
+        """Tombol "Hentikan pantau": hentikan proses pantau pasar. Sesi lain tidak disentuh."""
+        try:
+            wt.stop(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+        except wt.WatchError as exc:
+            self.Watch_Note = str(exc)
+            return None
+        self.Watch_Starting = False
+        self.Watch_Running = False
+        self.Watch_Note = "Pantau pasar dihentikan. Chart tetap menampilkan candle terakhir yang tersimpan."
         return self._refresh()
 
     @rx.event

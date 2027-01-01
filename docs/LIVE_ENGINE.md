@@ -26,6 +26,11 @@ likuiditas, atau funding. Hasil paper yang bagus bukan bukti strategi layak.
 Mode kelima, `testnet`, adalah sesi paper yang tiap masuk dan keluarnya juga dikirim sebagai order MARKET ke
 Binance Demo Trading. Panduannya terpisah: `docs/TESTNET.md`.
 
+Ada juga mode `watch` (pantau pasar): data pasar langsung TANPA strategi dan tanpa order, hanya untuk
+ditampilkan di halaman Execution. Ia bukan pengujian dan tidak menambah hitungan test tracker proyek. Biasanya
+dijalankan lewat tombol "Pantau pasar live"; dari terminal: `python scripts/run_live.py --mode watch`.
+Penjelasannya di `docs/LIVE_UI.md`.
+
 Semua dari root repo. Angka aturan ukuran order (`--step`, `--min-qty`, `--min-notional`) diambil dari
 `python scripts/risk_check.py` di mesin sendiri.
 

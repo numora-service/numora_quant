@@ -1647,3 +1647,86 @@ def test_resume_with_an_unusable_last_row_starts_a_fresh_partial_stream(tmp_path
     assert calls == []  # baris terakhir tidak bisa dilanjutkan: stream mulai baru tanpa tambalan
     new = [row for row in read_lines(folder / "flow.jsonl") if row.get("first_id") == 60]
     assert new and new[0]["partial"] is True
+
+
+# ---------------------------------------------------------------------- mode watch (pantau pasar)
+def watch(tmp_path, *extra, script=range(100, 160), minute=100.5):
+    lines: list[str] = []
+    argv = ["--mode", "watch", "--runtime-dir", str(tmp_path / "live"), "--tracker", str(tmp_path / "tracker.jsonl")]
+    code = main(
+        [*argv, *extra],
+        out=lines.append,
+        now=NOW,
+        connect=connector(script),
+        fetch_bars=fetcher(),
+        clock=FakeClock(T0 + int(minute * MINUTE)),
+    )
+    return code, "\n".join(lines), tmp_path / "live" / "pasar"
+
+
+def test_watch_shows_the_market_without_strategy_orders_or_a_tracker_record(tmp_path):
+    code, text, folder = watch(tmp_path)
+    assert code == 0, text
+    assert "hanya MENAMPILKAN pasar" in text
+    assert "PANTAU PASAR (tanpa strategi, tanpa order) | pantau_pasar | BTCUSDT futures | 1 menit" in text
+    assert "sesi 'pasar'" in text
+    assert "MASUK" not in text and "KELUAR" not in text
+    assert TestTracker(tmp_path / "tracker.jsonl").records() == []  # hitungan pengujian proyek tidak bertambah
+    (record,) = TestTracker(folder / "watch_tracker.jsonl").records()
+    assert record["strategy"] == "pantau_pasar" and record["session"] == "pasar"
+    assert journal_start(folder)["mode"] == "watch"
+    base = read_lines(folder / "base.jsonl")
+    assert [b["open_time"] for b in base] == [T0 + k * MINUTE for k in range(160)]  # pemanasan + stream, tanpa lubang
+    assert not (folder / "trades.jsonl").exists() or read_lines(folder / "trades.jsonl") == []
+    state, trades, _ = _final(folder)
+    assert state["last_base_time"] == ROWS[159].open_time and trades == []
+
+
+def test_watch_restarts_fresh_and_never_touches_other_sessions(tmp_path):
+    code, _, folder = watch(tmp_path)
+    assert code == 0
+    (folder / "sisa.txt").write_text("lama")
+    code, text, _ = watch(tmp_path, script=range(120, 140), minute=120.5)
+    assert code == 0, text
+    assert not (folder / "sisa.txt").exists()  # sesi pantau lama dibuang, riwayat diunduh ulang
+    assert read_lines(folder / "base.jsonl")[-1]["open_time"] == ROWS[139].open_time
+
+    other = tmp_path / "live" / "coba1"
+    other.mkdir()
+    (other / "state.json").write_text("{}")
+    code, text, _ = watch(tmp_path, "--session", "coba1")
+    assert code == 2 and "sudah dipakai sesi lain" in text
+    assert (other / "state.json").read_text() == "{}"  # folder sesi lain utuh
+
+
+def test_watch_refuses_a_second_start_while_the_first_still_beats(tmp_path):
+    code, _, folder = watch(tmp_path)
+    assert code == 0
+    beat = json.loads((folder / "live.json").read_text())
+    (folder / "live.json").write_text(json.dumps({**beat, "running": True}))
+    code, text, _ = watch(tmp_path)
+    assert code == 2 and "masih berjalan" in text
+    assert (folder / "base.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        (["--strategy", "donchian_breakout"], "tidak memakai strategi"),
+        (["--resume"], "tidak dilanjutkan"),
+        (["--market", "futures_testnet"], "hanya untuk --market futures atau spot"),
+        (["--session", "../x"], "tanpa garis miring"),
+    ],
+)
+def test_watch_rejects_arguments_that_do_not_belong(tmp_path, extra, needle):
+    code, text, folder = watch(tmp_path, *extra)
+    assert code == 2 and needle in text
+    assert not (tmp_path / "live").exists()
+
+
+def test_modes_with_a_strategy_still_need_strategy_and_timeframe(tmp_path):
+    lines: list[str] = []
+    assert main(["--mode", "paper", "--tf", "5", "--session", "x"], out=lines.append, now=NOW) == 2
+    assert "butuh --strategy" in lines[-1]
+    assert main(["--mode", "paper", "--strategy", "random_entry", "--session", "x"], out=lines.append, now=NOW) == 2
+    assert "butuh --tf" in lines[-1]

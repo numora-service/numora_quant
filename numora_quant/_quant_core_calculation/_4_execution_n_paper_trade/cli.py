@@ -16,8 +16,10 @@ import asyncio
 import contextlib
 import json
 import math
+import shutil
+import signal
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -25,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from .._1_data_n_research.features.incremental.bar import Bar
 from .._1_data_n_research.io.binance_client import BinanceRestClient, DataSourceError
@@ -38,7 +41,7 @@ from .._1_data_n_research.io.binance_signed import (
 from .._2_strategy.risk.filters import fetch_symbol_filters
 from .._2_strategy.risk.models import SymbolFilters
 from .._2_strategy.strategies import STRATEGY_REGISTRY, get_strategy
-from .._2_strategy.strategies.base import StrategySpec
+from .._2_strategy.strategies.base import StrategySpec, empty_signals
 from .._3_backtest_n_optimizing.bars import DEFAULT_DATA_DIR, BarError, load_bars, resample_minutes
 from .._3_backtest_n_optimizing.cli import _filters, _pairs, _risk_config, parse_value
 from .._3_backtest_n_optimizing.engine import BacktestConfig, BacktestResult, run_backtest
@@ -82,7 +85,16 @@ from .stream import (
 from .trade_flow import DEFAULT_GRACE_MS, FlowBuilder
 from .trade_stream import FetchTrades, TradeGap, TradeStream
 
-MODES = ("replay", "paper", "parity", "demo", "testnet")
+MODES = ("replay", "paper", "parity", "demo", "testnet", "watch")
+# Mode watch ("pantau pasar"): stream candle dan transaksi yang sama dengan sesi paper, tetapi TANPA strategi.
+# Tidak pernah ada sinyal, jadi tidak ada posisi dan tidak ada order. Bukan pengujian: catatannya ditulis ke
+# file di dalam folder sesi, bukan ke test tracker proyek.
+WATCH_STRATEGY = "pantau_pasar"
+WATCH_SESSION = "pasar"
+WATCH_TRACKER = "watch_tracker.jsonl"
+WATCH_DAYS = 3  # riwayat candle 1 menit yang diunduh saat mulai (untuk profil harian di chart)
+WATCH_FRESH_SECONDS = 15.0  # live.json lebih muda dari ini = sesi pantau itu masih berjalan
+_DEFAULT_WARMUP_BARS = 300
 TESTNET_MARKET = "futures_testnet"
 LIVE_VERSION = 1
 DEMO_FILTERS = {"step": "0.001", "min_qty": "0.001", "min_notional": "50"}
@@ -102,14 +114,20 @@ def build_parser() -> argparse.ArgumentParser:
         "uang mainan ke Binance Demo Trading). Tidak ada order sungguhan di mode mana pun.",
     )
     p.add_argument("--mode", required=True, choices=MODES)
-    p.add_argument("--strategy", required=True, help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}")
+    p.add_argument(
+        "--strategy",
+        default=None,
+        help=f"Nama strategi: {', '.join(sorted(STRATEGY_REGISTRY))}. Wajib kecuali --mode watch",
+    )
     p.add_argument("--hypothesis", default="", help="Wajib untuk replay dan sesi paper baru. Ditulis sebelum diuji")
     p.add_argument("--family", default=None, help="Keluarga hipotesis. Kosong = nama strategi")
     p.add_argument("--symbol", default="BTCUSDT")
     p.add_argument(
         "--market", default=None, choices=PAPER_MARKETS, help="Bawaan futures; mode testnet selalu futures_testnet"
     )
-    p.add_argument("--tf", type=int, required=True, help="Timeframe strategi dalam menit, angka bebas")
+    p.add_argument(
+        "--tf", type=int, default=None, help="Timeframe strategi dalam menit, angka bebas. Wajib kecuali --mode watch"
+    )
     p.add_argument(
         "--base-minutes",
         type=int,
@@ -136,7 +154,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--session", help="Nama sesi; menjadi nama folder di runtime/live/")
     s.add_argument("--resume", action="store_true", help="Lanjutkan sesi yang sudah ada")
     s.add_argument("--max-minutes", type=float, default=None, help="Berhenti sendiri setelah sekian menit")
-    s.add_argument("--warmup-bars", type=int, default=300, help="Candle strategi yang diunduh sebelum mulai")
+    s.add_argument(
+        "--warmup-bars", type=int, default=_DEFAULT_WARMUP_BARS, help="Candle strategi yang diunduh sebelum mulai"
+    )
     s.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME_DIR, help="Folder akar sesi")
     s.add_argument("--record-ws", type=Path, default=None, help="Rekam pesan WebSocket mentah ke file ini")
     s.add_argument(
@@ -908,6 +928,7 @@ def _paper_session(
     exchange: Exchange | None = None,
     exchange_filters: Callable[[str], SymbolFilters] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    strategy: StrategySpec | None = None,
 ) -> int:
     testnet = args.mode == "testnet"
     if args.adopt_position and not (testnet and args.resume):
@@ -926,7 +947,7 @@ def _paper_session(
         raise ValueError("--session hanya nama folder, tanpa garis miring dan tidak diawali titik")
     if args.warmup_bars < 1:
         raise ValueError("--warmup-bars minimal 1")
-    spec = get_strategy(args.strategy)
+    spec = strategy if strategy is not None else get_strategy(args.strategy)
     params = spec.params(_params(args))
     venue: Exchange | None = None
     if testnet:
@@ -980,6 +1001,8 @@ def _paper_session(
     label = "DEMO (candle buatan)" if data_source == "synthetic" else "PAPER"
     if testnet:
         label = "TESTNET (akun paper + order uang mainan ke Binance Demo Trading)"
+    if args.mode == "watch":
+        label = "PANTAU PASAR (tanpa strategi, tanpa order)"
     out(f"{label} | {spec.name} | {args.symbol} {args.market} | {args.tf} menit | sesi '{args.session}'")
 
     if args.resume:
@@ -1244,6 +1267,94 @@ def _run_demo(
     )
 
 
+def _no_signals(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
+    """Strategi kosong untuk mode watch: tidak pernah memberi sinyal masuk atau keluar."""
+    return empty_signals(bars.index)
+
+
+WATCH_SPEC = StrategySpec(
+    name=WATCH_STRATEGY,
+    function=_no_signals,
+    description="Pantau pasar: hanya menampilkan candle dan transaksi yang sedang berjalan.",
+    note="Bukan strategi. Tidak pernah membuka posisi, tidak dihitung sebagai pengujian.",
+)
+
+
+def _watch_is_running(directory: Path, clock: Callable[[], float]) -> bool:
+    """Sesi pantau dianggap masih jalan bila denyutnya (`live.json`) baru saja ditulis dan belum berhenti."""
+    path = directory / "live.json"
+    try:
+        age = clock() - path.stat().st_mtime
+        beat = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(beat, dict) and beat.get("running")) and age < WATCH_FRESH_SECONDS
+
+
+def _run_watch(
+    args: argparse.Namespace,
+    out: Callable[[str], None],
+    now: datetime | None,
+    connect: Connect | None,
+    fetch_bars: FetchBars | None,
+    clock: Callable[[], float],
+    *,
+    connect_trades: Connect | None = None,
+    fetch_trades: FetchTrades | None = None,
+    wall: Callable[[], float] = time.time,
+) -> int:
+    """Pantau pasar: candle dan transaksi langsung dari Binance (data publik), tanpa strategi dan tanpa order.
+
+    Dipakai tombol "Pantau pasar live" di halaman Execution. Setiap mulai, sesi pantau lama dengan nama yang
+    sama dibuang dan riwayat `WATCH_DAYS` hari terakhir diunduh ulang, jadi chart selalu mulai dari keadaan
+    pasar sekarang. Folder sesi lain (paper, testnet, demo) tidak pernah disentuh.
+    """
+    if args.strategy not in (None, WATCH_STRATEGY):
+        raise ValueError("--mode watch tidak memakai strategi; hapus --strategy. Untuk menguji strategi pakai paper")
+    if args.resume:
+        raise ValueError("Sesi pantau tidak dilanjutkan; tiap mulai riwayatnya diunduh ulang. Hapus --resume")
+    if args.market not in ("futures", "spot"):
+        raise ValueError("--mode watch hanya untuk --market futures atau spot (data publik)")
+    args.session = (args.session or "").strip() or WATCH_SESSION
+    if any(ch in args.session for ch in "/\\") or args.session.startswith("."):
+        raise ValueError("--session hanya nama folder, tanpa garis miring dan tidak diawali titik")
+    args.strategy = WATCH_STRATEGY
+    args.tf = args.base_minutes if args.tf is None else args.tf
+    if args.warmup_bars == _DEFAULT_WARMUP_BARS:
+        args.warmup_bars = max(WATCH_DAYS * 1440 // max(args.tf, 1), 2)
+    for name, value in DEMO_FILTERS.items():
+        if args.filters_file is None and getattr(args, name) is None:
+            setattr(args, name, value)
+    directory = args.runtime_dir / args.session
+    if directory.exists():
+        if not (directory / WATCH_TRACKER).exists():
+            raise SessionError(
+                f"Nama sesi '{args.session}' sudah dipakai sesi lain (bukan sesi pantau). Pakai --session lain."
+            )
+        if _watch_is_running(directory, wall):
+            raise SessionError(f"Sesi pantau '{args.session}' masih berjalan. Hentikan dulu, baru mulai lagi.")
+        shutil.rmtree(directory)
+    args.hypothesis = "Pantau pasar; tanpa strategi, bukan pengujian."
+    args.note = args.note or "sesi pantau: hanya menampilkan pasar, tidak dihitung sebagai pengujian"
+    args.tracker = directory / WATCH_TRACKER
+    out("Sesi ini hanya MENAMPILKAN pasar. Tidak ada strategi, tidak ada posisi, tidak ada order, bukan pengujian.")
+    if connect is None:  # proses sungguhan (bukan tes): tombol Hentikan mengirim SIGINT, cadangannya SIGTERM
+        with contextlib.suppress(ValueError, OSError):  # ValueError: bukan thread utama
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+    return _run_paper(
+        args,
+        out,
+        now,
+        connect,
+        fetch_bars,
+        clock,
+        connect_trades=connect_trades,
+        fetch_trades=fetch_trades,
+        strategy=WATCH_SPEC,
+    )
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1274,6 +1385,14 @@ def main(
             args.market = TESTNET_MARKET
         elif args.market is None:
             args.market = "futures"
+        if args.mode == "watch":
+            return _run_watch(
+                args, out, now, connect, fetch_bars, clock, connect_trades=connect_trades, fetch_trades=fetch_trades
+            )
+        if not args.strategy:
+            raise ValueError(f"--mode {args.mode} butuh --strategy NAMA")
+        if args.tf is None:
+            raise ValueError(f"--mode {args.mode} butuh --tf MENIT")
         if args.mode == "replay":
             return _run_replay(args, out, now)
         if args.mode == "parity":
