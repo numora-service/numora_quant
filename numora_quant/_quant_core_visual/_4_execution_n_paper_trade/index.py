@@ -11,8 +11,17 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
+from numora_quant._quant_core_visual._2_strategy._sim_tab import indicator_legend, indicator_picker, indicator_settings
 
-from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, INDICATOR_TABS, TABLE_TABS, WATCH_SESSION, Execution_State
+from ._states import (
+    CHART_ID,
+    FOOTPRINT_VISIBLE_BARS,
+    INDICATOR_NOTE,
+    INDICATOR_TABS,
+    TABLE_TABS,
+    WATCH_SESSION,
+    Execution_State,
+)
 
 S = Execution_State
 BG = "#131722"
@@ -227,16 +236,40 @@ def _chart() -> rx.Component:
             _zoom_button("zoom-out", "Perkecil", call.format("zoom", ", 1.4")),
             _zoom_button("chevrons-right", "Ke candle terakhir", call.format("latest", "")),
             _zoom_button("maximize-2", "Tampilkan semua", call.format("fit", "")),
+            rx.button(
+                rx.icon("chart-line", size=13),
+                "Indikator",
+                size="1",
+                variant="soft",
+                color_scheme="gray",
+                title="Pasang indikator di chart live (daftar yang sama dengan chart Simulasi)",
+                on_click=S.set_picker(True),
+                custom_attrs={"data-numora-live-indicators": "1"},
+            ),
             spacing="1",
             position="absolute",
             top="26px",
             left="10px",
             z_index="3",
         ),
+        # Legenda indikator terpasang, di bawah keterangan profil dan footprint.
+        rx.vstack(
+            indicator_legend(S, CHART_ID),
+            rx.cond(S.Indicator_Error != "", rx.text(S.Indicator_Error, size="1", color_scheme="orange")),
+            position="absolute",
+            top="84px",
+            left="10px",
+            max_width="calc(100% - 90px)",
+            z_index="3",
+            spacing="0",
+            pointer_events="none",
+        ),
+        indicator_settings(S, CHART_ID, INDICATOR_NOTE),
+        indicator_picker(S),
         position="relative",
         width="100%",
-        # Footprint butuh ruang tegak: tiap baris harga harus cukup tinggi untuk memuat angka.
-        height=rx.cond(S.Show_Footprint, "860px", "520px"),
+        # Footprint butuh ruang tegak, dan tiap indikator berpanel sendiri menambah tinggi (dihitung di state).
+        height=S.Chart_Height,
         background=BG,
         border=BORDER,
         border_radius="10px",

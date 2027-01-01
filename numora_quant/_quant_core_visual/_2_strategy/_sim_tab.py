@@ -53,6 +53,7 @@ LEGEND_CUT = {
     "text_overflow": "ellipsis",
     "min_width": "0",
 }
+SETTINGS_NOTE = "Mengubah angka di sini hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian."
 GUIDE = (
     "Cara baca: tiap trade arsip digambar sebagai kotak. Area merah = jarak harga masuk ke stop (risiko yang "
     "dipasang). Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Segitiga = masuk, silang = "
@@ -232,7 +233,7 @@ def _controls() -> rx.Component:
 
 
 # ---------------------------------------------------------------------- chart, legenda, panel setting
-def _legend_row(row) -> rx.Component:
+def _legend_row(row, state=S, chart_id: str = CHART_ID) -> rx.Component:
     """Satu indikator terpasang di kiri atas chart: nama dengan angka settingnya, nilai di candle bawah kursor,
     lalu tiga tombol. Keterangan panjang tidak ditulis di chart; ia muncul saat kursor diam di atas nama."""
     shown = row["visible"] == "1"
@@ -247,7 +248,7 @@ def _legend_row(row) -> rx.Component:
             pointer_events="auto",
             style=LEGEND_LINE,
         ),
-        rx.text(id=CHART_ID + "-v-" + row["id"], size="1", color_scheme="gray", style=LEGEND_CUT),
+        rx.text(id=chart_id + "-v-" + row["id"], size="1", color_scheme="gray", style=LEGEND_CUT),
         rx.cond(
             row["problem"] == "1",
             # Hanya indikator yang TIDAK digambar yang menulis sebabnya, supaya jelas apa yang harus dilakukan.
@@ -268,7 +269,7 @@ def _legend_row(row) -> rx.Component:
                 variant="ghost",
                 color_scheme="gray",
                 title="Sembunyikan atau tampilkan",
-                on_click=S.toggle(row["id"]),
+                on_click=state.toggle(row["id"]),
             ),
             rx.cond(
                 row["settings"] == "1",
@@ -278,7 +279,7 @@ def _legend_row(row) -> rx.Component:
                     variant="ghost",
                     color_scheme="gray",
                     title="Setting",
-                    on_click=S.edit(row["id"]),
+                    on_click=state.edit(row["id"]),
                 ),
             ),
             rx.icon_button(
@@ -287,7 +288,7 @@ def _legend_row(row) -> rx.Component:
                 variant="ghost",
                 color_scheme="gray",
                 title="Hapus dari chart",
-                on_click=S.remove(row["id"]),
+                on_click=state.remove(row["id"]),
             ),
             align="center",
             spacing="2",
@@ -306,7 +307,7 @@ def _legend_row(row) -> rx.Component:
     )
 
 
-def _field(row) -> rx.Component:
+def _field(row, state=S) -> rx.Component:
     """Satu isian panel setting: saklar untuk pilihan nyala atau mati, selain itu angka bebas."""
     return rx.box(
         # Judul kelompok (mis. "Profil", "Footprint") di atas isian pertama kelompok itu.
@@ -315,7 +316,7 @@ def _field(row) -> rx.Component:
             row["kind"] == ci.BOOL,
             rx.flex(
                 rx.text(row["label"], size="1"),
-                rx.switch(checked=row["value"] == "1", size="1", on_change=lambda v: S.set_switch(row["key"], v)),
+                rx.switch(checked=row["value"] == "1", size="1", on_change=lambda v: state.set_switch(row["key"], v)),
                 justify="between",
                 align="center",
                 spacing="3",
@@ -327,7 +328,7 @@ def _field(row) -> rx.Component:
                     aria_label=row["label"],
                     size="1",
                     width="96px",
-                    on_change=lambda v: S.set_field(row["key"], v),
+                    on_change=lambda v: state.set_field(row["key"], v),
                 ),
                 justify="between",
                 align="center",
@@ -343,37 +344,37 @@ def _about(label: str, text) -> rx.Component:
     return rx.box(_section(label), rx.text(text, size="1", color_scheme="gray"), width="100%")
 
 
-def _settings_panel() -> rx.Component:
+def _settings_panel(state=S, chart_id: str = CHART_ID, note: str = SETTINGS_NOTE) -> rx.Component:
     """Panel setting mengambang di kanan atas chart (muncul saat ikon gerigi diklik)."""
     return rx.cond(
-        S.Edit_Id != "",
+        state.Edit_Id != "",
         rx.vstack(
             rx.flex(
-                rx.text(S.Edit["title"], size="2", weight="bold"),
+                rx.text(state.Edit["title"], size="2", weight="bold"),
                 rx.icon_button(
                     rx.icon("x", size=13),
                     size="1",
                     variant="ghost",
                     color_scheme="gray",
                     title="Tutup",
-                    on_click=S.close_edit,
+                    on_click=state.close_edit,
                 ),
                 justify="between",
                 align="center",
                 width="100%",
             ),
-            rx.foreach(S.Edit_Fields, _field),
-            rx.cond(S.Edit_Error != "", rx.text(S.Edit_Error, size="1", color_scheme="orange")),
+            rx.foreach(state.Edit_Fields, lambda row: _field(row, state)),
+            rx.cond(state.Edit_Error != "", rx.text(state.Edit_Error, size="1", color_scheme="orange")),
             rx.flex(
-                rx.button("Terapkan", size="1", on_click=S.apply_edit),
-                rx.button("Bawaan", size="1", variant="soft", color_scheme="gray", on_click=S.reset_edit),
+                rx.button("Terapkan", size="1", on_click=state.apply_edit),
+                rx.button("Bawaan", size="1", variant="soft", color_scheme="gray", on_click=state.reset_edit),
                 spacing="2",
             ),
-            _about("Kegunaan", S.Edit["use"]),
-            _about("Cara baca", S.Edit["read"]),
-            _about("Batasan", S.Edit["limits"]),
-            _note("Mengubah angka di sini hanya mengubah gambar. Trade arsip tidak berubah dan ini bukan pengujian."),
-            id=f"{CHART_ID}-settings",
+            _about("Kegunaan", state.Edit["use"]),
+            _about("Cara baca", state.Edit["read"]),
+            _about("Batasan", state.Edit["limits"]),
+            _note(note),
+            id=f"{chart_id}-settings",
             position="absolute",
             top="8px",
             right="76px",
@@ -392,24 +393,26 @@ def _settings_panel() -> rx.Component:
     )
 
 
-def _legend_fold() -> rx.Component:
+def _legend_fold(state=S) -> rx.Component:
     """Panah kecil di bawah legenda: melipat daftar indikator supaya chart lega; angka = jumlah indikator."""
     return rx.cond(
-        S.Legend.length() > 0,
+        state.Legend.length() > 0,
         rx.flex(
             rx.icon_button(
-                rx.cond(S.Legend_Open, rx.icon("chevron-up", size=12), rx.icon("chevron-down", size=12)),
+                rx.cond(state.Legend_Open, rx.icon("chevron-up", size=12), rx.icon("chevron-down", size=12)),
                 size="1",
                 variant="ghost",
                 color_scheme="gray",
-                title=rx.cond(S.Legend_Open, "Lipat daftar indikator", "Buka daftar indikator"),
-                on_click=S.toggle_legend,
+                title=rx.cond(state.Legend_Open, "Lipat daftar indikator", "Buka daftar indikator"),
+                on_click=state.toggle_legend,
                 custom_attrs={"data-numora-sim-legend-fold": "1"},
             ),
             rx.cond(
-                S.Legend_Open,
+                state.Legend_Open,
                 rx.fragment(),
-                rx.text(S.Legend.length().to_string() + " indikator", size="1", color_scheme="gray", style=LEGEND_LINE),
+                rx.text(
+                    state.Legend.length().to_string() + " indikator", size="1", color_scheme="gray", style=LEGEND_LINE
+                ),
             ),
             align="center",
             spacing="2",
@@ -429,7 +432,7 @@ def _chart() -> rx.Component:
             line("legend"),
             line("profile"),
             line("trade"),
-            rx.cond(S.Legend_Open, rx.foreach(S.Legend, _legend_row)),
+            rx.cond(S.Legend_Open, rx.foreach(S.Legend, lambda row: _legend_row(row))),
             _legend_fold(),
             position="absolute",
             top="6px",
@@ -453,7 +456,7 @@ def _chart() -> rx.Component:
 
 
 # ---------------------------------------------------------------------- daftar indikator
-def _listing_row(row) -> rx.Component:
+def _listing_row(row, state=S) -> rx.Component:
     taken = row["taken"] == "1"
     return rx.box(
         rx.cond(row["first"] == "1", rx.box(_section(row["group"]), padding="6px 0 2px 0")),
@@ -471,13 +474,13 @@ def _listing_row(row) -> rx.Component:
             opacity=rx.cond(taken, "0.45", "1"),
             cursor=rx.cond(taken, "default", "pointer"),
             _hover={"background": "rgba(255,255,255,0.07)"},
-            on_click=rx.cond(taken, rx.noop(), S.add(row["key"])),
+            on_click=rx.cond(taken, rx.noop(), state.add(row["key"])),
         ),
         width="100%",
     )
 
 
-def _picker() -> rx.Component:
+def _picker(state=S) -> rx.Component:
     """Kotak pilih indikator: kotak cari di atas, daftar terkelompok di bawah. Klik satu baris untuk memasang."""
     return rx.dialog.root(
         rx.dialog.content(
@@ -489,18 +492,18 @@ def _picker() -> rx.Component:
                 color_scheme="gray",
             ),
             rx.input(
-                value=S.Search,
+                value=state.Search,
                 placeholder="Cari, mis. ema, profil, volatilitas",
                 aria_label="Cari indikator",
                 size="2",
                 width="100%",
                 margin_top="8px",
-                on_change=lambda v: S.set_search(v),
+                on_change=lambda v: state.set_search(v),
             ),
             rx.box(
                 rx.cond(
-                    S.Listing.length() > 0,
-                    rx.foreach(S.Listing, _listing_row),
+                    state.Listing.length() > 0,
+                    rx.foreach(state.Listing, lambda row: _listing_row(row, state)),
                     _note("Tidak ada indikator yang cocok dengan kata itu."),
                 ),
                 max_height="420px",
@@ -515,9 +518,31 @@ def _picker() -> rx.Component:
             ),
             max_width="520px",
         ),
-        open=S.Picker_Open,
-        on_open_change=lambda v: S.set_picker(v),
+        open=state.Picker_Open,
+        on_open_change=lambda v: state.set_picker(v),
     )
+
+
+def indicator_legend(state, chart_id: str) -> rx.Component:
+    """Baris legenda indikator (nama, nilai di candle bawah kursor, mata, gerigi, hapus) untuk chart `chart_id`.
+
+    Dipakai chart live Execution. `state` harus punya var dan kejadian bernama sama dengan `Sim_State`: `Legend`,
+    `Legend_Open`, `toggle`, `edit`, `remove`, `toggle_legend`.
+    """
+    return rx.fragment(
+        rx.cond(state.Legend_Open, rx.foreach(state.Legend, lambda row: _legend_row(row, state, chart_id))),
+        _legend_fold(state),
+    )
+
+
+def indicator_settings(state, chart_id: str, note: str) -> rx.Component:
+    """Panel setting mengambang satu indikator untuk chart `chart_id` (Kegunaan, Cara baca, Batasan ikut tampil)."""
+    return _settings_panel(state, chart_id, note)
+
+
+def indicator_picker(state) -> rx.Component:
+    """Kotak pilih indikator untuk `state` (daftarnya diisi state itu sendiri)."""
+    return _picker(state)
 
 
 # ---------------------------------------------------------------------- kartu

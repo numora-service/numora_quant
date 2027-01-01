@@ -3013,6 +3013,41 @@ akun tiruan yang tidak terpakai.
 
 Tidak ada pengujian strategi baru, holdout tidak dibuka, tidak ada order, tidak ada API key.
 
+## Indikator di chart live Execution (2 Jan 2027 dini hari)
+
+Permintaan pemilik: chart live juga diberi indikator, "semua yang ada di research".
+
+Yang dibuat:
+
+- `sim_view.draw_items`: putaran indikator dipindah keluar dari `build` menjadi fungsi sendiri (Move, Don't
+  Rewrite). Chart Simulasi memanggilnya seperti sebelumnya; 82 tes Simulasi tetap lulus tanpa diubah.
+- `_4_execution_n_paper_trade/live_indicators.py`: menyusun candle sesi (yang tutup dan yang berjalan) menjadi
+  tabel untuk `draw_items`, daftar indikator untuk chart live, hitungan ringan untuk kiriman tiap detik, dan
+  pembersihan simpanan browser. `session_view.minute_rows` memberi candle dasar 1 menit untuk profil session.
+- Halaman Execution: tombol Indikator, legenda dengan ikon mata, gerigi, dan hapus, panel setting mengambang
+  (Kegunaan, Cara baca, Batasan), kotak pilih. Komponennya dipakai ulang dari `_sim_tab.py` (diberi parameter
+  state dan nomor chart). Daftar indikator disimpan di browser (`numora_live_indicators_v1`).
+- `assets/numora_live_chart.js`: `update` menerima `overlay_tail` (ekor tiap garis) dan `ranges`.
+
+Tersedia 14 indikator bawaan (EMA, SMA, VWAP, ATR, Bollinger, Donchian, realized volatility, momentum, RSI,
+Aggression, CVD, rasio taker, profil session tata letak Research, level session kemarin) ditambah skrip pemilik.
+Tidak disertakan beserta alasannya: OI, rasio long/short, gamma exposure (butuh arsip unduhan), garis strategi
+(butuh catatan pengujian), profil rentang (alat seret belum dibawa ke chart live), dan volume, delta, VP, TPO
+harian (sudah ada sebagai saklar).
+
+Tes: 7 kasus di `test_live_indicators.py`, 8 di `test_execution_indicators.py`.
+
+Dicoba di browser (sandbox) dengan sesi demo sebagai pengganti Binance: EMA, RSI, Aggression, CVD, profil
+session, VWAP, dan skrip zigzag dipasang; nilai legenda berubah tiap detik; titik garis bertambah bersama candle;
+sembunyikan, ubah periode, hapus bekerja; daftar kembali setelah halaman dimuat ulang.
+
+BELUM teruji: terhadap candle Binance asli (sandbox ditolak HTTP 451) dan di Mac pemilik.
+
+Batasan: indikator dihitung dari candle yang dimuat chart; profil session butuh candle dasar 1 menit; dengan
+skrip yang menggambar, chart dibangun ulang sekali per candle dasar.
+
+Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang

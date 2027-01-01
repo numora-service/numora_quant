@@ -1207,6 +1207,222 @@ def block_spans(day_ms: int, block_minutes: int, blocks: Iterable[int] | None = 
     return out
 
 
+def draw_items(
+    items: Sequence[Mapping[str, Any]],
+    frame: pd.DataFrame,
+    keep: np.ndarray,
+    times_ms: list[int],
+    tf_ms: int,
+    end_ms: int,
+    *,
+    symbol: str,
+    minute_rows: list[Row],
+    trade_days: Any = None,
+    spans: Sequence[tuple[int, int]] | None = None,
+    data_dir: str | Path | None = None,
+    first_pane: int = 0,
+    strategy: Any = None,
+) -> Row:
+    """Hitung semua indikator terpasang untuk satu layar candle. Dipakai chart Simulasi dan chart live Execution.
+
+    Args:
+        items: Indikator terpasang (`new_item`), urut seperti di legenda.
+        frame: Candle di timeframe chart, termasuk riwayat sebelum layar (untuk pemanasan indikator).
+        keep: Penanda baris `frame` yang digambar di layar.
+        times_ms: Waktu buka candle yang digambar (milidetik), urut.
+        tf_ms: Panjang satu candle chart. `end_ms`: tepi kanan layar (profil tidak menghitung melewatinya).
+        minute_rows: Candle 1 menit untuk profil (bentuk baris `live_profile`).
+        trade_days: Pembaca data transaksi untuk profil (`TradeDays`), atau None = profil dari candle 1 menit.
+        first_pane: Panel di bawah harga yang sudah terpakai (mis. volume delta, ekuitas). Indikator berpanel
+            sendiri menempati panel sesudahnya.
+        strategy: `fungsi(entry, item, visible) -> (garis, catatan)` untuk indikator "Garis strategi". None = chart
+            tidak terikat catatan pengujian, garisnya tidak digambar.
+
+    Mengembalikan dict: `legend`, `overlays`, `drawings`, `ranges`, `strikes`, `profile_settings` (setting Volume
+    Profile dan TPO harian yang menyala), `series` (batang bawaan yang diminta nyala atau mati), dan `notes`.
+    """
+    items = [dict(item) for item in items]
+    minutes = tf_ms // MINUTE_MS
+    times = np.asarray(times_ms, dtype="int64") // 1000
+    has_taker = "taker_buy_base" in frame.columns
+    notes: list[str] = []
+    legend: list[Row] = []
+    overlays: list[Row] = []
+    drawings: list[Row] = []
+    ranges: list[Row] = []
+    strikes: Row | None = None
+    profile_settings: dict[str, Mapping[str, Any]] = {}
+    switches: dict[str, bool] = {}
+    pane = first_pane
+    color_index = 0
+    for item in items:
+        indicator = ci.get(item["key"])
+        params = item["params"]
+        visible = bool(item.get("visible", True))
+        entry: Row = {
+            "id": item["id"],
+            "key": item["key"],
+            "title": indicator.label(params),
+            "detail": "",
+            "color": "#b2b5be",
+            "visible": visible,
+            "settings": bool(indicator.params),
+            "problem": False,  # True = tidak digambar; `detail` memuat sebabnya
+        }
+        legend.append(entry)
+        if indicator.kind == ci.KIND_SERIES:
+            if visible:
+                switches[item["key"]] = True
+                if item["key"] == "delta" and not has_taker:
+                    entry["detail"] = "kolom taker buy tidak ada di candle store"
+                    entry["problem"] = True
+                    switches["delta"] = False
+            continue
+        if indicator.kind == ci.KIND_PROFILE:
+            entry["color"] = "#f5a623" if item["key"] == "tpo" else UP
+            if visible:
+                profile_settings[item["key"]] = params
+            continue
+        if indicator.kind == ci.KIND_RANGE:
+            entry["color"] = PALETTE[0]
+            reason = "candle 1 menit tidak cukup"  # ditulis di batang judul rentang bila profilnya tidak ada
+            try:
+                body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days)
+            except lp.ProfileError as exc:
+                body, detail = None, str(exc)
+                reason = detail
+            entry["detail"] = detail
+            entry["problem"] = visible and body is None
+            bounds = {"id": item["id"], "from": int(params["from_ms"]) // 1000, "to": int(params["to_ms"]) // 1000}
+            if visible and body is not None:
+                ranges.append(body)
+            elif visible and int(params["to_ms"]) >= times_ms[0] and int(params["from_ms"]) <= times_ms[-1]:
+                ranges.append(
+                    {**bounds, "from": body["from"] if body else bounds["from"], "empty": True, "reason": reason}
+                )
+            continue
+        if indicator.kind == ci.KIND_SESSION:
+            entry["color"] = PALETTE[0]
+            if visible:
+                try:
+                    bodies, entry["detail"] = _session_profiles(
+                        item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days, spans
+                    )
+                except lp.ProfileError as exc:
+                    bodies, entry["detail"] = [], f"tidak digambar: {exc}"
+                    entry["problem"] = True
+                ranges.extend(bodies)
+            continue
+        if indicator.kind == ci.KIND_STRIKES:
+            entry["color"] = UP
+            if visible:
+                strikes, entry["detail"] = _gamma_strikes(item, data_dir or DEFAULT_DATA_DIR, symbol, times_ms, tf_ms)
+                entry["problem"] = strikes is None
+            continue
+        if indicator.kind == ci.KIND_STRATEGY:
+            if strategy is None:
+                entry["color"] = NEUTRAL
+                entry["title"] = "Garis strategi"
+                entry["detail"] = "tidak digambar: chart ini tidak terikat catatan pengujian"
+                entry["problem"] = visible
+            else:
+                lines, extra = strategy(entry, item, visible)
+                overlays.extend(lines)
+                notes.extend(extra)
+            continue
+
+        color = PALETTE[color_index % len(PALETTE)]
+        color_index += 1
+        entry["color"] = color
+        if not visible:
+            continue
+        if indicator.kind == ci.KIND_SCRIPT:
+            try:
+                result = kit_script.run(indicator.script, frame, params, timeframe_minutes=minutes)
+                drawn = kit_render.to_chart(result, keep, fallback_color=color)
+            except Exception as exc:  # skrip milik pemilik bisa gagal dengan cara apa pun; chart tidak boleh ikut mati
+                entry["detail"] = f"tidak bisa dihitung: {type(exc).__name__}: {exc}"
+                entry["problem"] = True
+                continue
+            own_plots = [plot for plot in drawn["plots"] if not plot["overlay"]]
+            if own_plots:
+                pane += 1
+            anchor = ""
+            for index, plot in enumerate(drawn["plots"]):
+                first_own = bool(own_plots) and plot is own_plots[0]
+                if first_own:
+                    anchor = f"{item['id']}-{index}"
+                overlays.append(
+                    {
+                        "id": f"{item['id']}-{index}",
+                        "group": item["id"],
+                        "name": plot["title"],
+                        "title": indicator.label(params) if first_own else "",
+                        "pane": 0 if plot["overlay"] else pane,
+                        "color": plot["color"],
+                        "dashed": plot["line_style"] == "dashed",
+                        "width": plot["width"],
+                        "style": plot["style"],
+                        "line_style": plot["line_style"],
+                        "base": plot["base"],
+                        "data": plot["data"],
+                        "levels": [],
+                    }
+                )
+            for name, where, anchor_id in (("price", 0, ""), ("own", pane, anchor)):
+                layer = drawn[name]
+                if any(layer.values()):
+                    drawings.append({"group": item["id"], "pane": where, "anchor": anchor_id, **layer})
+            if drawn["plots"]:
+                entry["color"] = drawn["plots"][0]["color"]
+            counts = [f"{count} {name}" for name, count in drawn["counts"].items() if count and name != "plots"]
+            entry["detail"] = ", ".join(counts)
+            if kit_script.get(indicator.script).repaints:
+                entry["detail"] = ("repaint; " + entry["detail"]).rstrip("; ")
+            notes.extend(f"{indicator.name}: {note}" for note in result.notes)
+            continue
+        try:
+            computed = ci.compute(item["key"], frame, params)
+        except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
+            entry["detail"] = f"tidak bisa dihitung: {exc}"
+            entry["problem"] = True
+            continue
+        own_pane = indicator.pane == ci.PANE_OWN
+        if own_pane:
+            pane += 1
+        for index, (name, series) in enumerate(computed.items()):
+            overlays.append(
+                {
+                    "id": f"{item['id']}-{index}",
+                    "group": item["id"],
+                    "name": name,
+                    "title": indicator.label(params) if own_pane and index == 0 else "",
+                    "pane": pane if own_pane else 0,
+                    "color": color,
+                    "dashed": name in indicator.dashed,
+                    "width": 1 if name in indicator.dashed else 2,
+                    "data": _points(times, series, keep),
+                    "levels": [{"price": level.value, "title": level.title} for level in indicator.level_lines(params)]
+                    if own_pane and index == 0
+                    else [],
+                }
+            )
+        if item["key"] == "aggression" and not has_taker:
+            entry["detail"] = "kolom taker buy tidak ada di candle store"
+            entry["problem"] = True
+
+    return {
+        "legend": legend,
+        "overlays": overlays,
+        "drawings": drawings,
+        "ranges": ranges,
+        "strikes": strikes,
+        "profile_settings": profile_settings,
+        "series": switches,
+        "notes": notes,
+    }
+
+
 def build(
     records: Iterable[Mapping[str, Any]],
     run_id: str,
@@ -1414,194 +1630,52 @@ def build(
         )
 
     notes: list[str] = list(date_notes)
-    legend: list[Row] = []
-    overlays: list[Row] = []
-    drawings: list[Row] = []
-    ranges: list[Row] = []
-    strikes: Row | None = None
-    profile_settings: dict[str, Mapping[str, Any]] = {}
     options = {"volume": False, "delta": False, "markers": True, "lines": False, "equity": False, "wheel": bool(wheel)}
     # Volume delta selalu menempati panel pertama di bawah harga (aturan chart); indikator berpanel sendiri sesudahnya.
     delta_on = has_taker and any(item["key"] == "delta" and item.get("visible", True) for item in items)
-    pane = 1 if delta_on else 0
-    color_index = 0
-    for item in items:
-        indicator = ci.get(item["key"])
-        params = item["params"]
-        visible = bool(item.get("visible", True))
-        entry: Row = {
-            "id": item["id"],
-            "key": item["key"],
-            "title": indicator.label(params),
-            "detail": "",
-            "color": "#b2b5be",
-            "visible": visible,
-            "settings": bool(indicator.params),
-            "problem": False,  # True = tidak digambar; `detail` memuat sebabnya
-        }
-        legend.append(entry)
-        if indicator.kind == ci.KIND_SERIES:
-            if visible:
-                options[item["key"]] = True
-                if item["key"] == "delta" and not has_taker:
-                    entry["detail"] = "kolom taker buy tidak ada di candle store"
-                    entry["problem"] = True
-                    options["delta"] = False
-            continue
-        if indicator.kind == ci.KIND_PROFILE:
-            entry["color"] = "#f5a623" if item["key"] == "tpo" else UP
-            if visible:
-                profile_settings[item["key"]] = params
-            continue
-        if indicator.kind == ci.KIND_RANGE:
-            entry["color"] = PALETTE[0]
-            reason = "candle 1 menit tidak cukup"  # ditulis di batang judul rentang bila profilnya tidak ada
-            try:
-                body, detail = _range_profile(item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days)
-            except lp.ProfileError as exc:
-                body, detail = None, str(exc)
-                reason = detail
-            entry["detail"] = detail
-            entry["problem"] = visible and body is None
-            bounds = {"id": item["id"], "from": int(params["from_ms"]) // 1000, "to": int(params["to_ms"]) // 1000}
-            if visible and body is not None:
-                ranges.append(body)
-            elif visible and int(params["to_ms"]) >= times_ms[0] and int(params["from_ms"]) <= times_ms[-1]:
-                ranges.append(
-                    {**bounds, "from": body["from"] if body else bounds["from"], "empty": True, "reason": reason}
-                )
-            continue
-        if indicator.kind == ci.KIND_SESSION:
-            entry["color"] = PALETTE[0]
-            if visible:
-                try:
-                    bodies, entry["detail"] = _session_profiles(
-                        item, minute_rows, symbol, times_ms, tf_ms, end_ms, trade_days, spans
-                    )
-                except lp.ProfileError as exc:
-                    bodies, entry["detail"] = [], f"tidak digambar: {exc}"
-                    entry["problem"] = True
-                ranges.extend(bodies)
-            continue
-        if indicator.kind == ci.KIND_STRIKES:
-            entry["color"] = UP
-            if visible:
-                strikes, entry["detail"] = _gamma_strikes(item, data_dir or DEFAULT_DATA_DIR, symbol, times_ms, tf_ms)
-                entry["problem"] = strikes is None
-            continue
-        if indicator.kind == ci.KIND_STRATEGY:
-            entry["color"] = NEUTRAL
-            entry["title"] = f"Garis strategi {record.get('strategy', '')}"
-            if free:
-                entry["title"] = "Garis strategi"
-                entry["detail"] = "tidak digambar: chart bebas tidak terikat catatan pengujian"
-                entry["problem"] = visible
-                continue
-            if visible and not lines_fit:
-                entry["detail"] = (
-                    f"tidak digambar: timeframe chart {minutes} menit tidak membagi habis timeframe catatan {own} "
-                    f"menit. Pakai timeframe yang membagi habis {own} (mis. {_divisor_hint(own)})."
-                )
-                entry["problem"] = True
-            elif visible:
-                if minutes == own:
-                    lines, detail, note, short = _strategy_lines(record, frame, keep, times, item["id"])
-                else:
-                    own_frame, _ = resample_minutes(seen, own)
-                    own_open = own_frame["open_time"].to_numpy(dtype="int64")
-                    own_keep = (own_open >= start_ms // own_ms * own_ms) & (own_open < end_ms)
-                    lines, detail, note, short = _strategy_lines(
-                        record, own_frame, own_keep, own_open[own_keep] // 1000, item["id"]
-                    )
-                    lines = [{**line, "data": _spread(line["data"], times_ms, own_ms)} for line in lines]
-                    if detail:
-                        detail = f"dihitung di timeframe catatan ({own} menit) · {detail}"
-                overlays.extend(lines)
-                entry["detail"] = detail or note
-                entry["title"] = f"{entry['title']} {short}".strip()
-                entry["problem"] = not lines
-                if detail and note:
-                    notes.append(note)
-            continue
-        color = PALETTE[color_index % len(PALETTE)]
-        color_index += 1
-        entry["color"] = color
-        if not visible:
-            continue
-        if indicator.kind == ci.KIND_SCRIPT:
-            try:
-                result = kit_script.run(indicator.script, frame, params, timeframe_minutes=minutes)
-                drawn = kit_render.to_chart(result, keep, fallback_color=color)
-            except Exception as exc:  # skrip milik pemilik bisa gagal dengan cara apa pun; chart tidak boleh ikut mati
-                entry["detail"] = f"tidak bisa dihitung: {type(exc).__name__}: {exc}"
-                entry["problem"] = True
-                continue
-            own_plots = [plot for plot in drawn["plots"] if not plot["overlay"]]
-            if own_plots:
-                pane += 1
-            anchor = ""
-            for index, plot in enumerate(drawn["plots"]):
-                first_own = bool(own_plots) and plot is own_plots[0]
-                if first_own:
-                    anchor = f"{item['id']}-{index}"
-                overlays.append(
-                    {
-                        "id": f"{item['id']}-{index}",
-                        "group": item["id"],
-                        "name": plot["title"],
-                        "title": indicator.label(params) if first_own else "",
-                        "pane": 0 if plot["overlay"] else pane,
-                        "color": plot["color"],
-                        "dashed": plot["line_style"] == "dashed",
-                        "width": plot["width"],
-                        "style": plot["style"],
-                        "line_style": plot["line_style"],
-                        "base": plot["base"],
-                        "data": plot["data"],
-                        "levels": [],
-                    }
-                )
-            for name, where, anchor_id in (("price", 0, ""), ("own", pane, anchor)):
-                layer = drawn[name]
-                if any(layer.values()):
-                    drawings.append({"group": item["id"], "pane": where, "anchor": anchor_id, **layer})
-            if drawn["plots"]:
-                entry["color"] = drawn["plots"][0]["color"]
-            counts = [f"{count} {name}" for name, count in drawn["counts"].items() if count and name != "plots"]
-            entry["detail"] = ", ".join(counts)
-            if kit_script.get(indicator.script).repaints:
-                entry["detail"] = ("repaint; " + entry["detail"]).rstrip("; ")
-            notes.extend(f"{indicator.name}: {note}" for note in result.notes)
-            continue
-        try:
-            computed = ci.compute(item["key"], frame, params)
-        except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
-            entry["detail"] = f"tidak bisa dihitung: {exc}"
-            entry["problem"] = True
-            continue
-        own_pane = indicator.pane == ci.PANE_OWN
-        if own_pane:
-            pane += 1
-        for index, (name, series) in enumerate(computed.items()):
-            overlays.append(
-                {
-                    "id": f"{item['id']}-{index}",
-                    "group": item["id"],
-                    "name": name,
-                    "title": indicator.label(params) if own_pane and index == 0 else "",
-                    "pane": pane if own_pane else 0,
-                    "color": color,
-                    "dashed": name in indicator.dashed,
-                    "width": 1 if name in indicator.dashed else 2,
-                    "data": _points(times, series, keep),
-                    "levels": [{"price": level.value, "title": level.title} for level in indicator.level_lines(params)]
-                    if own_pane and index == 0
-                    else [],
-                }
+
+    def strategy_lines(entry: Row, item: Mapping[str, Any], visible: bool) -> tuple[list[Row], list[str]]:
+        entry["color"] = NEUTRAL
+        entry["title"] = f"Garis strategi {record.get('strategy', '')}"
+        if free:
+            entry["title"] = "Garis strategi"
+            entry["detail"] = "tidak digambar: chart bebas tidak terikat catatan pengujian"
+            entry["problem"] = visible
+            return [], []
+        if visible and not lines_fit:
+            entry["detail"] = (
+                f"tidak digambar: timeframe chart {minutes} menit tidak membagi habis timeframe catatan {own} "
+                f"menit. Pakai timeframe yang membagi habis {own} (mis. {_divisor_hint(own)})."
             )
-        if item["key"] == "aggression" and not has_taker:
-            entry["detail"] = "kolom taker buy tidak ada di candle store"
             entry["problem"] = True
+        elif visible:
+            if minutes == own:
+                lines, detail, note, short = _strategy_lines(record, frame, keep, times, item["id"])
+            else:
+                own_frame, _ = resample_minutes(seen, own)
+                own_open = own_frame["open_time"].to_numpy(dtype="int64")
+                own_keep = (own_open >= start_ms // own_ms * own_ms) & (own_open < end_ms)
+                lines, detail, note, short = _strategy_lines(
+                    record, own_frame, own_keep, own_open[own_keep] // 1000, item["id"]
+                )
+                lines = [{**line, "data": _spread(line["data"], times_ms, own_ms)} for line in lines]
+                if detail:
+                    detail = f"dihitung di timeframe catatan ({own} menit) · {detail}"
+            entry["detail"] = detail or note
+            entry["title"] = f"{entry['title']} {short}".strip()
+            entry["problem"] = not lines
+            return lines, ([note] if detail and note else [])
+        return [], []
+
+    drawn = draw_items(
+        items, frame, keep, times_ms, tf_ms, end_ms,
+        symbol=symbol, minute_rows=minute_rows, trade_days=trade_days, spans=spans, data_dir=data_dir,
+        first_pane=1 if delta_on else 0, strategy=strategy_lines,
+    )  # fmt: skip
+    legend, overlays, drawings, ranges = drawn["legend"], drawn["overlays"], drawn["drawings"], drawn["ranges"]
+    strikes, profile_settings = drawn["strikes"], drawn["profile_settings"]
+    options.update(drawn["series"])
+    notes.extend(drawn["notes"])
 
     try:
         profiles, profile_notes = _day_profiles(minute_rows, symbol, times_ms, tf_ms, end_ms, profile_settings)

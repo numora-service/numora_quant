@@ -14,9 +14,13 @@ from __future__ import annotations
 
 import json
 import time
+from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
+from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_indicators as li
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
@@ -44,6 +48,16 @@ FLAGS = (
     "Show_Footprint",
     "Show_ML_Bounds",
     "Wheel_Zoom",
+)
+# Sesudah sekian candle baru, chart dibangun ulang sekali (posisi gulir dipertahankan): chart membuang candle lama
+# saat melewati "Jumlah candle", sedangkan garis indikator hanya bisa dipotong lewat kiriman penuh.
+INDICATOR_REBUILD_BARS = 40
+CHART_HEIGHT = 520  # tinggi chart dalam piksel; Footprint butuh ruang tegak supaya angka tiap baris harga terbaca
+FOOTPRINT_CHART_HEIGHT = 860
+INDICATOR_PANE_HEIGHT = 90  # tambahan tinggi untuk tiap indikator berpanel sendiri, supaya panel harga tidak terjepit
+INDICATOR_NOTE = (
+    "Indikator dihitung dari candle yang dimuat chart (Jumlah candle) dan ikut bergerak bersama candle berjalan. "
+    "Ini hanya tampilan: tidak ada order dan bukan pengujian."
 )
 VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent", "FP_Ticks", "FP_Ratio")
 
@@ -74,6 +88,20 @@ class Execution_State(rx.State):
     Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
     VA_Percent: str = str(lp.DEFAULT_VA_PERCENT)
     Table_Tab: str = TABLE_TABS[0]
+
+    # Indikator chart (tombol Indikator): katalog dan mesin yang sama dengan chart Simulasi, lihat `live_indicators`.
+    Legend: list[dict[str, str]] = []
+    Legend_Open: bool = True
+    Picker_Open: bool = False
+    Search: str = ""
+    Listing: list[dict[str, str]] = []
+    Edit_Id: str = ""
+    Edit: dict[str, str] = {}
+    Edit_Fields: list[dict[str, str]] = []
+    Edit_Error: str = ""
+    Indicator_Error: str = ""
+    Chart_Height: str = f"{CHART_HEIGHT}px"
+    Saved_Indicators: str = rx.LocalStorage("", name="numora_live_indicators_v1")
 
     Watch_Running: bool = False  # proses "pantau pasar" sedang berjalan
     Watch_Starting: bool = False  # tombol sudah ditekan, candle pertama belum sampai
@@ -107,6 +135,10 @@ class Execution_State(rx.State):
     _fp_marks: dict[int, int] = {}  # sidik tiap footprint yang sudah dikirim ke chart (waktu candle -> sidik)
     _sent_last: int = -1  # waktu candle terakhir yang dikirim ke chart (-1 = kiriman terakhir kosong)
     _sent_dropped: int = 0  # jumlah candle dibuang pada kiriman terakhir
+    _active: list[dict[str, Any]] = []  # indikator terpasang (`sim.new_item`)
+    _restored: bool = False  # simpanan browser sudah dibaca di sesi halaman ini
+    _ind_stamp: str = ""  # sidik candle saat profil session dan skrip terakhir dikirim
+    _ind_full_time: int = -1  # waktu candle terakhir saat chart terakhir dibangun penuh
     _watch_since: float = 0.0  # jam tombol Pantau ditekan; denyut sesi yang lebih baru dari ini = sesi baru
 
     # ------------------------------------------------------------------ pembantu
@@ -155,6 +187,81 @@ class Execution_State(rx.State):
         self._chart_key = ""
         self.Profile_Note = ""
         self.Footprint_Note = ""
+
+    def _indicators(self, view: dict, first_pane: int, *, light_only: bool) -> dict[str, Any]:
+        """Hitung indikator terpasang. Kegagalan apa pun ditulis sebagai pesan; chart candle tetap jalan."""
+        empty: dict[str, Any] = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "notes": []}
+        if not self._active:
+            self.Indicator_Error = ""
+            return empty
+        try:
+            drawn = li.draw(view, self._active, first_pane=first_pane, light_only=light_only)
+        except Exception as exc:  # skrip pemilik dan data sesi bisa gagal dengan cara apa pun
+            self.Indicator_Error = f"Indikator tidak bisa dihitung ({type(exc).__name__}: {exc})."
+            return empty
+        self.Indicator_Error = ""
+        return drawn
+
+    def _set_legend(self, legend: list[dict[str, Any]]) -> None:
+        rows = [
+            {
+                "id": str(row["id"]),
+                "title": str(row["title"]),
+                "detail": str(row["detail"]),
+                "color": str(row["color"]),
+                "visible": "1" if row["visible"] else "0",
+                "settings": "1" if row["settings"] else "0",
+                "problem": "1" if row["problem"] else "0",
+            }
+            for row in legend
+        ]
+        if rows != self.Legend:
+            self.Legend = rows
+
+    def _list(self) -> None:
+        """Daftar indikator untuk kotak pilih. Indikator sekali-pasang yang sudah terpasang ditandai."""
+        used = {item["key"] for item in self._active}
+        rows, group = [], ""
+        for row in li.listing(self.Search):
+            taken = ci.get(row["key"]).single and row["key"] in used
+            rows.append({**row, "first": "1" if row["group"] != group else "0", "taken": "1" if taken else "0"})
+            group = row["group"]
+        self.Listing = rows
+
+    def _edit(self, item_id: str) -> None:
+        """Buka panel setting untuk indikator `item_id`; tutup bila indikatornya sudah tidak ada."""
+        item = next((row for row in self._active if row["id"] == item_id), None)
+        if item is None:
+            self.Edit_Id, self.Edit, self.Edit_Fields, self.Edit_Error = "", {}, [], ""
+            return
+        self.Edit_Id = item_id
+        self.Edit = {**sim.about(item["key"]), "title": ci.get(item["key"]).label(item["params"])}
+        self.Edit_Fields = sim.edit_fields(item)
+        self.Edit_Error = ""
+
+    def _changed(self):
+        """Daftar indikator berubah: simpan di browser lalu gambar ulang (posisi gulir dipertahankan)."""
+        self.Saved_Indicators = json.dumps(
+            [
+                {"key": item["key"], "params": item["params"], "visible": item.get("visible", True)}
+                for item in self._active
+            ]
+        )
+        if not self._active:
+            self.Legend = []
+        return self._refresh(full=True, keep_view=True)
+
+    def _restore(self) -> None:
+        """Baca indikator yang disimpan browser (sekali per halaman dibuka)."""
+        if self._restored:
+            return
+        self._restored = True
+        if self._active or not self.Saved_Indicators:
+            return
+        try:
+            self._active = li.clean_items(json.loads(self.Saved_Indicators))
+        except (ValueError, TypeError):
+            self._active = []
 
     def _numbers(self, identity: dict, has_base: bool) -> str:
         """Baca input angka bebas. Yang tidak sah tidak dipakai: chart tetap di nilai sah terakhir."""
@@ -248,8 +355,27 @@ class Execution_State(rx.State):
 
         flags = "".join("1" if getattr(self, name) else "0" for name in FLAGS)
         view_key = f"{self.Session}|{self._minutes}"
-        key = f"{view_key}|{self._bars}|{flags}"
         rows = sv.chart_rows(view)
+        # Indikator: garis ringan dihitung tiap detik; profil session dan skrip hanya saat candle bertambah.
+        first_pane = int(self.Show_Equity) + int(self.Show_Delta)
+        stamp = li.stamp(view) if self._active else ""
+        heavy_due = stamp != self._ind_stamp
+        drawn = self._indicators(view, first_pane, light_only=not (full or heavy_due))
+        scripts = any(ci.get(item["key"]).kind == ci.KIND_SCRIPT and item.get("visible", True) for item in self._active)
+        profiles_on = any(
+            ci.get(item["key"]).kind == ci.KIND_SESSION and item.get("visible", True) for item in self._active
+        )
+        settings = json.dumps(self._active, sort_keys=True)
+        # Susunan garis dari hitungan ringan tidak memuat skrip, jadi kunci memakai daftar terpasang + panel awal.
+        key = f"{view_key}|{self._bars}|{flags}|{first_pane}|{settings}"
+        last_time = rows[-1]["time"] if rows else -1
+        grown = (
+            self._ind_full_time >= 0
+            and self._minutes > 0
+            and bool(self._active)
+            and ((last_time - self._ind_full_time) // (self._minutes * 60) >= INDICATOR_REBUILD_BARS)
+        )
+        rebuild = key == self._chart_key and not full and (grown or (scripts and heavy_due))
         profile_key = f"{self._ticks}|{self._va}|{sv.profile_key(view)}"
         fp_setting = f"{self._fp_ticks}|{self._fp_ratio}"
         fp_marks = sv.footprint_marks(view)
@@ -271,8 +397,17 @@ class Execution_State(rx.State):
             rows, None if self._sent_last < 0 else self._sent_last, self._sent_dropped, dropped, TAIL_BARS
         )
         self._sent_last, self._sent_dropped = (rows[-1]["time"] if rows else -1), dropped
-        if full or key != self._chart_key or stale:
-            keep_view = keep_view or (stale and not full and key == self._chart_key)
+        if full or key != self._chart_key or stale or rebuild:
+            keep_view = keep_view or ((stale or rebuild) and not full and key == self._chart_key)
+            if not (full or heavy_due):  # kiriman penuh selalu membawa profil session dan skrip
+                drawn = self._indicators(view, first_pane, light_only=False)
+            self._set_legend(drawn["legend"])
+            self._ind_stamp, self._ind_full_time = stamp, last_time
+            own_panes = max((int(row["pane"]) for row in drawn["overlays"]), default=0) - first_pane
+            height = FOOTPRINT_CHART_HEIGHT if self.Show_Footprint else CHART_HEIGHT
+            height = f"{height + INDICATOR_PANE_HEIGHT * max(own_panes, 0)}px"
+            if height != self.Chart_Height:
+                self.Chart_Height = height
             self._chart_key = key
             self._profile_key = profile_key
             self._fp_setting, self._fp_marks = fp_setting, fp_marks
@@ -281,6 +416,9 @@ class Execution_State(rx.State):
                 profiles=sv.chart_profiles(view),
                 footprints=sv.chart_footprints(view),
                 chart_seconds=self._minutes * 60,
+                overlays=drawn["overlays"],
+                drawings=drawn["drawings"],
+                ranges=drawn["ranges"],
                 keep_view=keep_view,
                 visible_bars=FOOTPRINT_VISIBLE_BARS if self.Show_Footprint else VISIBLE_BARS,
                 options={
@@ -295,6 +433,7 @@ class Execution_State(rx.State):
                     "footprint": self.Show_Footprint,
                     "footprint_ticks": self._fp_ticks,
                     "wheel": self.Wheel_Zoom,
+                    "ranges": profiles_on,  # profil session (indikator) digambar lapis profil rentang
                 },
             )
             call = "setData"
@@ -312,6 +451,13 @@ class Execution_State(rx.State):
                 if gone:
                     payload.update(footprint_drop=gone)
             self._fp_setting, self._fp_marks = fp_setting, fp_marks
+            if self._active:
+                payload.update(overlay_tail=li.tails(drawn, TAIL_BARS + 1))
+                if heavy_due:  # candle dasar bertambah: profil session ikut diperbarui, legenda ikut keterangannya
+                    self._ind_stamp = stamp
+                    self._set_legend(drawn["legend"])
+                    if profiles_on:
+                        payload.update(ranges=drawn["ranges"])
             call = "update"
         script = (
             f"(window.NumoraLive ? window.NumoraLive.{call}({json.dumps(CHART_ID)}, "
@@ -325,6 +471,8 @@ class Execution_State(rx.State):
         """Halaman dibuka: cari sesi dan kirim data penuh."""
         self._scan()
         self._watch_poll()
+        self._restored = False
+        self._restore()
         return self._refresh(full=True)
 
     @rx.event
@@ -404,6 +552,100 @@ class Execution_State(rx.State):
             # ulang. Pilihan lain mempertahankan posisi gulir.
             return self._refresh(full=True, keep_view=name != "Show_Footprint")
         return None
+
+    # ------------------------------------------------------------------ kejadian: indikator chart
+    @rx.event
+    def set_picker(self, value: bool):
+        self.Picker_Open = bool(value)
+        if value:
+            self.Search = ""
+            self._list()
+
+    @rx.event
+    def set_search(self, value: str):
+        self.Search = value
+        self._list()
+
+    @rx.event
+    def add(self, key: str):
+        """Pilih satu indikator dari daftar: langsung terpasang dengan angka bawaan."""
+        self.Picker_Open = False
+        if not li.available(key):
+            self.Indicator_Error = "Indikator itu tidak tersedia di chart live."
+            return None
+        if len(self._active) >= li.MAX_ITEMS:
+            self.Indicator_Error = f"Paling banyak {li.MAX_ITEMS} indikator di chart live. Hapus satu dulu."
+            return None
+        try:
+            item = sim.new_item(key, self._active)
+        except ci.IndicatorError as exc:
+            self.Indicator_Error = str(exc)
+            return None
+        self._active = [*self._active, item]
+        self._list()
+        if ci.get(key).params:
+            self._edit(item["id"])
+        return self._changed()
+
+    @rx.event
+    def toggle(self, item_id: str):
+        """Ikon mata: sembunyikan atau tampilkan lagi tanpa menghapus setting."""
+        self._active = [
+            {**item, "visible": not item.get("visible", True)} if item["id"] == item_id else item
+            for item in self._active
+        ]
+        return self._changed()
+
+    @rx.event
+    def toggle_legend(self):
+        """Panah di bawah legenda: lipat atau buka daftar indikator."""
+        self.Legend_Open = not self.Legend_Open
+
+    @rx.event
+    def remove(self, item_id: str):
+        self._active = [item for item in self._active if item["id"] != item_id]
+        if self.Edit_Id == item_id:
+            self._edit("")
+        self._list()
+        return self._changed()
+
+    @rx.event
+    def edit(self, item_id: str):
+        """Ikon gerigi: buka atau tutup panel setting indikator itu."""
+        self._edit("" if self.Edit_Id == item_id else item_id)
+
+    @rx.event
+    def close_edit(self):
+        self._edit("")
+
+    @rx.event
+    def set_field(self, key: str, value: str):
+        self.Edit_Fields = [{**row, "value": value} if row["key"] == key else row for row in self.Edit_Fields]
+
+    @rx.event
+    def set_switch(self, key: str, value: bool):
+        self.Edit_Fields = [
+            {**row, "value": "1" if value else "0"} if row["key"] == key else row for row in self.Edit_Fields
+        ]
+
+    def _apply(self, values: dict[str, Any]):
+        try:
+            self._active = sim.with_params(self._active, self.Edit_Id, values)
+        except ci.IndicatorError as exc:
+            self.Edit_Error = str(exc)
+            return None
+        self._edit(self.Edit_Id)
+        return self._changed()
+
+    @rx.event
+    def apply_edit(self):
+        """Tombol Terapkan: angka diperiksa dulu; yang di luar batas ditolak dengan pesan."""
+        return self._apply({row["key"]: row["value"] for row in self.Edit_Fields})
+
+    @rx.event
+    def reset_edit(self):
+        """Tombol Bawaan: kembalikan semua angka indikator ini ke nilai bawaan."""
+        return self._apply({})
 
     @rx.event
     def set_indicator_tab(self, value: str):
