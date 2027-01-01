@@ -30,7 +30,8 @@ numora_quant/
                                   session_view (pembaca folder sesi untuk layar), trade_stream dan trade_flow
                                   (transaksi untuk Footprint chart live); adapter order: belum
     _5_evaluation/                Trade Evaluation: trade_log (sesi engine dan impor berkas akun asli),
-                                  report (angka), view (isi layar). Panduan: docs/TRADE_EVALUATION.md
+                                  report (angka), view (isi layar), snapshot (chart satu hari per trade,
+                                  kiriman berbentuk sama dengan sim_view). Panduan: docs/TRADE_EVALUATION.md
   _quant_core_visual/             state Reflex, chart Plotly, halaman UI; folder pilar bernama sama
                                   (_4_execution_n_paper_trade = halaman Execution, chart live)
   _components/                    komponen UI bersama (navigation, card, chart, template)

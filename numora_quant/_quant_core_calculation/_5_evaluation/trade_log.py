@@ -89,6 +89,8 @@ def session_trade(row: Mapping[str, Any], symbol: str) -> Row | None:
         "entry_price": entry_price,
         "exit_price": exit_price,
         "exit_reason": str(row.get("exit_reason") or "-"),
+        "stop": _float(row.get("stop")),
+        "take_profit": _float(row.get("take_profit")),
         "gross_pnl": _float(row.get("gross_pnl")),
         "fees": _float(row.get("fees")) or 0.0,
         "slippage_cost": _float(row.get("slippage_cost")) or 0.0,
@@ -420,6 +422,8 @@ class _Episode:
             "entry_price": self.entry_value / self.entry_qty if self.entry_qty else None,
             "exit_price": self.exit_value / self.exit_qty if self.exit_qty else None,
             "exit_reason": "-",
+            "stop": None,  # berkas riwayat trade tidak memuat stop loss dan take profit
+            "take_profit": None,
             "gross_pnl": self.gross,
             "fees": self.fees,
             "slippage_cost": 0.0,
