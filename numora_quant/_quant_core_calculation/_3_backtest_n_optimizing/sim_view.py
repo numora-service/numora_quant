@@ -422,6 +422,61 @@ def _points(times: np.ndarray, series: pd.Series, keep: np.ndarray) -> list[Row]
     return out
 
 
+def _candle_points(times: np.ndarray, candles: pd.DataFrame, keep: np.ndarray) -> list[Row]:
+    """Titik candle untuk chart (seri bergaya "candle"). Baris yang tidak utuh dikirim kosong."""
+    values = candles[["open", "high", "low", "close"]].to_numpy(dtype=float)[keep]
+    out: list[Row] = []
+    for time, (first, top, bottom, last) in zip(times, values, strict=True):
+        if math.isfinite(first) and math.isfinite(top) and math.isfinite(bottom) and math.isfinite(last):
+            out.append(
+                {
+                    "time": int(time),
+                    "open": round(float(first), 6),
+                    "high": round(float(top), 6),
+                    "low": round(float(bottom), 6),
+                    "close": round(float(last), 6),
+                }
+            )
+        else:
+            out.append({"time": int(time)})
+    return out
+
+
+def session_opens(
+    frame: pd.DataFrame, times_ms: Sequence[int], minute_rows: Sequence[Mapping[str, Any]] = ()
+) -> list[Row]:
+    """Harga buka tiap session (hari UTC = 08.00 WITA) yang punya candle di layar, untuk garis open session.
+
+    Harga buka session = harga buka candle yang mulai TEPAT di awal session: candle chart bila ada, kalau tidak
+    candle 1 menit. Session yang awalnya tidak ada di data (mis. sesi live baru dimulai siang hari) dilewati,
+    supaya garisnya tidak pernah berisi harga selain harga buka session yang sebenarnya.
+
+    Mengembalikan baris `from` (candle pertama session itu di layar), `to` (akhir session), keduanya detik, dan
+    `price`. Warna garis ditentukan chart dari harga penutupan candle terakhir tiap session.
+    """
+    first_seen: dict[int, int] = {}
+    for time in times_ms:
+        first_seen.setdefault(int(time) // DAY_MS * DAY_MS, int(time))
+    if not first_seen:
+        return []
+    opens: dict[int, float] = {}
+    stamps = pd.to_numeric(frame["open_time"]).to_numpy(dtype="int64")
+    prices = pd.to_numeric(frame["open"], errors="coerce").to_numpy(dtype=float)
+    for index in np.flatnonzero(stamps % DAY_MS == 0):
+        if int(stamps[index]) in first_seen and math.isfinite(prices[index]):
+            opens[int(stamps[index])] = float(prices[index])
+    if len(opens) < len(first_seen):
+        for row in minute_rows:
+            stamp = int(row["open_time"])
+            if stamp % DAY_MS == 0 and stamp in first_seen and stamp not in opens:
+                opens[stamp] = float(row["open"])
+    return [
+        {"from": first_seen[day] // 1000, "to": (day + DAY_MS) // 1000, "price": opens[day]}
+        for day in sorted(first_seen)
+        if day in opens
+    ]
+
+
 def _strategy_color(name: str) -> str:
     return UP if "LONG" in name else DOWN if "SHORT" in name else NEUTRAL
 
@@ -1044,6 +1099,18 @@ def _session_profiles(
     return entries, " · ".join([f"{sessions} {unit}", *remarks])
 
 
+# Saklar profil session yang gambarnya dihitung dari candle 1 menit (garis open session tidak termasuk).
+SESSION_PARTS = (
+    "vp", "delta", "tpo", "fp_session", "fp_segment", "imb_zone", "dev_vp", "dev_tpo", "median", "dev_median",
+)  # fmt: skip
+
+
+def session_parts_on(params: Mapping[str, Any]) -> bool:
+    """True bila ada bagian profil session yang menyala (selain garis open session)."""
+    merged = {**ci.get("session").defaults(), **params}
+    return any(bool(merged[name]) for name in SESSION_PARTS)
+
+
 def days_window(days: Iterable[Any]) -> tuple[int, int]:
     """Jendela `[awal hari pertama, akhir hari terakhir)` dalam milidetik dari tanggal pilihan navigator.
 
@@ -1239,7 +1306,8 @@ def draw_items(
             tidak terikat catatan pengujian, garisnya tidak digambar.
 
     Mengembalikan dict: `legend`, `overlays`, `drawings`, `ranges`, `strikes`, `profile_settings` (setting Volume
-    Profile dan TPO harian yang menyala), `series` (batang bawaan yang diminta nyala atau mati), dan `notes`.
+    Profile dan TPO harian yang menyala), `series` (batang bawaan yang diminta nyala atau mati), `opens` (garis
+    open session, lihat `session_opens`), dan `notes`.
     """
     items = [dict(item) for item in items]
     minutes = tf_ms // MINUTE_MS
@@ -1251,6 +1319,7 @@ def draw_items(
     drawings: list[Row] = []
     ranges: list[Row] = []
     strikes: Row | None = None
+    opens: list[Row] = []
     profile_settings: dict[str, Mapping[str, Any]] = {}
     switches: dict[str, bool] = {}
     pane = first_pane
@@ -1303,6 +1372,11 @@ def draw_items(
             continue
         if indicator.kind == ci.KIND_SESSION:
             entry["color"] = PALETTE[0]
+            if visible and params.get("open_line"):
+                opens = session_opens(frame, times_ms, minute_rows)
+            if visible and not session_parts_on(params):  # semua bagian profil mati: tidak ada yang dihitung
+                entry["detail"] = f"garis open {len(opens)} session" if params.get("open_line") else "semua bagian mati"
+                continue
             if visible:
                 try:
                     bodies, entry["detail"] = _session_profiles(
@@ -1381,6 +1455,31 @@ def draw_items(
                 entry["detail"] = ("repaint; " + entry["detail"]).rstrip("; ")
             notes.extend(f"{indicator.name}: {note}" for note in result.notes)
             continue
+        if item["key"] == "cvd":  # candle (rumus tab Research), bukan garis
+            entry["color"] = UP
+            try:
+                cvd = ci.cvd_candles(frame, params, minute_rows, tf_ms)
+            except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
+                entry["detail"] = f"tidak bisa dihitung: {exc}"
+                entry["problem"] = True
+                continue
+            pane += 1
+            overlays.append(
+                {
+                    "id": f"{item['id']}-0",
+                    "group": item["id"],
+                    "name": "CVD",
+                    "title": indicator.label(params),
+                    "pane": pane,
+                    "color": UP,
+                    "dashed": False,
+                    "width": 1,
+                    "style": "candle",
+                    "data": _candle_points(times, cvd, keep),
+                    "levels": [],
+                }
+            )
+            continue
         try:
             computed = ci.compute(item["key"], frame, params)
         except (ci.IndicatorError, KeyError, ValueError, TypeError) as exc:
@@ -1419,6 +1518,7 @@ def draw_items(
         "strikes": strikes,
         "profile_settings": profile_settings,
         "series": switches,
+        "opens": opens,
         "notes": notes,
     }
 
@@ -1731,6 +1831,7 @@ def build(
                 "drawings": drawings,
                 "profiles": profiles,
                 "ranges": ranges,
+                "opens": drawn["opens"],
                 "strikes": strikes,
                 "options": options,
             },
@@ -1791,6 +1892,7 @@ def build(
         "drawings": drawings,
         "profiles": profiles,
         "ranges": ranges,
+        "opens": drawn["opens"],
         "strikes": strikes,
         "options": options,
     }

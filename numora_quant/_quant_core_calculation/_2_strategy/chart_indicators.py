@@ -23,10 +23,11 @@ Setelah itu indikatornya langsung muncul di daftar; layar tidak perlu diubah.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .._1_data_n_research.features._examples.ema import ema as _ema_frame
@@ -383,6 +384,59 @@ def _cvd(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"CVD": delta.cumsum()}
 
 
+def cvd_candles(
+    bars: pd.DataFrame, params: Params, minute_rows: Sequence[Mapping[str, Any]] = (), tf_ms: int | None = None
+) -> pd.DataFrame:
+    """CVD sebagai candle, rumusnya sama dengan panel CVD di tab Research.
+
+    Tiap candle chart: open = CVD di awal candle, close = CVD di akhir candle (nilai `compute("cvd", ...)`),
+    high dan low = CVD tertinggi dan terendah yang dicapai di DALAM candle itu, dari delta candle 1 menit.
+
+    Args:
+        bars: Candle chart (kolom `open_time`, `volume`, `taker_buy_base`), urut waktu.
+        params: Setting indikator `cvd` (`reset`).
+        minute_rows: Candle 1 menit (`open_time`, `volume`, `taker_buy_base`), urut waktu. Candle chart yang menit
+            pertamanya tidak ada di sini (atau taker buy-nya kosong) memakai high = max(open, close) dan
+            low = min(open, close), jadi tanpa sumbu.
+        tf_ms: Panjang satu candle chart. Diisi supaya menit di dalam celah data tidak ikut ke candle sebelumnya.
+
+    Mengembalikan tabel `open`, `high`, `low`, `close` sepanjang `bars`.
+
+    Raises:
+        IndicatorError: Kolom taker buy tidak ada.
+    """
+    close = _cvd(bars, params)["CVD"].astype(float).to_numpy()
+    volume = pd.to_numeric(bars["volume"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    taker = pd.to_numeric(bars["taker_buy_base"], errors="coerce").to_numpy(dtype=float)
+    start = close - np.where(np.isnan(taker), 0.0, 2.0 * taker - volume)
+    high, low = np.maximum(start, close), np.minimum(start, close)
+    times = pd.to_numeric(bars["open_time"]).to_numpy(dtype="int64")
+    if len(times) and len(minute_rows):
+        m_time = np.asarray([int(row["open_time"]) for row in minute_rows], dtype="int64")
+        m_volume = np.asarray([float(row["volume"]) for row in minute_rows], dtype=float)
+        m_taker = pd.to_numeric(
+            pd.Series([row.get("taker_buy_base") for row in minute_rows]), errors="coerce"
+        ).to_numpy(dtype=float)
+        bucket = np.searchsorted(times, m_time, side="right") - 1
+        held = bucket >= 0
+        if tf_ms is not None:
+            held &= m_time < times[np.clip(bucket, 0, None)] + int(tf_ms)
+        minute = pd.DataFrame({"bucket": bucket, "time": m_time, "delta": 2.0 * m_taker - m_volume})[held]
+        if not minute.empty:
+            groups = minute.groupby("bucket", sort=True)
+            first = groups["time"].first()
+            # Hanya candle yang menit pertamanya ada dan semua menitnya punya taker buy: jalur CVD-nya utuh.
+            whole = (first.to_numpy() == times[first.index.to_numpy()]) & (
+                groups["delta"].count().to_numpy() == groups.size().to_numpy()
+            )
+            path = groups["delta"].cumsum() + start[minute["bucket"].to_numpy()]
+            peaks = path.groupby(minute["bucket"], sort=True).agg(["max", "min"])[whole]
+            index = peaks.index.to_numpy()
+            high[index] = np.maximum(high[index], peaks["max"].to_numpy())
+            low[index] = np.minimum(low[index], peaks["min"].to_numpy())
+    return pd.DataFrame({"open": start, "high": high, "low": low, "close": close}, index=bars.index)
+
+
 def _oi_series(bars: pd.DataFrame, column: str) -> pd.Series:
     """Kolom open interest yang ditempel `sim_view`; galat yang bisa dibaca bila arsipnya belum diunduh."""
     if column not in bars.columns:
@@ -723,13 +777,18 @@ register(
         key="cvd",
         name="CVD (delta kumulatif)",
         group="Order flow",
-        use="Jumlah berjalan volume beli agresif dikurangi volume jual agresif, sebagai garis di panel sendiri. "
-        "Menunjukkan sisi mana yang lebih agresif sepanjang session, bukan hanya di satu candle.",
-        read="Garis naik: pembeli agresif lebih banyak. Garis turun: penjual agresif lebih banyak. Harga naik "
-        "tetapi CVD turun (atau sebaliknya) = divergensi: gerak harga tidak didukung sisi yang agresif.",
-        limits="Dari kolom taker buy candle 1 menit (sisi agresor yang dicatat bursa), digabung ke timeframe chart; "
-        "digambar sebagai garis, bukan candle seperti di tab Research. Dengan reset per session, nol ada di 08.00 "
-        "WITA. Tanpa reset, nol ada di candle pertama yang dimuat, jadi baca bentuknya, bukan angkanya.",
+        use="Jumlah berjalan volume beli agresif dikurangi volume jual agresif, sebagai candle di panel sendiri "
+        "(seperti di tab Research). Menunjukkan sisi mana yang lebih agresif sepanjang session, bukan hanya di "
+        "satu candle.",
+        read="Satu candle CVD = satu candle chart: buka = CVD di awal candle, tutup = CVD di akhirnya, sumbu = "
+        "titik tertinggi dan terendah yang dicapai di dalam candle itu. Candle hijau (naik): pembeli agresif "
+        "lebih banyak. Candle merah (turun): penjual agresif lebih banyak. Harga naik tetapi CVD turun (atau "
+        "sebaliknya) = divergensi: gerak harga tidak didukung sisi yang agresif.",
+        limits="Dari kolom taker buy candle 1 menit (sisi agresor yang dicatat bursa), digabung ke timeframe chart. "
+        "Sumbu candle dihitung dari candle 1 menit; bila candle 1 menitnya tidak ada (mis. timeframe chart 1 menit, "
+        "atau sesi live tanpa candle dasar 1 menit), candle CVD digambar tanpa sumbu. Dengan reset per session, "
+        "nol ada di 08.00 WITA. Tanpa reset, nol ada di candle pertama yang dimuat, jadi baca bentuknya, bukan "
+        "angkanya.",
         pane=PANE_OWN,
         params=(
             ParamSpec(
@@ -1160,6 +1219,16 @@ _SESSION_PARAMS = (
         hint="Median yang berjalan: (High - Low) / 2 + Low dari awal session sampai tiap candle ditutup.",
         group=_SESSION_LINES,
     ),
+    ParamSpec(
+        "open_line",
+        "Garis open session",
+        False,
+        BOOL,
+        hint="Garis putus-putus mendatar di harga buka tiap session (08.00 WITA). Hijau bila harga penutupan session "
+        "itu (session berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya. "
+        "Tidak butuh candle 1 menit dan tetap digambar walau TPO dan Volume Profile dimatikan.",
+        group=_SESSION_LINES,
+    ),
 )
 PROFILE_KEYS = ("vp", "tpo", "range", "session")  # indikator profil: settingnya tidak ikut setting bernama
 
@@ -1198,7 +1267,9 @@ register(
         "kanan session. Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, tepi terang atau bintang = "
         "imbalance. Garis developing = garis berundak yang mengikuti POC, VAH, VAL, atau median dari candle ke "
         "candle: garis yang lama datar berarti level itu bertahan, garis yang melompat berarti nilai pindah. Zona "
-        "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar.",
+        "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar. Garis "
+        "open session = garis putus-putus di harga buka session: hijau bila harga penutupan session itu (session "
+        "berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya.",
         limits=_SOURCE_LIMIT + "Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung "
         "sampai candle terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session "
         "yang berisi sampai 300 candle chart. Garis developing = nilai POC, VAH, VAL, atau median yang SUDAH "

@@ -829,7 +829,7 @@ class Sim_State(rx.State):
 
     @rx.event
     def set_cvd(self, value: bool):
-        """Saklar Tampilkan CVD: pasang (atau tampilkan lagi) garis CVD di panel bawah; mati = disembunyikan."""
+        """Saklar Tampilkan CVD: pasang (atau tampilkan lagi) candle CVD di panel bawah; mati = disembunyikan."""
         if not value and self._item(CVD_KEY) is None:
             return None
         return self._set_cvd(bool(value), self.Cvd_Reset)

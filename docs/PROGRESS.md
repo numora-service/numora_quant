@@ -3069,6 +3069,52 @@ HTTP 451) dan di Mac pemilik.
 
 Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
 
+## Indikator profil, CVD candle, garis open session, simpan di chart live (2 Jan 2027 dini hari)
+
+Permintaan pemilik (2 Jan 2027 01.13 sampai 01.34 WITA): setting chart live dibuat seperti Simulasi, CVD berupa
+candle (juga di Simulasi), garis open session, setting bisa disimpan, tombol "Setting" diganti nama menjadi
+"Indikator profil" di Research, Simulasi, dan live, baris Setting chart di atas chart, kartu Indikator chart dan
+Order flow dihapus, volatilitas ML menjadi "Indikator ML". Pekerjaan ini hanya tampilan: tidak ada pengujian
+strategi (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
+
+### Yang dikerjakan
+
+- `chart_indicators.cvd_candles`: OHLC CVD per candle chart. Buka = CVD sebelum candle, tutup = CVD sesudahnya
+  (sama dengan garis lama), tinggi dan rendah dari jalur delta candle 1 menit bila lengkap; bila tidak lengkap
+  sumbu tidak dikarang.
+- `sim_view.session_opens` dan saklar `open_line` di indikator profil session (bawaan mati): garis putus-putus di
+  harga buka tiap session. Warna dihitung chart dari penutupan: hijau bila di atas atau sama dengan buka, merah
+  bila di bawahnya. Profil session yang semua bagiannya mati tidak dihitung, jadi garis ini tidak butuh profil.
+- `assets/numora_live_chart.js` (dipakai chart Simulasi dan live): seri candle untuk CVD dan lapisan garis open
+  session.
+- Halaman Execution: tiga kartu lama (Setting chart, Indikator chart, Order flow) diganti bar tombol + baris Setting
+  chart di atas chart, dock "Indikator profil" enam kartu (Footprint, TPO, Volume Profile, Volume Delta, CVD,
+  Umum), dan panel "Indikator ML". Profil session di live mulai dari semua bagian mati.
+- Simpan di live mengikuti pola Research: Simpan otomatis (bawaan menyala), Simpan, Reset; ditambah simpanan
+  bernama di `runtime/settings/live_chart_sets.json` (modul baru `live_presets.py`).
+- Simulasi: tombol dan judul dock menjadi "Indikator profil", saklar "Garis open session" di kartu Umum, tombol
+  Simpan di kepala dock. Research: tombol dan judul dock menjadi "Indikator profil".
+
+### Bukti
+
+- Tes baru: `_2_strategy/tests/test_cvd_candles.py`, `_4_execution_n_paper_trade/tests/test_live_presets.py`,
+  `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_dock.py`, dan tambahan di
+  `test_sim_view.py`. Seluruh rangkaian tes, ruff, dan mypy lulus.
+- Uji browser di sandbox dengan sesi demo (candle buatan): dock enam kartu, CVD candle, garis open session,
+  simpan otomatis bertahan setelah muat ulang, simpanan bernama tersimpan dan dimuat lagi.
+
+### Batasan dan asumsi
+
+- Belum dicoba terhadap Binance asli (sandbox ditolak HTTP 451) dan belum di Mac pemilik.
+- Tabel footprint session belum ada di chart live. Session yang awalnya tidak ada di data tidak bergaris open.
+- Tombol "Setting" di tab ML Research (setting model, bukan setting chart) sengaja tidak diganti nama.
+- "Indikator ML" baru ada di halaman live (sesi berjalan). Area volatilitas per session di chart Simulasi dan
+  Research BELUM dibangun; itu menampilkan tebakan untuk hari historis sehingga harus dipastikan walk-forward dan
+  tidak pernah memuat rentang holdout.
+- Tiket order manual (Long/Short, size, Limit/Market) BELUM dibangun. Halaman Execution hanya penampil; engine
+  belum punya jalur order manual dan tidak ada mode uang asli. Butuh keputusan pemilik: target akun (akun tiruan,
+  Binance Demo Trading, atau uang asli) dan jenis order (NEEDS_OWNER_DECISION).
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang

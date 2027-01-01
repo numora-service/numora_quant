@@ -53,7 +53,7 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
     session, dragged = ci.get("session"), ci.get("range")
     assert session.kind == ci.KIND_SESSION and session.single and session.group == "Profil"
     # angka yang sama dengan profil rentang, ditambah tick TPO sendiri (bawaannya = tick Volume Profile)
-    lines = dict.fromkeys(("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median"), False)
+    lines = dict.fromkeys(("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median", "open_line"), False)
     assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"], **lines}
     assert "08.00 WITA" in session.use and "arah candle 1 menit" in session.limits
     # Sumber volume: data transaksi dipakai bila ada (bawaan nyala), dan batasannya menyebut kedua sumber.

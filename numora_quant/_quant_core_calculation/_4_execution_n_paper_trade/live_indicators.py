@@ -40,6 +40,7 @@ NO_LIVE_DATA = ("strategy", "range", *ci.METRICS_KEYS, *ci.GEX_KEYS, ci.GEX_STRI
 EXCLUDED = frozenset((*BUILT_IN, *NO_LIVE_DATA))
 # Dihitung ulang hanya saat candle bertambah (bukan tiap detik): profil dari candle dasar dan skrip pemilik.
 HEAVY_KINDS = (ci.KIND_SESSION, ci.KIND_SCRIPT)
+LIGHT_BARS = 8  # candle chart terakhir yang candle 1 menitnya ikut dipakai kiriman tiap detik
 NO_MINUTE_NOTE = "tidak digambar: sesi ini tidak menyimpan candle dasar 1 menit"
 
 
@@ -116,14 +117,14 @@ def draw(
         first_pane: Panel di bawah harga yang sudah dipakai halaman (ekuitas, volume delta).
         light_only: Hanya garis ringan (untuk kiriman tiap detik); profil session dan skrip dilewati.
 
-    Mengembalikan dict `legend`, `overlays`, `drawings`, `ranges`, `notes` (bentuk `sim_view.draw_items`). Kosong
-    bila belum ada candle.
+    Mengembalikan dict `legend`, `overlays`, `drawings`, `ranges`, `opens`, `notes` (bentuk `sim_view.draw_items`).
+    Kosong bila belum ada candle.
     """
     active = [dict(item) for item in items if available(str(item.get("key")))]
     if light_only:
         active = [{**item, "visible": False} if ci.get(item["key"]).kind in HEAVY_KINDS else item for item in active]
     bars = frame(view)
-    empty: Row = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "notes": []}
+    empty: Row = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": []}
     if not active:
         return empty
     if bars.empty:  # indikator tetap terdaftar di legenda supaya masih bisa dihapus atau diatur
@@ -144,7 +145,11 @@ def draw(
         return empty
     tf_ms = int(view["chart_minutes"]) * MINUTE_MS
     times_ms = [int(value) for value in bars["open_time"]]
-    minute = [] if light_only else sv.minute_rows(view)
+    minute = sv.minute_rows(view)
+    if light_only:
+        # Kiriman tiap detik hanya memakai beberapa candle terakhir: cukup candle 1 menit di ujungnya (untuk sumbu
+        # candle CVD). Profil session tidak dihitung di sini.
+        minute = minute[-(LIGHT_BARS * int(view["chart_minutes"])) :]
     drawn = sim.draw_items(
         active,
         bars,
@@ -158,9 +163,20 @@ def draw(
     )
     if not light_only and not minute:
         for entry in drawn["legend"]:
+            if ci.get(entry["key"]).kind == ci.KIND_SESSION and entry["visible"] and not _profiles_on(active):
+                continue  # hanya garis open session yang menyala: tidak butuh candle 1 menit
             if ci.get(entry["key"]).kind == ci.KIND_SESSION and entry["visible"]:
                 entry["detail"], entry["problem"] = NO_MINUTE_NOTE, True
     return {name: drawn[name] for name in empty}
+
+
+def _profiles_on(active: Iterable[Mapping[str, Any]]) -> bool:
+    """True bila profil session yang terlihat punya bagian yang butuh candle 1 menit (selain garis open session)."""
+    for item in active:
+        if ci.get(item["key"]).kind == ci.KIND_SESSION and item.get("visible", True):
+            if sim.session_parts_on(item["params"]):
+                return True
+    return False
 
 
 def structure(drawn: Mapping[str, Any]) -> str:

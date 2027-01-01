@@ -140,4 +140,11 @@ def test_saved_list_is_cleaned_and_empty_chart_keeps_the_legend(folder):
     empty = {**view, "candles": [], "forming": None}
     drawn = li.draw(empty, active)
     assert [row["id"] for row in drawn["legend"]] == ["i1", "i2"] and drawn["overlays"] == []
-    assert li.draw(view, []) == {"legend": [], "overlays": [], "drawings": [], "ranges": [], "notes": []}
+    assert li.draw(view, []) == {
+        "legend": [],
+        "overlays": [],
+        "drawings": [],
+        "ranges": [],
+        "opens": [],
+        "notes": [],
+    }

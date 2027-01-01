@@ -641,6 +641,103 @@
     };
   }
 
+  // ---------------------------------------------------------------- Garis open session (kanvas)
+  // Kiriman Python -> garis dengan waktu yang sudah digeser ke WITA.
+  function toOpens(payload) {
+    return (payload.opens || []).map(function (row) {
+      return { from: shift(row.from, payload), to: shift(row.to, payload), price: row.price };
+    });
+  }
+
+  // Candle terakhir yang waktunya sebelum `limit`, atau null. `candles` urut waktu.
+  function lastCandleBefore(candles, limit) {
+    var low = 0;
+    var high = candles.length - 1;
+    var found = null;
+    while (low <= high) {
+      var mid = (low + high) >> 1;
+      if (candles[mid].time < limit) {
+        found = candles[mid];
+        low = mid + 1;
+      } else high = mid - 1;
+    }
+    return found;
+  }
+
+  // Warna garis open session: hijau bila harga penutupan session (session berjalan: harga saat ini) di atas atau
+  // sama dengan harga bukanya, merah bila di bawahnya.
+  function openLineColor(close, open) {
+    return close < open ? DOWN : UP;
+  }
+
+  // Garis putus-putus mendatar di harga buka tiap session, dari candle pertama sampai candle terakhir session itu.
+  function drawOpens(held, ctx, size) {
+    held.opensDrawn = [];
+    var scale = held.chart.timeScale();
+    var half = scale.options().barSpacing / 2;
+    (held.opens || []).forEach(function (row) {
+      var last = lastCandleBefore(held.candles, row.to);
+      if (!last || last.time < row.from) return;
+      var left = scale.timeToCoordinate(row.from);
+      var right = scale.timeToCoordinate(last.time);
+      var y = held.candle.priceToCoordinate(row.price);
+      if (left === null || right === null || y === null) return;
+      left -= half;
+      right += half;
+      if (right < 0 || left > size.width) return;
+      var color = openLineColor(last.close, row.price);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(Math.max(left, 0), Math.round(y) + 0.5);
+      ctx.lineTo(Math.min(right, size.width), Math.round(y) + 0.5);
+      ctx.stroke();
+      if (right - left > 90) {
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.font = "10px sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        // Label di ujung kanan garis, supaya tidak menimpa legenda di pojok kiri atas chart.
+        ctx.fillText("Open " + money(row.price), Math.min(right, size.width) - 3, Math.round(y) - 1);
+      }
+      ctx.restore();
+      held.opensDrawn.push({ from: row.from, price: row.price, close: last.close, color: color });
+    });
+  }
+
+  function opensPrimitive(held) {
+    var renderer = {
+      draw: function (target) {
+        target.useMediaCoordinateSpace(function (scope) {
+          drawOpens(held, scope.context, scope.mediaSize);
+        });
+      },
+    };
+    var view = {
+      zOrder: function () {
+        return "normal";
+      },
+      renderer: function () {
+        return renderer;
+      },
+    };
+    return {
+      attached: function (param) {
+        held.redrawOpens = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawOpens = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return [view];
+      },
+    };
+  }
+
   // ---------------------------------------------------------------- Kotak posisi terbuka (kanvas)
   // Kiriman Python -> kotak dengan waktu yang sudah digeser ke WITA. null = tidak ada posisi.
   function toPosition(payload) {
@@ -2628,6 +2725,9 @@
       overlays: [],
       overlaySeries: {}, // id garis indikator -> serinya (tempat gambar skrip berpanel sendiri menempel)
       drawings: [],
+      opens: [],
+      opensDrawn: [],
+      redrawOpens: null,
       focus: null,
       tool: tools[id] || "",
       drag: null,
@@ -2689,7 +2789,16 @@
         title: line.title || "",
       };
       var kind = L.LineSeries;
-      if (style === "histogram" || style === "columns") {
+      if (style === "candle") {
+        // Candle di panel sendiri (CVD): warna sama dengan candle harga, tanpa garis harga terakhir.
+        kind = L.CandlestickSeries;
+        common.upColor = UP;
+        common.downColor = DOWN;
+        common.borderVisible = false;
+        common.wickUpColor = UP;
+        common.wickDownColor = DOWN;
+        common.priceFormat = { type: "volume" };
+      } else if (style === "histogram" || style === "columns") {
         kind = L.HistogramSeries;
         common.color = line.color;
         common.base = line.base || 0;
@@ -2755,6 +2864,7 @@
       installRangeTool(held);
     }
     if (payload.strikes) candle.attachPrimitive(strikePrimitive(held));
+    candle.attachPrimitive(opensPrimitive(held)); // garis open session: di atas profil, di bawah area posisi
     attachDrawings(held, payload); // gambar skrip indikator: di atas profil, di bawah area posisi
     candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
@@ -2875,6 +2985,11 @@
   // Satu titik garis indikator dari kiriman Python. Titik tanpa nilai = garis terputus di candle itu.
   function overlayRow(point, payload, style) {
     var time = shift(point.time, payload);
+    if (style === "candle") {
+      // `value` = harga tutup, dipakai keterangan nilai di legenda; seri candle sendiri mengabaikannya.
+      if (point.close === undefined || point.close === null) return { time: time };
+      return { time: time, open: point.open, high: point.high, low: point.low, close: point.close, value: point.close };
+    }
     if (point.value === undefined || point.value === null) return { time: time };
     var row = { time: time, value: point.value };
     if (point.color && style === "area") {
@@ -2931,6 +3046,7 @@
     held.profiles = toProfiles(payload);
     held.ranges = toRanges(payload);
     held.strikes = toStrikes(payload);
+    held.opens = toOpens(payload);
     held.cursorTime = null;
     held.trades = toTrades(payload);
     held.focus = payload.focus === undefined ? null : payload.focus;
@@ -3020,6 +3136,10 @@
       held.ranges = toRanges(payload);
       redrawRanges(held);
     }
+    // Garis open session: daftar dikirim saat candle bertambah; warnanya dihitung chart dari candle berjalan, jadi
+    // ikut berganti tiap harga bergerak melewati harga buka session.
+    if (payload.opens !== undefined && payload.opens !== null) held.opens = toOpens(payload);
+    if (held.opens.length && held.redrawOpens) held.redrawOpens();
     // Footprint: `footprints` mengganti semuanya (pengaturan berubah), `footprint_tail` menambah atau menimpa
     // candle yang berubah, `footprint_drop` menghapus yang sudah tidak ada di Python.
     var prints = payload.footprints !== undefined && payload.footprints !== null;
@@ -3091,7 +3211,13 @@
       delta: !!held.delta,
       profiles: held.profiles.length,
       overlays: held.overlays.map(function (line) {
-        return { id: line.id, group: line.group, pane: line.pane, points: Object.keys(line.values).length };
+        return {
+          id: line.id,
+          group: line.group,
+          pane: line.pane,
+          style: line.style,
+          points: Object.keys(line.values).length,
+        };
       }),
       drawings: held.drawings.map(function (layer) {
         return { group: layer.group, pane: layer.pane, drawn: layer.stats };
@@ -3142,6 +3268,7 @@
       linesDrawn: held.linesDrawn || null,
       spacing: held.chart.timeScale().options().barSpacing,
       countdown: { on: !!held.countdown, text: held.countdownShown || "" },
+      opens: { sent: held.opens.length, drawn: held.opensDrawn }, // garis open session yang terlihat di layar
     };
   }
 
@@ -3158,5 +3285,7 @@
     setRanges: setRanges,
     countdownSeconds: countdownSeconds,
     countdownText: countdownText,
+    openLineColor: openLineColor,
+    lastCandleBefore: lastCandleBefore,
   };
 })();

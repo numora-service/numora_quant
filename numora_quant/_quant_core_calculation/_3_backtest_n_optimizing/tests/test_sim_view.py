@@ -900,6 +900,19 @@ def test_cvd_is_drawn_in_its_own_pane(runs, store):
     out = view(runs, store, trade_no=3, active=active)
     (line,) = [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]
     assert line["pane"] >= 1 and len(line["data"]) == 60 and out["legend"][0]["title"].startswith("CVD")
+    # CVD digambar sebagai candle (seperti tab Research), bukan garis: tiap titik punya buka, tinggi, rendah, tutup.
+    assert line["style"] == "candle" and line["name"] == "CVD"
+    assert all(
+        row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"]
+        for row in line["data"]
+    )
+    # Buka candle = tutup candle sebelumnya selama masih di session yang sama (CVD bawaan mulai nol tiap session).
+    pairs = [
+        (a, b)
+        for a, b in zip(line["data"], line["data"][1:], strict=False)
+        if a["time"] // 86_400 == b["time"] // 86_400
+    ]
+    assert pairs and all(b["open"] == pytest.approx(a["close"], abs=1e-4) for a, b in pairs)
     with pytest.raises(ci.IndicatorError, match="sudah terpasang"):
         sv.new_item("cvd", active)
 
@@ -1407,3 +1420,40 @@ def test_date_ms_reads_wita_and_refuses_other_text():
     for bad in ("", "besok", None, 20240102):
         with pytest.raises(sv.SimError, match="YYYY-MM-DD"):
             sv.date_ms(bad)
+
+
+# ---------------------------------------------------------------------- garis open session
+def test_session_opens_take_the_open_of_the_candle_that_starts_the_session():
+    hour = 3_600_000
+    times = T0 + np.arange(72) * hour  # tiga session penuh, candle 1 jam
+    frame = pd.DataFrame({"open_time": times, "open": 100.0 + np.arange(72)})
+    rows = sv.session_opens(frame, list(times[20:60]))  # layar: akhir session 1, session 2, awal session 3
+    assert rows == [
+        {"from": int(times[20]) // 1000, "to": (T0 + DAY) // 1000, "price": 100.0},
+        {"from": (T0 + DAY) // 1000, "to": (T0 + 2 * DAY) // 1000, "price": 124.0},
+        {"from": (T0 + 2 * DAY) // 1000, "to": (T0 + 3 * DAY) // 1000, "price": 148.0},
+    ]
+    # Candle awal session tidak ada di tabel chart: diambil dari candle 1 menit; tidak ada juga = session dilewati.
+    cut = frame.iloc[1:]
+    assert sv.session_opens(cut, list(times[20:24])) == []
+    minute = [{"open_time": int(T0), "open": 99.5}, {"open_time": int(T0) + 60_000, "open": 1.0}]
+    assert sv.session_opens(cut, list(times[20:24]), minute) == [
+        {"from": int(times[20]) // 1000, "to": (T0 + DAY) // 1000, "price": 99.5}
+    ]
+    assert sv.session_opens(frame, []) == []
+
+
+def test_open_line_alone_draws_no_profile_and_is_off_by_default(runs, store, minute_bars):
+    assert ci.get("session").defaults()["open_line"] is False
+    off = dict.fromkeys(sv.SESSION_PARTS, False)
+    assert not sv.session_parts_on(off) and sv.session_parts_on({**off, sv.SESSION_PARTS[0]: True})
+    active = [sv.new_item("session", [], {**off, "open_line": True})]
+    out = view(runs, store, trade_no=3, active=active)
+    payload = out["payload"]
+    assert payload["opens"] and payload["profiles"] == []  # hanya garis: profil session tidak dihitung
+    for row in payload["opens"]:
+        start = minute_bars[minute_bars["open_time"] == row["to"] * 1000 - DAY]
+        assert row["price"] == pytest.approx(float(start["open"].iloc[0])) and row["from"] < row["to"]
+    assert "garis open" in out["legend"][0]["title"] + str(out["legend"][0])
+    plain = view(runs, store, trade_no=3, active=[sv.new_item("session", [], off)])
+    assert plain["payload"]["opens"] == [] and plain["payload"]["profiles"] == []

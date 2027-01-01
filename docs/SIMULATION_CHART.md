@@ -193,7 +193,7 @@ satu per satu. Hitungan dan tata letaknya sama dengan profil rentang, lewat `Seg
 
 Aturannya:
 
-- Setting-nya satu untuk semua session dan diatur di panel **Setting** (lihat bagian "Panel Setting"); gerigi di
+- Setting-nya satu untuk semua session dan diatur di panel **Indikator profil** (lihat bagian "Panel Indikator profil"); gerigi di
   legenda profil session membuka panel yang sama. Cara baca tiap bagian sama dengan bagian "Profil rentang".
 - TPO boleh memakai tick per baris sendiri. Bila berbeda dari tick Volume Profile, TPO digambar sebagai profil
   kedua di sisi kanan session dengan garis POC, VAH, VAL miliknya sendiri.
@@ -207,14 +207,14 @@ Aturannya:
   candle, dan di 1440 menit hanya 1 candle, jadi profilnya sangat sempit.
 - Sumber volume (delta, footprint, Volume Profile) ditulis di legenda: transaksi (aggTrades) untuk session yang
   berkas hariannya ada, candle 1 menit untuk session lain (lihat "Sumber volume: transaksi atau candle").
-- Garis developing, median, dan zona imbalance dinyalakan di panel Setting (lihat "Garis developing, median, dan
+- Garis developing, median, dan zona imbalance dinyalakan di panel Indikator profil (lihat "Garis developing, median, dan
   zona imbalance").
 - "Volume Profile harian" dan "TPO harian" yang lama masih ada di daftar indikator (profil ditempel di kanan tiap
   hari, gaya chart Execution), tetapi tidak lagi terpasang sejak awal.
 
-## Panel Setting
+## Panel Indikator profil
 
-Tombol **Setting** di atas chart membuka panel kaca enam kartu. Tata letaknya menyalin panel setting chart di tab
+Tombol **Indikator profil** (dulu bernama Setting) di atas chart membuka panel kaca enam kartu. Tata letaknya menyalin panel setting chart di tab
 Research. Lencana hijau di samping tombol menunjukkan bagian yang sedang tampil (Footprint, TPO, VP, Delta, CVD).
 Saklar berlaku seketika; angka berlaku saat kotaknya ditinggalkan (klik di luar kotak atau tekan Tab). Angka di
 luar batas ditolak dengan pesan oranye di kepala panel, dan kotaknya kembali ke nilai yang berlaku.
@@ -226,7 +226,7 @@ luar batas ditolak dengan pesan oranye di kepala panel, dan kotaknya kembali ke 
 | Volume Profile | Show Session (batang ke kanan), Developing (POC, VAH, VAL berjalan), tick per baris |
 | Volume Delta | Show Session (batang ke kiri); tick mengikuti Volume Profile |
 | CVD | Tampilkan CVD, Reset per session, dengan kegunaan, cara baca, dan batasannya |
-| Umum | Garis POC/VAH/VAL, value area (%), Data transaksi (sumber volume), simpan setting profil, setting indikator bernama |
+| Umum | Garis POC/VAH/VAL, Garis open session, value area (%), Data transaksi (sumber volume), simpan setting profil, setting indikator bernama |
 
 Empat kartu pertama mengatur indikator "Profil session". Bila profil itu sedang disembunyikan atau sudah dihapus
 dari legenda, menyentuh saklar atau angka di panel memasangnya lagi. Profil rentang yang kamu seret tetap diatur
@@ -261,11 +261,20 @@ gamma saham. Potretnya mengikuti candle di bawah kursor; tanpa kursor, candle te
 Saklar "Pisahkan call dan put" dan "Lebarkan skala harga" ada di setting indikatornya. Satuannya juta USDT per
 gerak harga 1%, bukan "saham per gerak 1 dolar".
 
-**CVD (delta kumulatif).** Garis di panel bawah: jumlah berjalan volume beli agresif dikurangi volume jual
-agresif. Sumbernya kolom taker buy di candle (sisi agresor yang dicatat bursa), jadi ini BUKAN perkiraan dari arah
-candle. "Reset per session" nyala = garis mulai lagi dari nol tiap 08.00 WITA. Garis naik = pembeli agresif lebih
-banyak; harga naik tetapi CVD turun (atau sebaliknya) = gerak harga tidak didukung sisi yang agresif. Batasan:
-resolusinya satu candle chart, bukan tiap transaksi; candle tanpa angka taker dihitung nol.
+**CVD (delta kumulatif).** Candle di panel bawah (sama seperti tab Research, bukan garis): jumlah berjalan volume
+beli agresif dikurangi volume jual agresif. Buka = CVD sebelum candle chart itu, tutup = CVD sesudahnya, tinggi dan
+rendah = CVD tertinggi dan terendah di dalam candle dari delta tiap candle 1 menit (candle 1 menit tidak lengkap =
+tanpa sumbu). Sumbernya kolom taker buy di candle (sisi agresor yang dicatat bursa), jadi ini BUKAN perkiraan dari
+arah candle. "Reset per session" nyala = CVD mulai lagi dari nol tiap 08.00 WITA. Candle hijau = pembeli agresif
+lebih banyak; harga naik tetapi CVD turun (atau sebaliknya) = gerak harga tidak didukung sisi yang agresif.
+Batasan: resolusi sumbunya 1 menit, bukan tiap transaksi; candle tanpa angka taker dihitung nol.
+
+**Garis open session.** Saklar di kartu Umum (bawaan mati): garis putus-putus mendatar di harga buka tiap session
+(08.00 WITA) dengan label "Open <harga>". Hijau bila harga penutupan session itu di atas atau sama dengan harga
+bukanya, merah bila di bawahnya; di session terakhir yang tampil, penutupan = candle terakhir di layar. Harga buka
+diambil dari candle yang mulai tepat di awal session; session yang awalnya tidak ada di data tidak bergaris. Garis
+ini tidak butuh profil, jadi boleh dinyalakan tanpa TPO atau Volume Profile. Tombol Simpan juga ada di kepala
+panel.
 
 **Simpan setting profil.** Tombol Simpan di kartu Umum menyimpan setting profil session di browser (localStorage),
 sama seperti setting chart di tab Research, dan dipakai lagi saat sub-tab dibuka. "Simpan otomatis" menyimpan tiap
@@ -371,13 +380,13 @@ Cara pakai:
 3. Klik nomor blok untuk membukanya di panel **Per menit** (bawaan candle 1 menit). Boleh banyak dan boleh tidak
    berurutan; **Semua** memilih seluruh session, **Hapus** mengosongkan. Ukuran satu blok = timeframe panel per jam,
    paling kecil 15 menit (aturan yang sama dengan Research).
-4. Timeframe kedua panel diisi bebas dalam menit (1 sampai 1440) di panel **Setting**, kartu **Umum**, bagian
+4. Timeframe kedua panel diisi bebas dalam menit (1 sampai 1440) di panel **Indikator profil**, kartu **Umum**, bagian
    "Panel per jam dan per menit". Diterapkan saat kotaknya ditinggalkan. Bila timeframe per jam diganti, blok
    terpilih dipindahkan ke ukuran baru tanpa mengubah rentang waktunya.
 
 Cara baca:
 
-- Indikator dan setting profil sama dengan chart utama: yang dinyalakan di panel Setting (Footprint, TPO, Volume
+- Indikator dan setting profil sama dengan chart utama: yang dinyalakan di panel Indikator profil (Footprint, TPO, Volume
   Profile, Volume Delta, CVD) dan indikator dari tombol Indikator ikut tergambar di kedua panel. Nyalakan
   **Footprint > Show Segment** untuk melihat volume beli dan jual per harga di tiap candle panel.
 - Panel per jam: satu profil untuk seluruh session. Panel per menit: satu profil untuk tiap deret blok yang
@@ -565,6 +574,6 @@ tetap bisa dibuka di Simulasi, hanya tanpa garis strategi.
 | Setting indikator bernama (murni) | `numora_quant/_quant_core_calculation/_3_backtest_n_optimizing/sim_presets.py` |
 | State | `numora_quant/_quant_core_visual/_2_strategy/_sim_states.py` (`open_days`, `set_profile_*`, `save_set`) |
 | Tampilan | `numora_quant/_quant_core_visual/_2_strategy/_sim_tab.py` |
-| Panel Setting enam kartu | `numora_quant/_quant_core_visual/_2_strategy/_sim_settings.py` |
+| Panel Indikator profil enam kartu | `numora_quant/_quant_core_visual/_2_strategy/_sim_settings.py` |
 | Chart di browser | `assets/numora_live_chart.js` (dipakai juga oleh chart Execution) |
 | Tes | `test_chart_indicators.py`, `test_sim_view.py`, `test_sim_presets.py`, `test_live_profile.py`, `test_trade_store.py`, `test_strategy_sim.py` |
