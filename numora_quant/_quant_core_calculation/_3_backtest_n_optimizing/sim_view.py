@@ -38,7 +38,7 @@ from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
 from .._1_data_n_research.io import metrics_store, option_store
-from .._1_data_n_research.io.kline_store import read_klines
+from .._1_data_n_research.io.kline_store import kline_folder, read_klines
 from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
 from .._2_strategy.strategies import STRATEGY_REGISTRY, SignalError
@@ -67,6 +67,17 @@ NO_FOOTPRINT = "Footprint tidak tersedia di sini: data transaksi (aggTrades) han
 NOT_A_TEST = (
     "Ini tampilan dari trade yang sudah tercatat. Tidak ada strategi yang dijalankan, jadi bukan pengujian baru dan "
     "hitungan pengujian tidak bertambah."
+)
+
+# Chart bebas: tidak terikat catatan pengujian. Hanya candle, indikator, skrip, dan profil; tidak ada trade.
+FREE_ID = "BEBAS"
+FREE_SYMBOL = "BTCUSDT"
+FREE_MARKET = "futures"
+FREE_TIMEFRAME = 60
+TRADE_HEAD = ("trade", "trade_entry", "trade_exit", "trade_stop", "trade_result", "trade_cost", "trade_fold")
+FREE_NOTE = (
+    "Chart bebas: candle yang sudah diunduh, di tanggal mana pun di luar holdout. Tidak ada strategi yang dijalankan "
+    "dan tidak ada trade yang digambar, jadi bukan pengujian dan hitungan pengujian tidak bertambah."
 )
 
 Row = dict[str, Any]
@@ -182,17 +193,26 @@ def _trades(run: archive.RunArchive) -> pd.DataFrame:
     return trades
 
 
+def date_ms(date_text: Any) -> int:
+    """Waktu WITA `YYYY-MM-DD` (boleh dengan `HH:MM`) menjadi milidetik UTC.
+
+    Raises:
+        SimError: Tanggal tidak dikenal.
+    """
+    try:
+        moment = datetime.fromisoformat(date_text.strip())
+    except (ValueError, AttributeError):
+        raise SimError("Tanggal ditulis YYYY-MM-DD, mis. 2024-03-15.") from None
+    return int((moment.replace(tzinfo=UTC) - timedelta(seconds=WITA_SECONDS)).timestamp() * 1000)
+
+
 def trade_at(records: Iterable[Mapping[str, Any]], run_id: str, date_text: str, runs_root: Any = None) -> int:
     """Nomor trade pertama yang masuk pada atau sesudah tanggal WITA `YYYY-MM-DD` (boleh dengan `HH:MM`).
 
     Raises:
         SimError: Tanggal tidak dikenal, atau tidak ada trade sesudahnya.
     """
-    try:
-        moment = datetime.fromisoformat(date_text.strip())
-    except (ValueError, AttributeError):
-        raise SimError("Tanggal ditulis YYYY-MM-DD, mis. 2024-03-15.") from None
-    target = int((moment.replace(tzinfo=UTC) - timedelta(seconds=WITA_SECONDS)).timestamp() * 1000)
+    target = date_ms(date_text)
     trades = _trades(_run(_record(records, run_id), runs_root))
     later = trades.loc[trades["entry_time"] >= target, "no"]
     if later.empty:
@@ -1062,11 +1082,94 @@ def _date_window(window: Any, tf_ms: int, span: tuple[int, int], limit: int = MA
     if end <= start:
         raise SimError(
             f"Tanggal itu di luar data catatan ini ({_wita(span[0])} sampai {_wita(span[1])} WITA). "
-            "Pilih tanggal di dalam rentang itu."
+            "Pilih tanggal di dalam rentang itu, atau pindah ke chart Bebas untuk melihat tanggal lain."
         )
     if (end - start) // tf_ms > limit:
         return start, start + limit * tf_ms, True
     return start, end, False
+
+
+def _newest_ms(symbol: str, market: str, data_dir: str | Path | None) -> int:
+    """Akhir candle 1 menit terbaru di store yang berada di luar holdout (milidetik).
+
+    Berkas harian di dalam holdout dilewati dari namanya saja; isinya tidak dibaca.
+
+    Raises:
+        SimError: Belum ada candle 1 menit di luar holdout.
+    """
+    folder = kline_folder(data_dir or DEFAULT_DATA_DIR, symbol, market, "1m")
+    days: list[int] = []
+    for path in folder.glob("*.parquet") if folder.is_dir() else ():
+        try:
+            day = datetime.strptime(path.stem, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        start = int(day.timestamp() * 1000)
+        if not PROJECT_HOLDOUT.overlaps(start, start + DAY_MS):
+            days.append(start)
+    if not days:
+        raise SimError(
+            f"Candle 1 menit {symbol} ({market}) belum ada di store. Unduh dulu lewat tab Download (data publik, "
+            "tanpa API key)."
+        )
+    newest = max(days)
+    frame, _ = _minutes(symbol, market, newest, newest + DAY_MS, data_dir)
+    return int(frame["open_time"].max()) + MINUTE_MS
+
+
+def _free_window(window: Any, tf_ms: int, limit: int = MAX_BARS) -> tuple[int, int, list[str]]:
+    """Jendela chart bebas: bebas di tanggal mana pun, kecuali holdout. Nilai ketiga: keterangan bila dipotong.
+
+    Jendela yang menyentuh holdout dipotong ke bagian di luarnya; yang seluruhnya di dalam holdout ditolak.
+
+    Raises:
+        SimError: Jendela tidak dikenal, kosong, atau seluruhnya di dalam holdout.
+    """
+    try:
+        start, end = int(window[0]), int(window[1])
+    except (TypeError, ValueError, IndexError):
+        raise SimError("Jendela tanggal tidak dikenal.") from None
+    start = max(start // tf_ms * tf_ms, 0)
+    end = -(-end // tf_ms) * tf_ms
+    notes: list[str] = []
+    lock_lo, lock_hi = PROJECT_HOLDOUT.start_ms, PROJECT_HOLDOUT.end_ms
+    if end > start and PROJECT_HOLDOUT.overlaps(start, end):
+        if start < lock_lo:
+            end = lock_lo // tf_ms * tf_ms
+        else:
+            start = -(-lock_hi // tf_ms) * tf_ms
+        if end <= start:
+            raise SimError(
+                f"Tanggal itu di dalam holdout ({PROJECT_HOLDOUT.label}). Holdout terkunci sampai evaluasi final; "
+                "pilih tanggal sebelum atau sesudahnya."
+            )
+        notes.append(
+            f"Rentang dipotong di batas holdout ({PROJECT_HOLDOUT.label}); candle holdout tidak dibaca dan tidak "
+            "digambar."
+        )
+    if end <= start:
+        raise SimError("Rentang tanggal kosong. Pilih tanggal lain.")
+    if (end - start) // tf_ms > limit:
+        end = start + limit * tf_ms
+        notes.append(f"Rentang dipotong menjadi {limit} candle pertama (batas layar).")
+    return start, end, notes
+
+
+def free_shift(start_ms: int, end_ms: int, bars: int, tf_ms: int, by: int) -> tuple[int, int]:
+    """Jendela satu layar sebelum (`by` negatif) atau sesudah layar `[start_ms, end_ms)` di chart bebas.
+
+    Holdout dilompati: layar yang akan menyentuhnya diganti layar terakhir sebelum holdout atau layar pertama
+    sesudahnya, searah dengan geseran.
+    """
+    width = max(int(bars), 1) * tf_ms
+    before = PROJECT_HOLDOUT.start_ms // tf_ms * tf_ms
+    after = -(-PROJECT_HOLDOUT.end_ms // tf_ms) * tf_ms
+    lo, hi = (start_ms - width, start_ms) if by < 0 else (end_ms, end_ms + width)
+    if not PROJECT_HOLDOUT.overlaps(lo, hi):
+        return lo, hi
+    if by < 0:
+        return (after, after + width) if start_ms > after else (before - width, before)
+    return (before - width, before) if end_ms < before else (after, after + width)
 
 
 def day_text(day_ms: int) -> str:
@@ -1142,11 +1245,18 @@ def build(
     Raises:
         SimError: Catatan, arsip, atau candle tidak bisa dipakai. Pesannya untuk pemilik.
     """
-    records = list(records)
-    record = _record(records, run_id)
-    own = record.get("timeframe_minutes")
-    if isinstance(own, bool) or not isinstance(own, int) or own < 1:
-        raise SimError("Catatan ini tidak menyimpan timeframe yang bisa dibaca.")
+    free = run_id == FREE_ID
+    record: Mapping[str, Any]
+    own: Any
+    if free:
+        own = FREE_TIMEFRAME if timeframe is None else timeframe  # tidak ada catatan: timeframe chart yang berlaku
+        record = {"id": FREE_ID, "symbol": FREE_SYMBOL, "market": FREE_MARKET, "strategy": ""}
+    else:
+        records = list(records)
+        record = _record(records, run_id)
+        own = record.get("timeframe_minutes")
+        if isinstance(own, bool) or not isinstance(own, int) or own < 1:
+            raise SimError("Catatan ini tidak menyimpan timeframe yang bisa dibaca.")
     minutes = own if timeframe is None else timeframe
     if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_TIMEFRAME:
         raise SimError(f"Timeframe diisi bilangan bulat 1 sampai {MAX_TIMEFRAME} menit.")
@@ -1161,48 +1271,65 @@ def build(
             f"(candle 1 menit yang dibaca dibatasi sekitar {MAX_SPAN_MINUTES // 1440} hari)."
         )
         bars = limit
-    trades = _trades(_run(record, runs_root))
-    total = len(trades)
-    if total == 0:
-        raise SimError("Arsip catatan ini tidak berisi trade.")
-    if isinstance(trade_no, bool) or not isinstance(trade_no, int) or not 1 <= trade_no <= total:
-        raise SimError(f"Nomor trade diisi 1 sampai {total}.")
     tf_ms, own_ms = minutes * MINUTE_MS, own * MINUTE_MS
     date_notes: list[str] = [bars_note] if bars_note else []
-    if minutes != own:
-        date_notes.append(
-            f"Chart digambar di timeframe {minutes} menit. Trade arsip tetap hasil pengujian di timeframe catatan "
-            f"({own} menit); waktu masuk dan keluarnya ditaruh di candle {minutes} menit yang memuatnya."
-        )
-    if spans is not None:
-        spans = sorted((int(first), int(last)) for first, last in spans if int(last) > int(first))
-        if not spans:
-            raise SimError("Belum ada blok yang dipilih.")
-        start_ms, end_ms, cut = _date_window((spans[0][0], spans[-1][1]), tf_ms, _span(record), MAX_BARS)
-        if cut:
-            date_notes.append(f"Rentang dipotong menjadi {MAX_BARS} candle pertama (batas layar).")
-        hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
-        if not hit.empty:
-            trade_no = int(hit.iloc[0])
-        trade = trades.iloc[trade_no - 1].to_dict()
-    elif window is None:
-        trade = trades.iloc[trade_no - 1].to_dict()
-        start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
-    else:
-        start_ms, end_ms, cut = _date_window(window, tf_ms, _span(record), limit)
-        hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
-        date_notes.append(
-            f"Chart dibuka dari navigator tanggal: {_wita(start_ms)} sampai {_wita(end_ms)} WITA. Mengganti timeframe "
-            "tetap di tanggal ini; tombol Tampilkan tanpa mengganti timeframe, panah trade, atau klik baris tabel "
-            "mengembalikan chart ke satu trade."
-        )
-        if cut:
-            date_notes.append(f"Rentang tanggal dipotong menjadi {limit} candle pertama (batas layar).")
-        if hit.empty:
-            date_notes.append(f"Tidak ada trade di tanggal itu. Kartu trade masih menampilkan trade #{trade_no}.")
+    trades: pd.DataFrame | None = None
+    trade: Row | None = None
+    total = 0
+    if free:
+        trade_no = 1
+        if spans is not None:
+            spans = sorted((int(first), int(last)) for first, last in spans if int(last) > int(first))
+            if not spans:
+                raise SimError("Belum ada blok yang dipilih.")
+            start_ms, end_ms, cuts = _free_window((spans[0][0], spans[-1][1]), tf_ms, MAX_BARS)
+        elif window is None:
+            newest = _newest_ms(FREE_SYMBOL, FREE_MARKET, data_dir) // tf_ms * tf_ms
+            start_ms, end_ms, cuts = _free_window((newest - bars * tf_ms, newest), tf_ms, limit)
         else:
-            trade_no = int(hit.iloc[0])
-        trade = trades.iloc[trade_no - 1].to_dict()
+            start_ms, end_ms, cuts = _free_window(window, tf_ms, limit)
+        date_notes.extend(cuts)
+    else:
+        trades = _trades(_run(record, runs_root))
+        total = len(trades)
+        if total == 0:
+            raise SimError("Arsip catatan ini tidak berisi trade.")
+        if isinstance(trade_no, bool) or not isinstance(trade_no, int) or not 1 <= trade_no <= total:
+            raise SimError(f"Nomor trade diisi 1 sampai {total}.")
+        if minutes != own:
+            date_notes.append(
+                f"Chart digambar di timeframe {minutes} menit. Trade arsip tetap hasil pengujian di timeframe catatan "
+                f"({own} menit); waktu masuk dan keluarnya ditaruh di candle {minutes} menit yang memuatnya."
+            )
+        if spans is not None:
+            spans = sorted((int(first), int(last)) for first, last in spans if int(last) > int(first))
+            if not spans:
+                raise SimError("Belum ada blok yang dipilih.")
+            start_ms, end_ms, cut = _date_window((spans[0][0], spans[-1][1]), tf_ms, _span(record), MAX_BARS)
+            if cut:
+                date_notes.append(f"Rentang dipotong menjadi {MAX_BARS} candle pertama (batas layar).")
+            hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
+            if not hit.empty:
+                trade_no = int(hit.iloc[0])
+            trade = trades.iloc[trade_no - 1].to_dict()
+        elif window is None:
+            trade = trades.iloc[trade_no - 1].to_dict()
+            start_ms, end_ms = _window(trade, bars, tf_ms, _span(record))
+        else:
+            start_ms, end_ms, cut = _date_window(window, tf_ms, _span(record), limit)
+            hit = trades.loc[(trades["exit_time"] >= start_ms) & (trades["entry_time"] < end_ms), "no"]
+            date_notes.append(
+                f"Chart dibuka dari navigator tanggal: {_wita(start_ms)} sampai {_wita(end_ms)} WITA. Mengganti "
+                "timeframe tetap di tanggal ini; tombol Tampilkan tanpa mengganti timeframe, panah trade, atau klik "
+                "baris tabel mengembalikan chart ke satu trade."
+            )
+            if cut:
+                date_notes.append(f"Rentang tanggal dipotong menjadi {limit} candle pertama (batas layar).")
+            if hit.empty:
+                date_notes.append(f"Tidak ada trade di tanggal itu. Kartu trade masih menampilkan trade #{trade_no}.")
+            else:
+                trade_no = int(hit.iloc[0])
+            trade = trades.iloc[trade_no - 1].to_dict()
 
     items = [dict(item) for item in active]
     warmup = 0
@@ -1225,6 +1352,17 @@ def build(
         )
     load_start = (start_ms - warm_ms) // DAY_MS * DAY_MS - DAY_MS  # satu hari lebih: level session kemarin
     load_end = -(-end_ms // DAY_MS) * DAY_MS
+    if free:
+        # Layar sudah di luar holdout; riwayat untuk indikator juga tidak boleh menyentuhnya.
+        if start_ms >= PROJECT_HOLDOUT.end_ms and load_start < PROJECT_HOLDOUT.end_ms:
+            load_start = -(-PROJECT_HOLDOUT.end_ms // DAY_MS) * DAY_MS
+            date_notes.append(
+                f"Riwayat untuk indikator dimulai sesudah holdout ({PROJECT_HOLDOUT.label}); indikator berperiode "
+                "panjang dan level session kemarin bisa belum tersedia di candle awal layar."
+            )
+        if end_ms <= PROJECT_HOLDOUT.start_ms:
+            load_end = min(load_end, PROJECT_HOLDOUT.start_ms // DAY_MS * DAY_MS)
+        date_notes.insert(0, FREE_NOTE)
     minute_frame, minute_rows = _minutes(symbol, market, load_start, load_end, data_dir)
     # Data transaksi hanya boleh dibaca di dalam rentang candle yang baru saja lolos pemeriksaan holdout.
     trade_days = TradeDays(data_dir or DEFAULT_DATA_DIR, symbol, market, load_start, load_end)
@@ -1252,6 +1390,8 @@ def build(
             inside_spans |= (open_ms >= first) & (open_ms < last)
         keep &= inside_spans
     if not keep.any():
+        if free:
+            raise SimError("Tidak ada candle lengkap di rentang itu. Pilih tanggal lain atau unduh datanya dulu.")
         raise SimError("Tidak ada candle lengkap di jendela itu. Coba trade lain atau perbanyak jumlah candle.")
     shown = frame.loc[keep]
     times_ms = [int(value) for value in shown["open_time"]]
@@ -1352,6 +1492,11 @@ def build(
         if indicator.kind == ci.KIND_STRATEGY:
             entry["color"] = NEUTRAL
             entry["title"] = f"Garis strategi {record.get('strategy', '')}"
+            if free:
+                entry["title"] = "Garis strategi"
+                entry["detail"] = "tidak digambar: chart bebas tidak terikat catatan pengujian"
+                entry["problem"] = visible
+                continue
             if visible and not lines_fit:
                 entry["detail"] = (
                     f"tidak digambar: timeframe chart {minutes} menit tidak membagi habis timeframe catatan {own} "
@@ -1468,13 +1613,68 @@ def build(
         tpo=any(entry["show"]["tpo"] for entry in profiles),
         levels=any(entry["show"]["levels"] for entry in profiles),
         ranges=True,
-        trades=True,
+        trades=not free,
     )
+    if free:
+        options["markers"] = False
 
-    inside = _trade_rows(trades, start_ms, end_ms, tf_ms, times_ms)
+    inside = [] if trades is None else _trade_rows(trades, start_ms, end_ms, tf_ms, times_ms)
     if dropped:
         notes.append(f"{dropped} candle gabungan tidak lengkap (ada menit yang hilang di store) dan tidak digambar.")
     net_window = sum(_finite(row.get("net_pnl")) or 0.0 for row in inside)
+    frame_head = {
+        "symbol": f"{symbol} ({market})",
+        "window": f"{_wita(times_ms[0])} sampai {_wita(times_ms[-1] + tf_ms)} WITA",
+        "candles": stv.whole(len(times_ms)),
+    }
+    structure = "|".join(f"{row['id']}:{row['pane']}" for row in overlays)
+    if trade is None:
+        head = {
+            **frame_head,
+            "record": FREE_ID,
+            "strategy": stv.EMPTY,
+            "kind": "Chart bebas",
+            "verdict": stv.EMPTY,
+            "timeframe": f"{minutes} menit",
+            "trades_window": stv.EMPTY,
+            "net_window": stv.EMPTY,
+            "net_total": stv.EMPTY,
+            **{name: stv.EMPTY for name in TRADE_HEAD},
+        }
+        return {
+            "payload": {
+                "key": f"sim|{run_id}|{minutes}|{structure}|{sorted(options.items())}",
+                "view_key": f"sim|{run_id}|{minutes}|{start_ms}|{end_ms}|{spans or ''}",
+                "keep_view": True,
+                "chart_seconds": minutes * 60,
+                "tz_offset_seconds": WITA_SECONDS,
+                "visible_bars": len(candles),
+                "candles": candles,
+                "markers": [],
+                "trades": [],
+                "focus": None,
+                "overlays": overlays,
+                "drawings": drawings,
+                "profiles": profiles,
+                "ranges": ranges,
+                "strikes": strikes,
+                "options": options,
+            },
+            "head": head,
+            "legend": legend,
+            "rows": [],
+            "notes": notes,
+            "trade_no": 1,
+            "total": 0,
+            "bars": bars if window is None and spans is None else len(times_ms),
+            "trade_day_ms": times_ms[-1] // DAY_MS * DAY_MS,
+            "tf_ms": tf_ms,
+            "timeframe": minutes,
+            "own_timeframe": own,
+            "bars_limit": limit,
+            "start_ms": times_ms[0],
+            "end_ms": times_ms[-1],
+        }
     fold = trade.get("fold")
     head = {
         "record": str(record.get("id")),
@@ -1482,9 +1682,7 @@ def build(
         "kind": stv.kind_text(record.get("kind")),
         "verdict": str(record.get("verdict", stv.EMPTY)),
         "timeframe": stv.timeframe_text(record) if minutes == own else f"{minutes} menit (catatan {own} menit)",
-        "symbol": f"{symbol} ({market})",
-        "window": f"{_wita(times_ms[0])} sampai {_wita(times_ms[-1] + tf_ms)} WITA",
-        "candles": stv.whole(len(times_ms)),
+        **frame_head,
         "trades_window": f"{stv.whole(len(inside))} dari {stv.whole(total)}",
         "net_window": f"{stv.num(net_window, 2, signed=True)} USDT",
         "net_total": stv.percent(record.get("metrics", {}).get("net_return_pct"), 2, signed=True)
@@ -1504,7 +1702,6 @@ def build(
         ),
         "trade_fold": stv.EMPTY if fold is None or _finite(fold) is None else str(int(fold)),
     }
-    structure = "|".join(f"{row['id']}:{row['pane']}" for row in overlays)
     payload = {
         "key": f"sim|{run_id}|{minutes}|{structure}|{sorted(options.items())}",
         "view_key": f"sim|{run_id}|{minutes}|{start_ms}|{end_ms}|{spans or ''}",
@@ -1544,6 +1741,9 @@ def build(
 
 __all__ = [
     "DEFAULT_BARS",
+    "FREE_ID",
+    "FREE_NOTE",
+    "FREE_TIMEFRAME",
     "MAX_BARS",
     "MAX_RANGES",
     "MAX_TIMEFRAME",
@@ -1556,10 +1756,12 @@ __all__ = [
     "block_spans",
     "build",
     "clear_cache",
+    "date_ms",
     "day_text",
     "days_window",
     "default_active",
     "edit_fields",
+    "free_shift",
     "new_item",
     "place_range",
     "sources",

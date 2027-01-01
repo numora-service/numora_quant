@@ -15,7 +15,48 @@ indikator yang dipilih muncul di chart, dan angkanya (mis. periode) diubah di pa
 - Melihat pola di chart lalu menyimpulkan "strategi ini akan untung kalau ditambah indikator X" adalah dugaan,
   bukan bukti. Dugaan itu baru bernilai setelah ditulis di pra-registrasi dan diuji sebagai pengujian baru.
 
+## Dua chart: Bebas dan Pengujian
+
+Saklar **Bebas | Pengujian** ada di atas kendali chart.
+
+| | Pengujian | Bebas |
+|---|---|---|
+| Isi | Trade arsip satu catatan backtest atau walk-forward di atas candle | Candle saja, tanpa trade |
+| Tanggal | Hanya rentang data yang dipakai catatan itu | Tanggal mana pun yang candlenya sudah diunduh |
+| Simbol | Milik catatan | BTCUSDT futures |
+| Timeframe bawaan | Timeframe catatan | 60 menit |
+| Panah `‹` `›` | Trade sebelumnya dan berikutnya | Geser satu layar ke kiri atau kanan |
+| Tombol Cari | Trade pertama sejak tanggal itu | Layar dimulai dari tanggal itu |
+| Garis strategi | Ada (parameter catatan) | Tidak ada |
+| Kartu di bawah chart | Trade terpilih dan tabel trade | Layar chart bebas |
+
+Chart **Bebas** dipakai untuk mengamati pasar dan mencoba indikator, skrip, dan profil di tanggal mana pun. Chart
+**Pengujian** dipakai untuk memeriksa trade yang sudah tercatat. Keduanya bukan pengujian: tidak ada strategi yang
+dijalankan dan hitungan pengujian tidak bertambah.
+
+Aturan chart Bebas:
+
+- Dibuka tanpa tanggal = candle terbaru di store. Chart ini juga bisa dipakai saat belum ada satu pun catatan
+  backtest, atau saat berkas tracker tidak terbaca.
+- Holdout (1 Mei sampai 25 Des 2026) tetap terkunci. Tanggal di dalamnya ditolak dengan pesan. Layar yang melintasi
+  batasnya dipotong di batas itu dan ada keterangannya. Panah geser melompati holdout: dari layar terakhir sebelum
+  holdout ke layar pertama sesudahnya, dan sebaliknya. Berkas candle holdout tidak dibaca sama sekali.
+- Untuk layar sesudah holdout, riwayat yang dipakai menghitung indikator juga dimulai sesudah holdout. Akibatnya
+  indikator berperiode panjang dan level session kemarin bisa belum ada di candle awal layar; ada keterangannya.
+- Tanggal yang candlenya belum diunduh ditolak dengan pesan untuk mengunduh dulu.
+- Tombol **Tampilkan** memakai jumlah candle dan timeframe yang diisi dan menjaga tepi kanan layar. Timeframe
+  dikosongkan = 60 menit.
+- Indikator yang terpasang dibawa saat pindah chart. Garis strategi dan profil rentang seretan tidak dibawa. Tiap
+  chart mengingat timeframe, jumlah candle, dan tanggalnya sendiri.
+- Navigator tanggal dan panel per jam dan per menit bekerja sama seperti di chart Pengujian. Tombol "Session trade
+  ini" menjadi "Session terakhir di layar".
+
+Batas chart Bebas: ia tidak bisa mencoba aturan masuk dan keluar. Aturan baru dianggap teruji hanya bila ditulis
+sebagai strategi dan dijalankan di halaman Backtest, karena di sana biaya dihitung dan pengujiannya tercatat.
+
 ## Cara pakai
+
+Langkah di bawah untuk chart Pengujian; di chart Bebas langkah 1 dan nomor trade tidak ada.
 
 1. Pilih catatan di kotak "Catatan pengujian" (mis. `T000023 · meta_impas_donchian · walk-forward · 631 trade · 60 menit`).
 2. Pindah trade dengan tombol `‹` dan `›`, atau isi nomor trade lalu tekan **Tampilkan**. Isi tanggal WITA

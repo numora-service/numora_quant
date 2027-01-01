@@ -678,3 +678,117 @@ def test_drill_panels_follow_the_navigator_and_skip_strategy_lines_and_dragged_r
     assert len(seen) == count + 3 and any("footprint segment" in note for note in state.Hour_Notes)
     state.open()  # sub-tab dibuka lagi: kotak chart baru, panel dikirim ulang
     assert len(seen) == count + 5
+
+
+# ---------------------------------------------------------------------- chart bebas
+def test_free_mode_shows_candles_without_trades_and_keeps_indicators(state):
+    state.open()
+    state.set_run(state.Runs[1])  # Donchian: punya garis strategi
+    state.add("ema")
+    assert keys(state) == ["strategy", "volume", "session", "ema"] and state.Mode == states.MODE_TEST
+    assert state.set_mode("tidak ada") is None and state.set_mode(states.MODE_TEST) is None
+    assert state.set_mode(["Bebas"]) is None  # nilai dari browser yang bukan teks diabaikan
+    assert state.set_mode(states.MODE_FREE) is not None
+    assert state.Free and state.Mode == states.MODE_FREE and state.Ready and not state.Error
+    assert keys(state) == ["volume", "session", "ema"]  # indikator dibawa; garis strategi tidak
+    assert state.Total == 0 and state.Rows == [] and state.Head["kind"] == "Chart bebas"
+    assert state.Head["record"] == sim.FREE_ID and state.Notes[0] == sim.FREE_NOTE
+    assert state.Timeframe_Text == "60" and state._window == []
+    end = T0 + DAYS * 24 * HOUR
+    assert state._view[1] == end  # tanpa tanggal: tepi kanan layar adalah candle terbaru di store
+    assert state.pick("1") is None  # tidak ada tabel trade di chart bebas
+
+    assert state.set_mode(states.MODE_TEST) is not None
+    assert not state.Free and state.Total == len(PLAN) and state.Head["trade"] == "#1 LONG"
+    assert keys(state) == ["strategy", "volume", "session", "ema"]  # garis strategi catatan dipasang lagi
+    assert state.Legend[0]["problem"] == "0"
+
+
+def test_free_mode_moves_by_screen_date_and_timeframe(state):
+    state.open()
+    state.set_mode(states.MODE_FREE)
+    state.set_text("Bars_Text", "60")
+    state.go()
+    end = T0 + DAYS * 24 * HOUR
+    assert state._view == [end - 60 * HOUR, end] and state._window == []
+    assert state.step(-1) is not None and state._view == [end - 120 * HOUR, end - 60 * HOUR]
+    assert state.step(-1) is not None and state._view == [end - 180 * HOUR, end - 120 * HOUR]
+    assert state.step(1) is not None and state._view == [end - 120 * HOUR, end - 60 * HOUR]
+
+    state.set_text("Timeframe_Text", "30")  # timeframe bebas; tepi kanan layar dijaga
+    assert state.go() is not None and not state.Error
+    assert state._tf == 30 and state.Timeframe_Text == "30" and state.Head["timeframe"] == "30 menit"
+    assert state._view == [end - 60 * HOUR - 60 * 30 * MINUTE, end - 60 * HOUR]
+    state.set_text("Timeframe_Text", "")  # dikosongkan = timeframe bawaan chart bebas
+    state.go()
+    assert state._tf == 0 and state.Timeframe_Text == str(sim.FREE_TIMEFRAME)
+
+    state.set_text("Date_Text", "2024-01-05 08:00")
+    assert state.go_date() is not None and not state.Error
+    assert state._view == [T0 + 4 * 24 * HOUR, T0 + 4 * 24 * HOUR + 60 * HOUR]
+    shown = list(state._view)
+    state.set_text("Date_Text", "2026-06-01")  # di dalam holdout: ditolak, layar tetap
+    state.go_date()
+    assert "holdout" in state.Error and state._view == shown and state._window == shown
+    state.set_text("Date_Text", "besok")
+    state.go_date()
+    assert "YYYY-MM-DD" in state.Error and state._view == shown
+    state.set_text("Date_Text", "2025-03-01")  # tidak ada datanya
+    state.go_date()
+    assert "tidak ada di store" in state.Error and state._window == shown
+
+    state.set_mode(states.MODE_TEST)  # tiap mode mengingat layarnya sendiri
+    assert state._window == [] and state._tf == 0 and state.Trade_No == 1
+    state.set_mode(states.MODE_FREE)
+    assert state._window == shown and state._view == shown
+
+
+def test_free_mode_opens_days_and_drill_panels_outside_the_record(disk, state, monkeypatch, tmp_path):
+    store, runs, _records = disk
+    short = record(
+        id="T000009",
+        data_end="2024-01-03 00:00",
+        n_trades=1,
+        total_cost=2,
+        metrics={"final_equity": 10_012, "net_return_pct": 0.12},
+    )
+    trades = pd.read_parquet(next((runs / "T000001").glob("trades*.parquet"))).iloc[:1]
+    save(tmp_path, short, trades)
+    monkeypatch.setattr(stv, "read_records", lambda: [short])
+    monkeypatch.setattr(archive, "DEFAULT_RUNS_ROOT", tmp_path)
+    picked = SimpleNamespace(Selected_Days=["2024-01-08T08:00:00+08:00"])
+
+    async def other_state(self, cls):
+        return picked
+
+    monkeypatch.setattr(Sim_State, "get_state", other_state)
+    state.open()
+    asyncio.run(state.open_days())
+    assert "pindah ke chart Bebas" in state.Error  # chart pengujian terikat rentang catatan
+    state.set_mode(states.MODE_FREE)
+    events = asyncio.run(state.open_days())
+    assert events and not state.Error
+    assert state._view == [T0 + 7 * 24 * HOUR, T0 + 8 * 24 * HOUR]
+    assert state.Drill_Day and not state.Hour_Error and state.Hour_Notes  # panel per jam ikut terbuka
+    state.toggle_block("3")
+    assert not state.Minute_Error and state.Minute_Notes
+
+
+def test_free_mode_works_without_any_record_or_tracker(state, monkeypatch):
+    def broken():
+        raise stv.StrategyViewError("Tracker rusak di baris 3.")
+
+    monkeypatch.setattr(stv, "read_records", broken)
+    assert state.open() is None and state.Error == "Tracker rusak di baris 3." and not state.Ready
+    assert state.set_mode(states.MODE_FREE) is not None
+    assert not state.Error and state.Ready and keys(state) == ["volume", "session"]
+    assert state.open() is not None and not state.Error  # Muat ulang di chart bebas tidak membutuhkan tracker
+    monkeypatch.setattr(stv, "read_records", lambda: [])
+    state.set_mode(states.MODE_TEST)
+    assert "Chart Bebas tetap bisa dipakai" in state.Error and not state.Ready
+
+
+def test_tab_carries_the_mode_switch_and_the_free_screen_card():
+    text = str(sim_tab())
+    for needle in ("Bebas", "Pengujian", "Layar chart bebas", "Geser layar", "Session terakhir di layar", "Dua chart"):
+        assert needle in text

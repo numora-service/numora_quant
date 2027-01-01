@@ -308,22 +308,28 @@
 
   // Nilai tiap garis indikator di candle bawah kursor, ditulis ke elemen ber-id "<id>-v-<nomor indikator>".
   function paintOverlayValues(held, time) {
-    if (!held.overlays || !held.overlays.length) return;
-    var at = time;
-    if (at === undefined || at === null || !held.byTime[at]) {
-      at = held.candles.length ? held.candles[held.candles.length - 1].time : null;
-    }
     var texts = {};
-    held.overlays.forEach(function (line) {
-      var value = at === null ? undefined : line.values[at];
-      var shown = value === undefined ? "-" : money(value);
-      var piece = (line.name ? line.name + " " : "") + shown;
-      texts[line.group] = texts[line.group] ? texts[line.group] + "   " + piece : piece;
-    });
-    Object.keys(texts).forEach(function (group) {
-      var node = document.getElementById(held.id + "-v-" + group);
-      if (node) node.textContent = texts[group];
-    });
+    if (held.overlays && held.overlays.length) {
+      var at = time;
+      if (at === undefined || at === null || !held.byTime[at]) {
+        at = held.candles.length ? held.candles[held.candles.length - 1].time : null;
+      }
+      held.overlays.forEach(function (line) {
+        var value = at === null ? undefined : line.values[at];
+        var shown = value === undefined ? "-" : money(value);
+        var piece = (line.name ? line.name + " " : "") + shown;
+        texts[line.group] = texts[line.group] ? texts[line.group] + "   " + piece : piece;
+      });
+    }
+    // Semua kotak nilai di legenda ditulis, termasuk yang indikatornya tidak punya garis: tanpa ini angka garis
+    // yang sudah dilepas (mis. garis strategi saat pindah catatan atau pindah ke chart bebas) tertinggal di baris
+    // indikator lain yang menempati tempatnya.
+    var prefix = held.id + "-v-";
+    var nodes = document.querySelectorAll('[id^="' + prefix + '"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var text = texts[nodes[i].id.slice(prefix.length)] || "";
+      if (nodes[i].textContent !== text) nodes[i].textContent = text;
+    }
   }
 
   // ---------------------------------------------------------------- Volume Profile dan TPO (kanvas)

@@ -2,7 +2,8 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 1 Jan 2027 malam (audit gap penyelesaian pada `main` @ `8a5c7b9`, sesudah PR #66; hanya dokumen).
+Pembaruan terakhir: 1 Jan 2027 malam (chart Bebas di tab Simulasi, cabang `feat/sim-free-chart`; sebelumnya audit gap
+penyelesaian pada `main` @ `8a5c7b9`, sesudah PR #66).
 
 ## Status ringkas (audit 1 Jan 2027 malam, `main` @ `8a5c7b9`)
 
@@ -3052,6 +3053,56 @@ Satu urutan. Tiap langkah satu PR kecil, tes lulus dulu baru lanjut.
 
 Yang sengaja tidak masuk rencana: indikator baru, mode uang sungguhan, pembukaan holdout, dan pengujian strategi
 baru.
+
+## Chart Bebas di tab Simulasi (1 Jan 2027 malam)
+
+Cabang `feat/sim-free-chart`. Permintaan pemilik: "ini simulasinya kok dibatasi tanggal tertentu? aku kan mau semua
+candle" dan "harusnya dibagian simulasi, ada 1 chart yang aku bisa bebas bereksperimen, ada 1 yang diterapkan
+pengujian". Tidak ada strategi yang dijalankan, holdout tidak dibuka, hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- Saklar **Bebas | Pengujian** di atas kendali chart Simulasi. Pengujian = perilaku lama tanpa perubahan (trade
+  arsip satu catatan, di rentang data catatan itu). Bebas = candle BTCUSDT futures saja, di tanggal mana pun yang
+  sudah diunduh, tanpa catatan dan tanpa trade.
+- `sim_view.build` menerima tanda `FREE_ID`: tanpa arsip, tanpa trade, garis strategi tidak digambar. Fungsi baru
+  `_free_window` (jendela bebas yang menolak atau memotong holdout), `_newest_ms` (candle terbaru di luar holdout,
+  dicari dari nama berkas), `free_shift` (geser satu layar, melompati holdout), `date_ms`.
+- State: `Mode`, `Free`, `Ready`; panah menggeser satu layar, Cari membuka layar dari tanggal yang diisi, Tampilkan
+  menjaga tepi kanan layar. Tiap mode mengingat timeframe, jumlah candle, dan tanggalnya sendiri. Chart Bebas
+  tetap bekerja saat tidak ada catatan atau tracker tidak terbaca.
+- Kartu "Layar chart bebas" menggantikan kartu trade dan tabel trade di mode Bebas. Pesan "Tanggal itu di luar data
+  catatan ini" sekarang menyarankan chart Bebas.
+- Perbaikan kecil di `assets/numora_live_chart.js`: angka garis yang sudah dilepas (mis. garis strategi saat
+  pindah catatan atau pindah ke chart Bebas) tidak lagi tertinggal di baris legenda indikator lain.
+- Dokumen: `docs/SIMULATION_CHART.md` bagian "Dua chart: Bebas dan Pengujian", dan `docs/WORKFLOW.md` (alur
+  Research, Strategy, Backtesting: apa yang tersambung dan apa yang belum).
+
+### Pemeriksaan
+
+- 12 tes baru (7 hitungan, 5 keadaan halaman), tanpa jaringan, hanya menulis ke folder sementara. Satu tes
+  memasang store buatan yang juga berisi candle di dalam holdout dan memastikan tidak ada pembacaan yang
+  menyentuh rentang itu.
+- Dicek di browser sandbox dengan store asli: chart Bebas terbuka di 26 sampai 30 Des 2026 (candle terbaru),
+  lompat ke 10 Apr 2026 (di luar rentang catatan mana pun), geser kanan berhenti di 1 Mei 2026 lalu melompat ke 26
+  Des 2026, tanggal 1 Jul 2026 ditolak dengan pesan holdout, timeframe 45 menit dengan 200 candle, lalu pindah ke
+  Pengujian dan kembali (layar tiap mode tetap).
+
+### Yang belum atau tidak diuji
+
+- Muat otomatis saat chart digeser dengan mouse belum ada; pindah waktu lewat panah, tombol Cari, atau navigator
+  tanggal. Satu layar paling banyak 2.000 candle (untuk timeframe kecil lebih sedikit, batas lama).
+- Simbol chart Bebas tetap BTCUSDT futures; belum ada pilihan simbol atau pasar spot.
+- Belum dicek di Mac pemilik.
+
+### Keputusan dan asumsi
+
+- Chart Bebas TIDAK menjalankan aturan masuk dan keluar. Mencoba aturan di atas candle adalah pengujian strategi,
+  dan aturan proyek mewajibkan pengujian tercatat dengan biaya; itu tempatnya di halaman Backtest. Bila pemilik
+  ingin mencoba aturan langsung di chart, itu fitur terpisah yang harus menulis ke tracker (NEEDS_OWNER_DECISION).
+- Holdout tetap terkunci di chart Bebas walaupun hanya untuk dilihat, karena melihat candle holdout sebelum
+  evaluasi final sudah termasuk membukanya.
+- Mode bawaan saat tab dibuka tetap Pengujian, supaya perilaku lama tidak berubah.
 
 ## Temuan riset BTCUSDT perpetual
 

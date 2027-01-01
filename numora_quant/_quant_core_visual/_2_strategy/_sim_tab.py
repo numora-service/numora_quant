@@ -5,6 +5,10 @@ dengan ikon mata (sembunyikan), gerigi (setting), dan silang (hapus); setting ta
 chart. Chart digambar `assets/numora_live_chart.js` (pustaka yang sama dengan halaman Execution). Tombol "Setting"
 membuka dock kaca enam kartu (`_sim_settings.py`) yang tata letaknya menyalin panel setting chart tab Research.
 
+Ada dua chart, dipilih lewat saklar di atas kendali: "Pengujian" menggambar trade arsip satu catatan di rentang
+data catatan itu; "Bebas" menggambar candle saja di tanggal mana pun di luar holdout, untuk bereksperimen dengan
+indikator, skrip, dan profil.
+
 Sub-tab ini penampil: tidak ada strategi yang dijalankan dan hitungan pengujian tidak bertambah.
 """
 
@@ -17,7 +21,15 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 
 from ._parts import BORDER, _card, _note, _row, _section, _table
 from ._sim_settings import settings_bar, settings_dock
-from ._sim_states import CHART_ID, HOUR_CHART_ID, MINUTE_CHART_ID, RANGE_EVENT_ID, TOOL_RANGE, Sim_State
+from ._sim_states import (
+    CHART_ID,
+    HOUR_CHART_ID,
+    MINUTE_CHART_ID,
+    MODES,
+    RANGE_EVENT_ID,
+    TOOL_RANGE,
+    Sim_State,
+)
 
 S = Sim_State
 BG = "#131722"
@@ -46,6 +58,15 @@ GUIDE = (
     "dipasang). Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Segitiga = masuk, silang = "
     "keluar. Trade yang sedang dipilih bergaris tepi lebih terang. Harga masuk dan keluar sudah termasuk slippage; "
     "hasil bersih sudah dikurangi fee dan funding."
+)
+FREE_GUIDE = (
+    "Chart bebas: candle BTCUSDT futures yang sudah diunduh, tanpa trade. Isi timeframe dan jumlah candle lalu tekan "
+    "Tampilkan; panah menggeser satu layar ke kiri atau kanan; Cari membuka layar mulai tanggal yang diisi; tab "
+    "tanggal di tepi bawah layar membuka session pilihan. Pasang indikator, skrip, dan profil sesukamu."
+)
+MODE_GUIDE = (
+    "Bebas = bereksperimen di tanggal mana pun (tanpa trade). Pengujian = trade arsip dari catatan backtest, hanya "
+    "di rentang data catatan itu."
 )
 TABLE_GUIDE = (
     "Cara baca tabel: satu baris = satu trade yang terlihat di chart. Klik baris untuk menaruh trade itu di tengah "
@@ -83,31 +104,59 @@ def _controls() -> rx.Component:
     call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
     return rx.vstack(
         rx.flex(
-            rx.vstack(
-                rx.text("Catatan pengujian (yang arsip trade-nya tersimpan)", size="1", color_scheme="gray"),
-                rx.select(S.Runs, value=S.Run, size="1", width="100%", on_change=lambda v: S.set_run(v)),
-                spacing="1",
-                align="stretch",
-                min_width="0",
-                flex="2 1 320px",
+            rx.segmented_control.root(
+                *[rx.segmented_control.item(name, value=name) for name in MODES],
+                value=S.Mode,
+                size="1",
+                on_change=S.set_mode,
             ),
-            rx.vstack(
-                rx.text("Trade", size="1", color_scheme="gray"),
-                rx.flex(
-                    _icon_button("chevron-left", "Trade sebelumnya", S.step(-1)),
-                    rx.input(
-                        value=S.Trade_Text,
-                        aria_label="Nomor trade",
-                        size="1",
-                        width="70px",
-                        on_change=lambda v: S.set_text("Trade_Text", v),
+            rx.text(MODE_GUIDE, size="1", color_scheme="gray"),
+            align="center",
+            wrap="wrap",
+            spacing="3",
+            width="100%",
+        ),
+        rx.flex(
+            rx.cond(
+                S.Free,
+                rx.vstack(
+                    rx.text("Geser layar", size="1", color_scheme="gray"),
+                    rx.flex(
+                        _icon_button("chevron-left", "Satu layar lebih lama", S.step(-1)),
+                        _icon_button("chevron-right", "Satu layar lebih baru", S.step(1)),
+                        align="center",
+                        spacing="1",
                     ),
-                    rx.text("dari ", S.Total, size="1", color_scheme="gray", white_space="nowrap"),
-                    _icon_button("chevron-right", "Trade berikutnya", S.step(1)),
-                    align="center",
                     spacing="1",
                 ),
-                spacing="1",
+                rx.fragment(
+                    rx.vstack(
+                        rx.text("Catatan pengujian (yang arsip trade-nya tersimpan)", size="1", color_scheme="gray"),
+                        rx.select(S.Runs, value=S.Run, size="1", width="100%", on_change=lambda v: S.set_run(v)),
+                        spacing="1",
+                        align="stretch",
+                        min_width="0",
+                        flex="2 1 320px",
+                    ),
+                    rx.vstack(
+                        rx.text("Trade", size="1", color_scheme="gray"),
+                        rx.flex(
+                            _icon_button("chevron-left", "Trade sebelumnya", S.step(-1)),
+                            rx.input(
+                                value=S.Trade_Text,
+                                aria_label="Nomor trade",
+                                size="1",
+                                width="70px",
+                                on_change=lambda v: S.set_text("Trade_Text", v),
+                            ),
+                            rx.text("dari ", S.Total, size="1", color_scheme="gray", white_space="nowrap"),
+                            _icon_button("chevron-right", "Trade berikutnya", S.step(1)),
+                            align="center",
+                            spacing="1",
+                        ),
+                        spacing="1",
+                    ),
+                ),
             ),
             rx.vstack(
                 rx.text("Jumlah candle (50 sampai ", S.Bars_Max, ")", size="1", color_scheme="gray"),
@@ -128,10 +177,18 @@ def _controls() -> rx.Component:
                 size="1",
                 variant="soft",
                 on_click=S.go,
-                title="Pakai nomor trade, jumlah candle, dan timeframe",
+                title=rx.cond(
+                    S.Free, "Pakai jumlah candle dan timeframe", "Pakai nomor trade, jumlah candle, dan timeframe"
+                ),
             ),
             _text_input("Lompat ke tanggal (WITA)", "Date_Text", S.Date_Text, "150px", "2024-03-15"),
-            rx.button("Cari", size="1", variant="soft", on_click=S.go_date, title="Trade pertama sejak tanggal itu"),
+            rx.button(
+                "Cari",
+                size="1",
+                variant="soft",
+                on_click=S.go_date,
+                title=rx.cond(S.Free, "Layar dimulai dari tanggal itu", "Trade pertama sejak tanggal itu"),
+            ),
             align="end",
             wrap="wrap",
             spacing="3",
@@ -468,12 +525,30 @@ def _chart_card() -> rx.Component:
     return _card(
         "Chart simulasi",
         "chart-candlestick",
-        _note(GUIDE),
+        rx.cond(S.Free, _note(FREE_GUIDE), _note(GUIDE)),
         _controls(),
         rx.cond(S.Error != "", rx.callout(S.Error, icon="triangle-alert", color_scheme="orange", size="1")),
         _chart(),
         rx.foreach(S.Notes, _note),
-        _note(sim.NOT_A_TEST),
+        rx.cond(S.Free, rx.fragment(), _note(sim.NOT_A_TEST)),  # chart bebas: keterangannya sudah ada di `Notes`
+    )
+
+
+def _screen_card() -> rx.Component:
+    """Chart bebas: keterangan layar saja (tidak ada trade)."""
+    head = S.Head
+    return _card(
+        "Layar chart bebas",
+        "monitor",
+        _row("Simbol", head["symbol"]),
+        _row("Timeframe", head["timeframe"]),
+        _row("Rentang layar", head["window"]),
+        _row("Candle di layar", head["candles"]),
+        _note(
+            "Chart bebas tidak menjalankan strategi dan tidak menggambar trade. Aturan masuk dan keluar baru "
+            "dianggap teruji bila dijalankan di halaman Backtest, karena di sana biaya dihitung dan pengujiannya "
+            "tercatat. Holdout tetap terkunci di kedua chart."
+        ),
     )
 
 
@@ -561,6 +636,14 @@ def _usage_card() -> rx.Component:
         _note(
             "Melihat di mana strategi masuk dan keluar pada chart, di samping indikator yang kamu pilih sendiri. "
             "Dipakai untuk memeriksa apakah trade yang tercatat masuk akal, bukan untuk mencari aturan baru."
+        ),
+        _section("Dua chart"),
+        _note(
+            "Saklar di atas kendali memilih chartnya. Pengujian: trade arsip satu catatan backtest atau "
+            "walk-forward, hanya di rentang data yang dipakai catatan itu. Bebas: candle saja di tanggal mana pun "
+            "yang datanya sudah diunduh, untuk mengamati pasar dan mencoba indikator, skrip, dan profil. Indikator "
+            "yang terpasang dibawa saat pindah chart; garis strategi dan profil rentang seretan tidak. Ide dari "
+            "chart Bebas menjadi strategi setelah ditulis sebagai aturan dan dijalankan di halaman Backtest."
         ),
         _section("Cara pakai"),
         _note(
@@ -672,10 +755,14 @@ def _drill_card() -> rx.Component:
             rx.text(rx.cond(S.Drill_Day != "", S.Drill_Day, "belum dipilih"), size="2", weight="medium"),
             rx.button(
                 rx.icon("crosshair", size=14),
-                "Session trade ini",
+                rx.cond(S.Free, "Session terakhir di layar", "Session trade ini"),
                 size="1",
                 variant="soft",
-                title="Buka session yang memuat trade yang sedang tampil di chart utama",
+                title=rx.cond(
+                    S.Free,
+                    "Buka session yang memuat candle terakhir di chart utama",
+                    "Buka session yang memuat trade yang sedang tampil di chart utama",
+                ),
                 on_click=S.drill_trade,
             ),
             rx.cond(
@@ -707,7 +794,7 @@ def _drill_card() -> rx.Component:
                     ),
                     _note("Klik salah satu nomor blok untuk membuka panel per menit."),
                 ),
-                _note(sim.NOT_A_TEST),
+                rx.cond(S.Free, _note(sim.FREE_NOTE), _note(sim.NOT_A_TEST)),
                 spacing="2",
                 width="100%",
                 align="stretch",
@@ -720,9 +807,10 @@ def sim_tab() -> rx.Component:
     """Isi sub-tab Simulasi. `on_mount` memicu pembacaan catatan dan gambar pertama."""
     return rx.vstack(
         _chart_card(),
-        rx.cond(S.Total > 0, _drill_card()),
+        rx.cond(S.Ready, _drill_card()),
+        rx.cond(S.Ready & S.Free, _screen_card()),
         rx.cond(
-            S.Total > 0,
+            S.Ready & ~S.Free,
             rx.grid(
                 _trade_card(),
                 _table_card(),
