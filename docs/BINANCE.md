@@ -347,6 +347,10 @@ Profile membacanya tanpa perubahan.
   Jadi REST futures, testnet futures, dan REST spot utama **belum pernah diuji terhadap server asli**; hanya
   lewat sesi tiruan. Yang sudah diuji terhadap server asli: arsip `data.binance.vision` (futures dan spot) dan
   REST `data-api.binance.vision` (spot). Verifikasi sisanya harus dijalankan di mesin pemilik.
+  Koreksi 1 Jan 2027: dari mesin pemilik, testnet futures (Demo Trading) sudah terbukti untuk order MARKET dan
+  order stop lewat Algo Order API (sesi `tn2`, 30 sampai 31 Des 2026). REST opsi (`eapi`) dan REST funding
+  sesudah holdout belum. Rincian: `docs/PROGRESS.md` bagian "Audit gap penyelesaian" dan
+  `docs/OWNER_VERIFICATION.md`.
 - Jalur `/market` untuk WebSocket testnet futures tidak disebut di dokumentasi; alamat testnet di
   `stream_url` adalah asumsi sampai diuji di M6.
 - Arsip harian biasanya baru terbit keesokan harinya. Arsip yang belum terbit dilaporkan sebagai

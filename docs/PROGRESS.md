@@ -2,7 +2,70 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 31 Des 2026 pagi (kit skrip indikator gaya Pine untuk chart Simulasi, beserta manualnya).
+Pembaruan terakhir: 1 Jan 2027 malam (audit gap penyelesaian pada `main` @ `8a5c7b9`, sesudah PR #66; hanya dokumen).
+
+## Status ringkas (audit 1 Jan 2027 malam, `main` @ `8a5c7b9`)
+
+Semua PR sampai #66 sudah di-merge; tidak ada PR kode yang terbuka. Rinciannya, bukti, dan rencana perbaikan ada
+di bagian "Audit gap penyelesaian". Tabel "Status milestone" di bawah adalah riwayat per milestone dan sebagian
+kalimatnya ("menunggu review") sudah lewat; status terkini adalah daftar ini.
+
+Arti label: IMPLEMENTED = kode dan tes ada di `main`. TESTED_WITH_MOCK = hanya pernah diuji dengan layanan
+tiruan atau data buatan. VERIFIED_WITH_REAL_SERVICE = pernah berjalan terhadap server Binance asli atau Demo
+Trading, dengan bukti tercatat. BLOCKED = tidak bisa dikerjakan atau diuji sampai penghalangnya hilang.
+NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
+
+### IMPLEMENTED (kode + tes di `main`; 3.536 tes lulus, 1 dilewati)
+
+- Data: unduhan candle, transaksi, open interest, arsip opsi 2023, funding; riwayat unduhan per tanggal.
+- Riset: TPO, Volume Profile, Footprint, Aggression, Seasonal, tab ML (tipe candle, prediksi volatilitas,
+  kemiripan profil).
+- Strategy: daftar dan skor, Detail, Perbandingan, Metode (17 metode: 12 TERSEDIA, 1 RENCANA, 1 BUTUH DATA, 3
+  BLOCKED), Simulasi (chart lightweight, indikator, skrip gaya Pine, profil, gamma), Risk (Monte Carlo iid dan
+  blok), Portofolio (kosong sampai ada dua strategi LAYAK).
+- Backtesting & Optimization: backtest dan walk-forward lewat klik, checklist, PBO, riwayat.
+- Execution: live engine (replay, paper, demo, testnet), chart live, kotak posisi, volatilitas ML.
+- Trade Evaluation: sesi demo dan akun asli (impor berkas), snapshot satu hari per trade.
+- Risk engine pra-order (`RiskEngine.evaluate`): 12 aturan `RiskConfig`, dipakai backtest dan live engine.
+
+### TESTED_WITH_MOCK (belum pernah menyentuh layanan asli)
+
+- Order take profit di bursa (`place_take_profit`, `TAKE_PROFIT_MARKET`): tidak ada strategi yang mengisi
+  `take_profit`, jadi belum bisa terpicu di Demo Trading.
+- Order dikirim saat candle mulai (PR #46): tes memakai bursa tiruan; belum ada sesi Demo Trading sesudahnya.
+- Penolakan order, kode -2022, harga terlewati, posisi yatim, keluar karena sinyal (batal stop lalu tutup).
+- Pengumpul potret opsi (`collect_option_gex.py`): jawaban REST tiruan.
+- Funding sesudah holdout lewat REST (`forward.parquet`): jawaban REST tiruan.
+- Trade Evaluation akun asli: berkas buatan; berkas ekspor Binance sungguhan belum pernah dicoba.
+- Snapshot trade: sesi buatan; sesi Demo Trading sungguhan belum dicoba.
+
+### VERIFIED_WITH_REAL_SERVICE (bukti tercatat)
+
+- Binance Demo Trading, sesi `tn2` (30 sampai 31 Des 2026, Mac pemilik): kunci diterima, aturan simbol dari
+  bursa (step 0,0001), dua order MARKET masuk terisi, dua order stop lewat Algo Order API terpasang (status
+  `NEW`) lalu terpicu (`FINISHED`) dan menutup posisi, pencocokan posisi cocok, tanpa order ganda.
+- Stream kline dan aggTrade Demo Trading (sesi `tn1` dua jam, `tn2`), stream kline produksi (sesi paper `coba1`).
+- Arsip `data.binance.vision` dari sandbox: candle, aggTrades, open interest (2.068 hari), opsi (147 hari),
+  funding Jan 2020 sampai Apr 2026 (76 bulan, 6.936 kejadian, checksum dicek).
+- REST futures publik dari Mac pemilik (`risk_check.py`, unduhan candle).
+
+### BLOCKED
+
+- Verifikasi apa pun ke `fapi`, `eapi`, `demo-fapi` dari sandbox: HTTP 451 (dicek ulang 1 Jan 2027). Hanya bisa
+  dari Mac pemilik; panduannya di `docs/OWNER_VERIFICATION.md`.
+- Portofolio gabungan dan forward test: tidak ada strategi LAYAK; bukti baru hanya dari data sesudah 25 Des 2026.
+- Gamma exposure, VPIN, order book imbalance sebagai sinyal: datanya tidak cukup (status katalog BLOCKED).
+- Mode uang sungguhan: tidak ada di engine dan tidak dikerjakan tanpa izin eksplisit.
+
+### NEEDS_OWNER_DECISION
+
+- Lima pelaksanaan sandbox saat memeriksa halaman Backtest (PR #61): dihitung berapa (usul aturan di bagian audit).
+- Angka bawaan `RiskConfig` dan modal awal (terbuka sejak M3).
+- Apakah satu walk-forward dihitung 1 pengujian (terbuka sejak M4; sementara: ya).
+- Sesi Demo Trading baru `tn3` (+1 pengujian) untuk mengukur PR #46.
+- Komponen risiko mana yang dibangun: VaR/ES, stress test, risiko likuidasi, monitoring drift (semuanya BELUM ada).
+- Tombol batal backtest, pengujian beberapa strategi sekaligus, funding akun asli, tarikan otomatis kunci baca,
+  seret stop di chart Execution (sudah diputuskan mau, belum dibangun), galeri snapshot.
 
 ## Status milestone
 
@@ -1824,6 +1887,8 @@ Cabang `feat/execution-position-box`, di atas `main` @ `c4b1d5f`.
   browser. Hitungan dan teks label diuji otomatis.
 - Label PnL adalah PnL akun paper sesi, bukan PnL akun Binance Demo Trading.
 - Hasil lengkap sesi `tn2` belum dicatat; menunggu ringkasan akhir dan `orders.jsonl` dari pemilik.
+  Koreksi 1 Jan 2027: `orders.jsonl` sesi `tn2` sudah dibaca dari Mac pemilik; hasilnya di bagian "Audit gap
+  penyelesaian", butir 1. Kalimat di atas dibiarkan sebagai riwayat.
 - Tidak ada backtest, tidak ada catatan tracker baru. Holdout tidak dibuka.
 
 ## Risk: batang sebaran hasil akhir dan analisis area hijau merah (31 Des 2026 dini hari)
@@ -2888,6 +2953,106 @@ takeprofit dan stoplossnya". Tidak ada strategi yang dijalankan; hitungan penguj
 - Indikator dan profil (TPO, Volume Profile, Footprint) tidak dipasang di snapshot; yang digambar candle, volume,
   dan posisi.
 
+## Audit gap penyelesaian (1 Jan 2027 malam)
+
+Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang
+fitur, tanpa indikator baru, tanpa mengubah kode sebelum disetujui. Tidak ada strategi yang dijalankan, tidak ada
+order, holdout tidak dibuka. Sumber bukti: kode dan tes di `main` @ `8a5c7b9`, `research/test_tracker.jsonl`,
+dan folder `runtime/live/` serta store data di Mac pemilik yang DIBACA SAJA (tanpa perintah jaringan dari Mac).
+
+### 1. Status empat hal terhadap layanan asli
+
+| Hal | Status | Bukti |
+|---|---|---|
+| Demo Trading end-to-end | SEBAGIAN terbukti | `runtime/live/tn2/orders.jsonl` di Mac (23 baris): `intent` 2, `result` FILLED 2, `reconcile` ok 2, `stop` NEW 2, `stop_triggered` 2, `stop_filled` 2. Tracker T000024 (`tn1`) dan T000025 (`tn2`). Tidak ada sesi testnet sesudah 31 Des 2026 |
+| Stop pelindung lewat Algo Order API | TERBUKTI untuk pasang dan terpicu | `tn2`: `algo_id` 1000000350934455 dan 1000000350975010, status `NEW` lalu `FINISHED`; isi stop 48.813,30 (pemicu 48.845,60; 6,6 bps) dan 48.967,90 (pemicu 48.966,40; 0,3 bps). Kode: `binance_signed.place_stop`; tes `test_binance_signed.py` (bursa tiruan). Stop kedua tercatat selesai 6,3 jam sesudah terpasang, pada detik yang sama dengan dua baris `kejadian sudah basi (candle yang dikejar setelah sesi mati)`: cermin baru mengetahuinya saat mengejar, jadi stop bursa menutup posisi ketika proses di Mac tidak berjalan. Waktu terpicu sebenarnya di bursa tidak tercatat. BELUM terbukti: batal stop (`cancel_stop`) dan take profit |
+| Pengumpul potret opsi terkini | BELUM terbukti | `option_store.fetch_snapshot`, `collect_snapshot`; tes `test_option_store.py` baris 356 sampai 441 (jawaban tiruan). Sandbox: `eapi` HTTP 451. Mac: `option/eoh/` berakhir `2023-10-23.parquet`, 147 berkas, tidak ada potret baru |
+| Funding sesudah holdout | BELUM terbukti | `funding_store._parts` menulis bagian ini ke `forward.parquet`; `sync_service.run_funding_job` memakai REST untuk rentang sesudah holdout; tes `test_sync_service.py:555`. Sandbox: HTTP 451 (tercatat di bagian tombol unduh). Mac: folder funding hanya berisi `funding.parquet` |
+
+Hal di `tn2` yang belum tercatat sebelumnya: selisih waktu order 60,8 dan 62,9 detik (sebelum PR #46); selisih
+isian masuk +6,3 dan +2,2 bps; stop kedua baru terpasang 13,8 detik sesudah order masuk (yang pertama 0,2
+detik), sebabnya belum diketahui. Semua angka uang simulasi dan bukan bukti apa pun tentang strategi (2 trade).
+
+Temuan sampingan di Mac: `main` lokal `ahead 1, behind 3`. Commit lokal `4d13106 ok` memuat teks `git pull` yang
+terketik di docstring `bollinger` (`features/incremental/batch.py`) dan `funding.parquet` yang ditulis ulang
+(101.990 menjadi 101.988 byte). Tidak diubah; cara merapikannya ada di `docs/OWNER_VERIFICATION.md`.
+
+### 2. Matriks risk engine: spesifikasi dibanding kode dan tes
+
+Sumber spesifikasi: `docs/blueprint/03_PILAR_2_5_ROADMAP.md` (Risk Manager, Decay Detection) dan
+`docs/RISK_ENGINE.md`. Tercantum di blueprint atau katalog tidak dihitung sebagai ada; yang dihitung hanya
+fungsi yang bisa dipanggil dan punya tes.
+
+| Komponen | Sudah | Belum | Bukti |
+|---|---|---|---|
+| Aturan pra-order | Risiko per trade, batas rugi harian, drawdown, leverage total dan per simbol, jumlah posisi, trade per session, rugi beruntun, jarak stop minimum, kill switch | Angka bawaan masih asumsi | `_2_strategy/risk/engine.py`, `models.RiskConfig` (12 isian); `test_risk_engine.py` (91 fungsi tes, 132 kasus) |
+| VaR / ES | Tidak ada | Seluruhnya: historis, parametrik, Monte Carlo, ES | Tidak ada fungsi VaR atau ES di repo. Yang mirip: persentil hasil akhir dan drawdown Monte Carlo (`monte_carlo.QUANTILES`, `risk_view`), yaitu sebaran hasil SELURUH deret trade, bukan rugi satu hari pada tingkat keyakinan tertentu |
+| Stress test | Tidak ada | Seluruhnya (skenario gap, lonjakan biaya, rugi beruntun terburuk yang dipaksakan) | Tidak ada kode maupun tes |
+| Block bootstrap | Blok melingkar atas return per trade, panjang blok bawaan atau diisi; dipakai tab Risk | Bootstrap atas return harian; selang kepercayaan Sharpe atau hasil bersih | `monte_carlo.simulate(method="block")`, `default_block`; `test_monte_carlo.py` (46 fungsi tes, 129 kasus, mis. `test_block_paths_are_contiguous_circular_runs`); `risk_view.py:184` |
+| Alokasi portofolio | Sama rata, HRP, varians minimum; kontribusi risiko; kurva gabungan | Belum pernah dipakai pada strategi nyata (tab kosong: butuh dua LAYAK); tidak tersambung ke ukuran order live; Kelly tidak ada | `_3_backtest_n_optimizing/portfolio.py` (`calculate`, `select_candidates`), `portfolio_view.py`; `test_portfolio.py` (12 fungsi tes, 23 kasus) |
+| Risiko likuidasi | Hanya batas leverage | Harga likuidasi, margin pemeliharaan, jarak stop terhadap harga likuidasi | `risk/engine.py:419-420` (`max_leverage`, `symbol_leverage`; 3 tes leverage). Dinyatakan tidak dimodelkan di `docs/RISK_ENGINE.md:203`, `_3_backtest_n_optimizing/engine.py:13`, `paper.py:7` |
+| Monitoring drift | Angka deskriptif per sesi: selisih isian, jeda order, fee dibanding model | Perbandingan otomatis live dibanding backtest, uji sebaran (KS), Sharpe bergulir, alarm | `_5_evaluation/view.py::_session_execution` hanya menampilkan; tidak ada ambang atau peringatan |
+
+### 3. Lima pelaksanaan saat memeriksa halaman Backtest (PR #61)
+
+Catatan lama (bagian "Pengujian sandbox yang dibuang") TIDAK diubah. Daftar di bawah mencatat pelaksanaannya
+satu per satu; semuanya 1 Jan 2027 dini hari WITA di sandbox, `donchian_breakout` BTCUSDT futures 60 menit, data
+sampai 2024, lalu `research/` dikembalikan lewat git sehingga tracker tidak berubah.
+
+| No | Jalur | Konfigurasi | Hasil dilihat | Sama persis dengan |
+|---|---|---|---|---|
+| X1 | modul | Backtest 2024, tanpa funding | ya (263 trade, -3,73%) | - |
+| X2 | modul | Backtest 2024, funding historis | ya (263 trade, -4,40%) | - |
+| X3 | halaman | Backtest 2024, funding historis | ya | X2 |
+| X4 | modul | Walk-forward 2022 sampai 2024, grid 2x2 | ya (345 trade, +12,20%, PBO 0,34) | - |
+| X5 | halaman | Walk-forward 2022 sampai 2024, grid 2x2 | ya | X4 |
+
+Usul aturan klasifikasi (BELUM berlaku; menunggu pemilik):
+
+1. **Pengujian** = pelaksanaan pada data pasar asli yang angkanya dilihat. Dihitung, dicatat di tracker SEBELUM
+   dijalankan. Satu walk-forward tetap 1 (aturan sementara M4).
+2. **Ulangan identik** = konfigurasi, data, dan hasil sama persis dengan pelaksanaan lain. Dihitung 0, tetapi
+   dicatat. Preseden: T000013 (perintah `parity` terjalankan dua kali) dan jalan ulang untuk arsip.
+3. **Uji jalur** (memeriksa perangkat lunak) wajib memakai data buatan atau store sementara, sehingga tidak ada
+   angka strategi yang terlihat; dihitung 0. Bila terpaksa memakai data asli, ia jatuh ke butir 1.
+4. **Diagnostik** atas trade yang sudah tercatat (Monte Carlo, PBO, hitungan kemunculan sinyal) dihitung 0
+   selama tidak dipakai memilih strategi atau parameter.
+5. Pelaksanaan yang dibuang tetap dicatat di tracker dengan jenis tersendiri (usul: `discarded`) dan catatan
+   "hasil dibuang, tidak dipakai memilih apa pun", supaya hitungan tidak bergantung pada dokumen ini.
+
+Penerapan ke lima pelaksanaan di atas: X1, X2, X4 = pengujian (3); X3, X5 = ulangan identik (0). Usul: tambah 3
+ke keluarga `setup 1 jam`, total menjadi 2.649. Pilihan lain: 5 (tiap pelaksanaan dihitung, total 2.651) atau 0
+(hanya daftar ini, total tetap 2.646). Sampai dijawab, hitungan resmi tetap 2.646 dan tracker tidak disentuh.
+
+### 4. Inventaris
+
+| Butir | Status | Bukti |
+|---|---|---|
+| Tombol batal backtest | TIDAK ADA | `run_form.run` memanggil `cli.main` di bawah `_RUN_LOCK` sampai selesai; `Backtest_State` (`_states.py:240`, event latar) tidak punya event untuk menghentikan proses yang berjalan (kata "membatalkan" di halaman hanya soal pemeriksaan isian) |
+| Pengujian beberapa strategi | TIDAK ADA | Isian memuat satu `strategy` (`run_form.default_form`); argumen disusun `["--strategy", name, ...]` (`run_form.py:325`) |
+| Portofolio gabungan strategi | Kode ADA, belum pernah terpakai | `portfolio.calculate` + tab Portofolio; kosong karena `select_candidates` mensyaratkan dua strategi LAYAK dan belum ada satu pun |
+| Integrasi UI modul ML M5 | SEBAGIAN | Rezim HMM dan batas conformal tampil sebagai teks di Execution (`_4_execution_n_paper_trade/index.py:447-455`, lewat `ml_view.py` yang membaca berkas perkiraan). `baselines.py`, `evaluation.py`, `report.py` (penilaian model, T000007 sampai T000011) hanya lewat `scripts/ml_evaluate.py`; dari `analytics/ml`, halaman hanya mengimpor `profile_similarity` |
+| Validasi isi dataset | SEBAGIAN | Riwayat unduhan menilai hari "ada" dari nama berkas dan ukuran saja (`data_coverage.present_days`); berkas kosong atau terpotong tetap terhitung ada. Pemeriksaan isi hanya ada saat menulis (`funding_store._validate`, `metrics_store` baris 99 sampai 107 dan 219) dan untuk candle lewat skrip (`sync_cli.check_store`, `scripts/check_parquet_gaps.py`); transaksi, open interest, dan opsi tidak punya pemeriksaan isi sesudah tersimpan |
+| Funding downloader inkremental | TIDAK ADA | `run_funding_job` mengunduh ulang semua bulan tiap klik (76 bulan, 117 detik terukur) karena `sync_funding` tidak tahu bulan mana yang sudah lengkap |
+
+### 5. Rencana perbaikan prioritas (USULAN, menunggu persetujuan; belum ada kode yang diubah)
+
+Satu urutan. Tiap langkah satu PR kecil, tes lulus dulu baru lanjut.
+
+| Urut | Pekerjaan | File dan fungsi | Tes | Kriteria selesai |
+|---|---|---|---|---|
+| 0 | Pemilik menjalankan `docs/OWNER_VERIFICATION.md` bagian 1 dan 2 (tanpa kode) | - | - | `forward.parquet` ada dengan 18 kejadian; satu potret opsi tersimpan; hasilnya dicatat di sini |
+| 1 | Aturan klasifikasi pengujian dan catatan X1 sampai X5 | `tracker.py` (jenis catatan baru), `strategy_view` (jenis itu tidak ikut peringkat) | `test_walkforward_tracker.py`, `test_strategy_view.py` | Total tracker sama dengan angka yang dipilih pemilik; catatan lama tidak berubah satu byte pun; aturan tertulis di `AGENTS.md` |
+| 2 | Take profit bisa diuji di Demo Trading | `strategies/reference.py`: parameter baru `tp_mult` pada `random_entry` dengan bawaan 0 (mati), sehingga hasil lama tidak berubah | `test_strategies.py` (bawaan = keluaran lama persis; `tp_mult` > 0 mengisi `take_profit` di sisi untung), `test_exchange_mirror.py` sudah ada | Sesi Demo Trading pemilik menunjukkan baris take profit berstatus `NEW` di `orders.jsonl` |
+| 3 | Funding inkremental | `funding_store.sync_funding` (lewati bulan arsip yang kejadiannya sudah lengkap), `sync_service.run_funding_job` | `test_sync_service.py`, tes funding store | Klik kedua "Funding" tidak mengunduh bulan sebelum holdout; hanya rentang sesudah holdout yang diminta lagi; selesai di bawah 10 detik dengan bursa tiruan; holdout tetap tidak dibuka |
+| 4 | Validasi isi dataset di riwayat unduhan | `data_coverage.py`: pemeriksaan isi per berkas (jumlah baris, waktu di dalam harinya, urut, tanpa ganda, kolom wajib tidak kosong), hasil disimpan ke parquet indeks supaya tidak dihitung ulang | `test_data_coverage.py` | Berkas kosong, terpotong, atau salah hari tampil sebagai "rusak", bukan "ada"; membuka kartu kedua kalinya tidak membaca ulang berkas yang tidak berubah |
+| 5 | Tombol batal backtest | `run_form.run` (tanda batal), `walkforward.py` dan `runner.py` (periksa tanda di antara lipatan dan kombinasi grid), `Backtest_State` | `test_run_form.py`, `test_backtest_state.py` | Batal berhenti paling lama satu lipatan; tidak ada arsip setengah jadi; nasib catatan tracker mengikuti aturan langkah 1 |
+| 6 | Risiko yang belum ada, sesuai pilihan pemilik: VaR/ES historis dan stress test atas kurva modal arsip; jarak stop terhadap harga likuidasi di `RiskEngine`; monitoring drift live dibanding backtest di Trade Evaluation | modul baru di `_3_backtest_n_optimizing` (VaR/ES, stress), `risk/engine.py`, `_5_evaluation/report.py` | tes baru per modul, angka dicek terhadap hitungan tangan | Tiap angka punya panduan baca dan batasan di layar; tidak dipakai memilih strategi; rumus margin dicek ke dokumentasi Binance lebih dulu |
+| 7 | Pengujian beberapa strategi dan penilaian model ML di UI | `run_form.py`, halaman Backtest; kartu baca-saja dari catatan `model_eval` | `test_run_form.py` | Tiap strategi tetap satu catatan tracker dan satu pra-registrasi; hitungan bertambah sebanyak strategi yang dipilih |
+
+Yang sengaja tidak masuk rencana: indikator baru, mode uang sungguhan, pembukaan holdout, dan pengujian strategi
+baru.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3021,6 +3186,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Snapshot trade di Trade Evaluation (1 Jan 2027 malam): hanya tampilan atas trade yang sudah terjadi. Tidak ada
   strategi yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka: candle store untuk akun asli dibaca lewat
   pemeriksaan holdout yang sama dengan chart Simulasi, sehingga hari di dalam holdout ditolak.
+- Audit gap penyelesaian (1 Jan 2027 malam): hanya membaca kode, tes, tracker, dan berkas sesi di Mac pemilik.
+  Tidak ada strategi yang dijalankan, tidak ada order, tidak ada perintah jaringan dari Mac. Hitungan tetap 2.646
+  (25 catatan). Holdout tidak dibuka; berkas funding di Mac hanya dilihat nama dan ukurannya. Lima pelaksanaan
+  PR #61 kini didaftar satu per satu (X1 sampai X5) beserta usul aturan klasifikasi; tracker belum disentuh.
 
 ## Keputusan
 
@@ -3144,6 +3313,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - M6 bagian 2 dan 3: belum ada user data stream; order dikirim sekitar satu candle dasar setelah sinyal dan
   order stop terpicu baru dikenali saat pencocokan berikutnya. Take profit tidak dipasang di bursa.
   `orders.jsonl` tidak dirotasi. Belum pernah diuji ke server Binance, termasuk Algo Order API di Demo Trading.
+  Koreksi 1 Jan 2027 (butir di atas dibiarkan sebagai riwayat): order masuk dan order stop lewat Algo Order API
+  SUDAH terbukti di Demo Trading (sesi `tn2`). Pengiriman order saat candle mulai (PR #46) dan take profit di
+  bursa sudah dibangun tetapi baru diuji dengan bursa tiruan. User data stream tetap belum ada.
 
 ## Langkah berikutnya
 
@@ -3422,3 +3594,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 49. Snapshot trade (1 Jan 2027): pemilik me-merge PR ini, menarik `main`, membuka Trade Evaluation, lalu mengklik
    beberapa baris di tabel trade sesi Demo Trading. Yang perlu dilaporkan: apakah satu chart yang berganti sudah
    cukup atau ingin galeri satu chart per trade, dan apakah stop yang digeser perlu digambar sebagai garis.
+50. Audit gap (1 Jan 2027 malam): pemilik (a) menjalankan `docs/OWNER_VERIFICATION.md` bagian 1 dan 2 dan mengirim
+   keluarannya; (b) memilih hitungan untuk X1 sampai X5 (usul 3, pilihan lain 5 atau 0) dan menyetujui atau
+   mengubah aturan klasifikasi; (c) menyetujui, mengubah urutan, atau mencoret langkah di "Rencana perbaikan
+   prioritas"; (d) memutuskan sesi `tn3` (+1 pengujian). Kode tidak diubah sebelum (c) dijawab.
