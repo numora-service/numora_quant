@@ -2983,6 +2983,36 @@ Laporan pemilik: tombol Jalankan di tab ML (Gaussian Mixture) berhenti dengan
 - Tes: +2 (GMM harian dan intraday dengan berkas tahunan serta cache lama yang tercemar; prediksi volatilitas).
 - Belum dicek di Mac pemilik. Tidak ada pengujian strategi, holdout tidak dibuka, tidak ada order.
 
+## Tombol "Pantau pasar live" di halaman Execution (1 Jan 2027 malam)
+
+Keluhan pemilik: tidak bisa melihat pasar live saat ini, dan pilihan sesi hanya berisi `tn1`, `tn2`, `coba1`,
+`demo` yang tidak jelas artinya. Sebabnya: halaman Execution hanya menampilkan sesi yang dijalankan dari
+terminal, dan tidak ada sesi yang sedang berjalan. Sesi-sesi itu sisa uji 30-31 Des dan sudah berhenti.
+
+Yang dibuat:
+
+- Mode `watch` di `scripts/run_live.py` (`_run_watch` di `cli.py`): mesin paper yang sama, dengan strategi
+  kosong (`pantau_pasar`, sinyal selalu nol). Sesi bawaan `pasar`, candle 1 menit, riwayat 3 hari, data publik
+  tanpa kunci. Tidak ada posisi dan tidak ada order. Catatannya ditulis ke
+  `runtime/live/pasar/watch_tracker.jsonl`, BUKAN ke test tracker proyek, sehingga hitungan pengujian tetap
+  2.646. `--strategy` dan `--tf` kini opsional di parser dan tetap diwajibkan untuk mode lain.
+- `watch.py`: mulai, keadaan, dan berhenti proses pantau (pid dan log di `runtime/watch/`).
+- Halaman Execution: tombol "Pantau pasar live" / "Hentikan pantau", catatan di bawah tombol (sedang mulai,
+  gagal beserta alasannya, dihentikan), lencana "Pantau pasar: tanpa strategi, tanpa order", dan baris
+  penjelasan di kartu "Tentang halaman ini".
+
+Tes: 8 kasus mode watch di `test_live_cli.py`, 6 di `test_watch.py` (proses sungguhan berupa skrip Python
+kecil), 6 di `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_watch.py`.
+
+Dicoba di browser (sandbox): tombol ditekan dengan perintah asli, Binance menolak (HTTP 451) dan alasannya
+tampil di bawah tombol; tombol ditekan dengan candle buatan sebagai pengganti Binance, sesi `pasar` terpilih
+sendiri, chart bergerak, lalu "Hentikan pantau" menghentikan prosesnya.
+
+BELUM teruji: terhadap server Binance asli, dan di Mac pemilik. Kartu akun di sesi pantau masih menampilkan
+akun tiruan yang tidak terpakai.
+
+Tidak ada pengujian strategi baru, holdout tidak dibuka, tidak ada order, tidak ada API key.
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang

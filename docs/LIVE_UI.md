@@ -19,8 +19,31 @@ itu sekali per detik dan menggambar:
 - aturan risiko mana yang sedang memblokir order,
 - kesehatan sesi: masih jalan, diam, atau sudah berhenti.
 
-Halaman ini PENAMPIL. Ia tidak memulai atau menghentikan sesi dan tidak mengirim order. Satu-satunya yang
-ditulisnya adalah file `KILL` (tombol darurat).
+Halaman ini PENAMPIL. Ia tidak memulai atau menghentikan sesi strategi (paper, testnet) dan tidak mengirim
+order. Yang bisa dilakukannya hanya dua: menulis file `KILL` (tombol darurat), dan memulai atau menghentikan
+proses "Pantau pasar live" (di bawah), yang hanya menampilkan pasar.
+
+## Pantau pasar live (tombol)
+
+Tombol hijau **Pantau pasar live** di sebelah pilihan sesi. Satu klik, tanpa terminal.
+
+| | |
+|---|---|
+| Apa itu | Proses kecil yang menyambung ke data publik Binance (BTCUSDT futures, tanpa API key) dan menulis sesi bernama `pasar`. Halaman langsung memilih sesi itu begitu candle pertamanya masuk |
+| Gunanya | Melihat pasar SAAT INI di chart Execution: candle 1 menit yang sedang berjalan, Volume Profile, TPO, volume delta, dan Footprint. Timeframe chart bebas diatur dalam menit di setting chart |
+| Cara baca | Lencana "Berjalan" = data masih masuk. Lencana "Pantau pasar: tanpa strategi, tanpa order" = ini bukan sesi strategi. Kartu akun menampilkan akun tiruan yang tidak pernah dipakai (ekuitas tetap, tanpa posisi); abaikan |
+| Batasan | Tidak ada strategi, posisi, atau order, dan BUKAN pengujian: tidak dicatat di test tracker proyek (catatannya di `runtime/live/pasar/watch_tracker.jsonl`). Riwayat hanya 3 hari terakhir dan diunduh ulang tiap tombol ditekan (beberapa detik). Footprint baru terisi sejak tombol ditekan. Butuh internet ke Binance; bila ditolak atau putus sebelum mulai, alasannya tampil di bawah tombol. Proses berhenti bila tombol **Hentikan pantau** ditekan atau komputer mati; menutup tab browser atau menghentikan `reflex run` TIDAK menghentikannya |
+
+Cara kerjanya: tombol menjalankan perintah yang sama dengan yang bisa diketik sendiri,
+
+```bash
+python scripts/run_live.py --mode watch
+```
+
+sebagai proses terpisah. Nomor proses dan keluarannya disimpan di `runtime/watch/pasar.pid` dan
+`runtime/watch/pasar.log`. Kodenya: `_4_execution_n_paper_trade/watch.py` (mulai, keadaan, berhenti) dan
+`_run_watch` di `cli.py`. Sesi strategi (`coba1`, `tn1`, `tn2`, `demo`, dan lainnya) tidak pernah disentuh;
+folder `pasar` hanya dihapus bila memang folder pantau (punya `watch_tracker.jsonl`) dan prosesnya sudah mati.
 
 ## Cara mencoba
 
@@ -274,6 +297,9 @@ punya arti apa pun tentang strategi.
 
 ## Batasan
 
+- Tombol "Pantau pasar live" belum pernah dijalankan terhadap server Binance asli dari lingkungan pembuatnya
+  (Binance menolak lokasi itu, HTTP 451). Yang teruji: mesin pantau dengan koneksi tiruan, dan tombol mulai
+  serta berhenti di browser dengan candle buatan. Uji pertama ke Binance dilakukan pemilik.
 - Timeframe chart yang bukan kelipatan timeframe sesi butuh `base.jsonl`. Sesi lama yang belum punya file itu
   hanya bisa ditampilkan pada timeframe sesi dan kelipatannya sampai dilanjutkan dengan `--resume` (sesi demo
   tidak bisa dilanjutkan; mulai demo baru).

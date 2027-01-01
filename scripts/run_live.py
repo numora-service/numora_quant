@@ -24,6 +24,10 @@ dibaca dari environment variable. Cara pakai (dari root repo); angka aturan burs
     python scripts/run_live.py --mode testnet --session tn1 --strategy donchian_breakout --tf 15 \\
         --max-minutes 120 --hypothesis "..."
 
+    # 5. Pantau pasar: hanya menampilkan pasar saat ini di halaman Execution. Tanpa strategi, tanpa order,
+    #    tanpa kunci, bukan pengujian. Sama dengan tombol "Pantau pasar live".
+    python scripts/run_live.py --mode watch
+
 Penjelasan argumen: `python scripts/run_live.py --help`. Logikanya ada di
 `numora_quant/_quant_core_calculation/_4_execution_n_paper_trade/cli.py`. Cara membaca hasil: `docs/LIVE_ENGINE.md`.
 """

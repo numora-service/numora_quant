@@ -1,6 +1,7 @@
 """Halaman Execution: chart live sesi paper (TradingView Lightweight Charts) beserta status akun dan risiko.
 
-Halaman ini penampil. Sesi dijalankan `scripts/run_live.py` di terminal; lihat `docs/LIVE_UI.md`.
+Halaman ini penampil. Tombol "Pantau pasar live" memulai sesi yang hanya menampilkan pasar saat ini (tanpa
+strategi, tanpa order). Sesi paper dan testnet dijalankan `scripts/run_live.py` di terminal; lihat `docs/LIVE_UI.md`.
 """
 
 import reflex as rx
@@ -11,7 +12,7 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_v
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 
-from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, INDICATOR_TABS, TABLE_TABS, Execution_State
+from ._states import CHART_ID, FOOTPRINT_VISIBLE_BARS, INDICATOR_TABS, TABLE_TABS, WATCH_SESSION, Execution_State
 
 S = Execution_State
 BG = "#131722"
@@ -85,6 +86,45 @@ def _health_badge() -> rx.Component:
 
 
 # ---------------------------------------------------------------------- baris atas dan chart
+def _watch_button() -> rx.Component:
+    """Satu klik untuk melihat pasar saat ini. Tidak ada strategi dan tidak ada order di sesi ini."""
+    return rx.cond(
+        S.Watch_Running,
+        rx.button(
+            rx.icon("square", size=13),
+            "Hentikan pantau",
+            size="1",
+            variant="soft",
+            color_scheme="orange",
+            title="Hentikan proses pantau pasar. Sesi lain tidak disentuh.",
+            on_click=S.stop_watch,
+        ),
+        rx.button(
+            rx.icon("radio", size=13),
+            "Pantau pasar live",
+            size="1",
+            variant="solid",
+            color_scheme="green",
+            title="Tampilkan candle dan transaksi BTCUSDT futures yang sedang berjalan. Data publik Binance; tanpa "
+            "strategi, tanpa posisi, tanpa order, dan tidak dihitung sebagai pengujian.",
+            on_click=S.start_watch,
+        ),
+    )
+
+
+def _watch_note() -> rx.Component:
+    return rx.cond(
+        S.Watch_Note != "",
+        rx.callout(
+            S.Watch_Note,
+            icon="info",
+            color_scheme=rx.cond(S.Watch_Starting, "green", "gray"),
+            size="1",
+            width="100%",
+        ),
+    )
+
+
 def _toolbar() -> rx.Component:
     return rx.flex(
         rx.flex(
@@ -103,14 +143,17 @@ def _toolbar() -> rx.Component:
                 title="Baca ulang daftar sesi",
                 on_click=S.rescan,
             ),
+            _watch_button(),
             align="center",
             spacing="2",
+            wrap="wrap",
         ),
         rx.cond(
             S.Has_View,
             rx.flex(
                 _health_badge(),
                 rx.cond(S.Synthetic, _badge("Candle BUATAN (demo), bukan data pasar", "orange")),
+                rx.cond(S.Session == WATCH_SESSION, _badge("Pantau pasar: tanpa strategi, tanpa order", "green")),
                 rx.cond(
                     S.Account["testnet"] == "1",
                     _badge("Testnet: order uang mainan ke Binance Demo Trading", "amber"),
@@ -654,6 +697,17 @@ def _usage() -> rx.Component:
                 ),
             ),
             line(
+                "Pantau pasar live",
+                _note(
+                    "Apa: tombol di baris atas yang menampilkan candle dan transaksi BTCUSDT futures yang sedang "
+                    "berjalan (sesi bernama 'pasar'). Guna: melihat pasar saat ini dengan Volume Profile, TPO, "
+                    "volume delta, dan Footprint tanpa mengetik perintah. Cara baca: sama dengan sesi lain; kartu "
+                    "Akun tidak berubah karena tidak ada posisi. Batasan: tanpa strategi, tanpa posisi, tanpa order, "
+                    "bukan pengujian; riwayat 3 hari terakhir diunduh ulang tiap mulai, dan Footprint baru terisi "
+                    "sejak tombol ditekan. Butuh internet ke Binance (data publik, tanpa API key)."
+                ),
+            ),
+            line(
                 "Kegunaan",
                 _note(
                     "Melihat candle yang sedang berjalan, di mana engine masuk dan keluar, letak stop, keadaan "
@@ -760,6 +814,7 @@ def index() -> rx.Component:
         # Denyut satu detik: memicu pembacaan ulang folder sesi. Tidak terlihat.
         rx.box(rx.moment(interval=1000, on_change=Execution_State.tick), display="none"),
         _toolbar(),
+        _watch_note(),
         rx.cond(
             S.Error != "", rx.callout(S.Error, icon="triangle-alert", color_scheme="orange", size="1", width="100%")
         ),
