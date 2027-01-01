@@ -2,7 +2,7 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 1 Jan 2027 malam (hasil uji pemilik: funding sesudah holdout terbukti lewat REST; PR #67 sudah di-merge).
+Pembaruan terakhir: 1 Jan 2027 malam (hasil uji pemilik: funding sesudah holdout dan pengumpul potret opsi terbukti terhadap layanan asli).
 
 ## Status ringkas (audit 1 Jan 2027 malam, `main` @ `8a5c7b9`)
 
@@ -35,6 +35,8 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - Order dikirim saat candle mulai (PR #46): tes memakai bursa tiruan; belum ada sesi Demo Trading sesudahnya.
 - Penolakan order, kode -2022, harga terlewati, posisi yatim, keluar karena sinyal (batal stop lalu tutup).
 - Pengumpul potret opsi (`collect_option_gex.py`): jawaban REST tiruan.
+  Pembaruan 1 Jan 2027, 21.18 WITA: satu potret sudah terbukti di Mac pemilik (lihat VERIFIED). Yang masih
+  hanya tiruan: mode berulang `--every` dan tampilan potret baru itu di chart Simulasi.
 - Funding sesudah holdout lewat REST (`forward.parquet`): jawaban REST tiruan.
   Pembaruan 1 Jan 2027, 21.14 WITA: sudah terbukti lewat skrip di Mac pemilik (lihat VERIFIED). Yang masih
   hanya tiruan: tombol Funding di tab Data (`run_funding_job`) untuk rentang sesudah holdout.
@@ -52,6 +54,8 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - REST futures publik dari Mac pemilik (`risk_check.py`, unduhan candle).
 - Funding sesudah holdout (1 Jan 2027, 21.14 WITA, Mac pemilik): `sync_funding.py --source rest` untuk 26 sampai
   31 Des 2026 menulis `forward.parquet` berisi 18 kejadian tanpa lubang.
+- Pengumpul potret opsi (1 Jan 2027, 21.18 WITA, Mac pemilik): `collect_option_gex.py` menyimpan satu potret REST
+  `eapi` (560 kontrak) ke `option/eoh/2027-01-01.parquet` dan `option/gex_1h/2027-01-01.parquet`.
 
 ### BLOCKED
 
@@ -2986,14 +2990,22 @@ Hasil uji pemilik (`docs/OWNER_VERIFICATION.md`), dicatat sesudah tabel di atas 
 - **Bagian 1, funding sesudah holdout: LULUS** (1 Jan 2027, 21.14 WITA, Mac pemilik, tanpa kunci). Perintah:
   `python scripts/sync_funding.py --start 2026-12-26 --end 2026-12-31 --source rest`. Keluaran: `count` 18 (3
   kejadian per hari x 6 hari), `dugaan_lubang_ms` kosong. Berkas `forward.parquet` (2.852 byte) muncul di folder
-  funding; ukuran `funding.parquet` tetap 101.988 byte. Rentangnya seluruhnya sesudah holdout, jadi holdout tidak
+  funding; `funding.parquet` tidak ditulis perintah ini (jam ubahnya 21.05, sebelum perintah). Rentangnya seluruhnya sesudah holdout, jadi holdout tidak
   dibuka. Ini data, bukan pengujian strategi: hitungan tetap 2.646. Deskripsi enam hari itu (bukan sinyal, bukan
   klaim): rata-rata 0,0056% per 8 jam, 17 dari 18 kejadian positif, terbesar 0,01%.
   Yang terbukti: jalur `funding_store._rest` dan pemisahan berkas `_parts`. Yang belum: tombol Funding di tab
   Data (`run_funding_job`) untuk rentang yang sama.
-- **Bagian 2, pengumpul potret opsi: belum dijalankan.** Folder `option/eoh/` di Mac masih berakhir 2023-10-23.
-- Commit lokal `ok` di Mac masih ada (sesudah `git pull` nomornya menjadi `bd8f9d8`, `ahead 1`, belum di-push)
-  dan masih memuat salah ketik di `batch.py`.
+- **Bagian 2, pengumpul potret opsi: LULUS** (1 Jan 2027, 21.18 WITA, Mac pemilik, tanpa kunci). Perintah:
+  `python scripts/collect_option_gex.py`. Keluaran: `2027-01-01 21.18 WITA | 560 kontrak | net GEX +0.41 juta |
+  total GEX 31.10 juta USDT per 1% | call wall 51,000 | put wall 48,000`. Berkas baru:
+  `option/eoh/2027-01-01.parquet` (39.038 byte) dan `option/gex_1h/2027-01-01.parquet` (6.852 byte); sebelumnya
+  folder itu berakhir di 2023-10-23. Yang terbukti: `option_store.fetch_snapshot` terhadap REST `eapi` asli dan
+  `append_snapshot`. Yang belum: mode berulang `--every` dan tampilan potret ini di chart Simulasi. Satu potret
+  bukan riwayat: gamma tetap hanya untuk dilihat dan tetap BLOCKED sebagai sinyal.
+- Commit lokal `ok` di Mac sudah dibuang pemilik (`git reset --hard origin/main`, 21.18 WITA): `git status -sb`
+  menampilkan `## main...origin/main` dan `funding.parquet` kembali ke versi GitHub (101.990 byte). Salah ketik
+  di `batch.py` tidak pernah sampai ke GitHub.
+- Sisa `docs/OWNER_VERIFICATION.md`: bagian 3 (sesi Demo Trading `tn3`, +1 pengujian) menunggu keputusan pemilik.
 
 ### 2. Matriks risk engine: spesifikasi dibanding kode dan tes
 
@@ -3616,3 +3628,4 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    keluarannya; (b) memilih hitungan untuk X1 sampai X5 (usul 3, pilihan lain 5 atau 0) dan menyetujui atau
    mengubah aturan klasifikasi; (c) menyetujui, mengubah urutan, atau mencoret langkah di "Rencana perbaikan
    prioritas"; (d) memutuskan sesi `tn3` (+1 pengujian). Kode tidak diubah sebelum (c) dijawab.
+   Pembaruan 1 Jan 2027, 21.19 WITA: (a) selesai, keduanya lulus. (b), (c), (d) masih menunggu.

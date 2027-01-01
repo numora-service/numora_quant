@@ -59,6 +59,9 @@ Yang dilaporkan: seluruh keluaran kedua perintah.
 Status sekarang: BELUM terbukti. Folder `option/eoh/` di Mac berakhir di 23 Okt 2023, jadi pengumpul belum
 pernah menulis potret.
 
+Hasil 1 Jan 2027, 21.18 WITA: LULUS. Satu potret (560 kontrak) tersimpan di `option/eoh/2027-01-01.parquet`.
+Tidak perlu diulang; untuk mengumpulkan riwayat pakai `--every` (lihat keterangan di dalam skrip).
+
 ```bash
 python scripts/collect_option_gex.py
 ls numora_quant/_quant_core_calculation/_1_data_n_research/_offline_data/BTCUSDT/option/eoh/ | tail -3
