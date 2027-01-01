@@ -1,14 +1,19 @@
-"""Riwayat unduhan: tanggal mana yang berkasnya sudah ada di disk dan mana yang belum.
+"""Riwayat unduhan: tanggal mana yang datanya sudah ada di disk dan mana yang belum.
 
-Tiga data dihitung dengan cara yang sama karena ketiganya disimpan satu berkas Parquet per hari UTC:
+Empat data disimpan satu berkas Parquet per hari UTC, jadi dihitung dari nama berkas saja (tidak ada berkas yang
+dibuka, cepat walau berkasnya ribuan):
 
 - `klines`       candle 1 menit      `<data_dir>/<SIMBOL>/<pasar>/1m/YYYY-MM-DD.parquet`
 - `aggTrades`    transaksi           `<data_dir>/<SIMBOL>/<pasar>/aggtrades/YYYY-MM-DD.parquet`
 - `openInterest` open interest       `<data_dir>/<SIMBOL>/futures/metrics/YYYY-MM-DD.parquet`
+- `optionGex`    gamma opsi          `<data_dir>/<SIMBOL>/option/eoh/YYYY-MM-DD.parquet` (arsip berhenti 23 Okt 2023)
 
-Yang dihitung hanya ADA atau TIDAKNYA berkas per tanggal, dari nama berkas saja (tidak ada berkas yang dibuka),
-jadi cepat walau berkasnya ribuan. Berkas yang ada belum tentu lengkap isinya: kelengkapan isi diperiksa saat
-mengunduh (laporan kualitas candle, hitungan potret open interest).
+Funding lain sendiri: seluruh riwayatnya ada di satu berkas kecil (`futures/funding/funding.parquet`, dan
+`forward.parquet` untuk masa sesudah holdout), jadi harinya dibaca dari kolom `funding_time`. Berkas
+`holdout.parquet` tidak pernah dibuka di sini.
+
+Data yang ada belum tentu lengkap isinya: kelengkapan isi diperiksa saat mengunduh (laporan kualitas candle,
+hitungan potret open interest, dugaan lubang funding).
 
 Modul ini murni: tanpa Reflex dan tanpa FastAPI.
 """
@@ -26,6 +31,7 @@ import pandas as pd
 from ..._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT
 from .kline_store import kline_folder
 from .metrics_store import metrics_folder
+from .option_store import ARCHIVE_END_MS, option_folder
 from .trade_store import trade_folder
 
 DAY_MS = 86_400_000
@@ -42,29 +48,42 @@ class Dataset:
         label: Nama untuk ditampilkan.
         markets: Pasar yang punya data ini.
         locked: True bila unduhannya menolak rentang holdout (aturan `io/metrics_store`).
+        last_day: Hari terakhir yang mungkin ada (nomor hari sejak 1970), untuk arsip yang sudah berhenti terbit.
+            None berarti masih terbit tiap hari, jadi jendelanya sampai kemarin UTC.
     """
 
     key: str
     label: str
     markets: tuple[str, ...]
     locked: bool = False
+    last_day: int | None = None
 
+
+FUNDING_FILES = ("funding.parquet", "forward.parquet")  # `holdout.parquet` sengaja tidak ada di sini
 
 DATASETS: dict[str, Dataset] = {
     "klines": Dataset("klines", "Candle 1 menit", ("futures", "spot")),
     "aggTrades": Dataset("aggTrades", "Transaksi (aggTrades)", ("futures", "spot")),
     "openInterest": Dataset("openInterest", "Open interest (5 menit)", ("futures",), locked=True),
+    "optionGex": Dataset(
+        "optionGex", "Gamma opsi (arsip 2023)", ("futures",), locked=True, last_day=ARCHIVE_END_MS // DAY_MS - 1
+    ),
+    "funding": Dataset("funding", "Funding", ("futures",), locked=True),
 }
 
 
 def dataset_folder(data_dir: Path | str, symbol: str, derivative: str, key: str) -> Path:
-    """Folder berkas harian satu jenis data."""
+    """Folder berkas satu jenis data (harian, kecuali funding yang satu berkas)."""
     if key == "klines":
         return kline_folder(data_dir, symbol, derivative, "1m")
     if key == "aggTrades":
         return trade_folder(data_dir, symbol, derivative)
     if key == "openInterest":
         return metrics_folder(data_dir, symbol)
+    if key == "optionGex":
+        return option_folder(data_dir, symbol, "eoh")
+    if key == "funding":
+        return kline_folder(data_dir, symbol, "futures", "funding")
     raise ValueError(f"Jenis data harus salah satu dari {tuple(DATASETS)}.")
 
 
@@ -88,6 +107,26 @@ def present_days(folder: Path | str) -> tuple[list[int], int]:
         except ValueError:
             continue
         days.add(int(stamp.value // 1_000_000 // DAY_MS))
+        size += path.stat().st_size
+    return sorted(days), size
+
+
+def funding_days(folder: Path | str) -> tuple[list[int], int]:
+    """Hari UTC yang punya kejadian funding (dari `FUNDING_FILES`) dan jumlah ukuran berkasnya dalam byte.
+
+    Berkas yang tidak bisa dibaca atau tanpa kolom `funding_time` dilewati, supaya kartu riwayat tetap tampil.
+    """
+    days: set[int] = set()
+    size = 0
+    for name in FUNDING_FILES:
+        path = Path(folder) / name
+        if not path.is_file():
+            continue
+        try:
+            stamps = pd.read_parquet(path, columns=["funding_time"])["funding_time"]
+        except Exception:
+            continue
+        days.update(int(day) for day in (stamps.astype("int64") // DAY_MS).unique())
         size += path.stat().st_size
     return sorted(days), size
 
@@ -164,7 +203,8 @@ def coverage(
 ) -> dict[str, Any]:
     """Ringkasan ketersediaan satu jenis data, dari berkas pertama sampai kemarin (UTC).
 
-    Jendela berakhir kemarin karena arsip harian Binance Vision baru terbit sehari sesudahnya.
+    Jendela berakhir kemarin karena arsip harian Binance Vision baru terbit sehari sesudahnya. Arsip yang sudah
+    berhenti terbit (`Dataset.last_day`, yaitu gamma opsi) jendelanya berakhir di hari terakhir arsip itu.
 
     Returns:
         `available` (False bila pasar ini tidak punya data tersebut), `first`, `last`, `until` (tanggal), `days`
@@ -194,9 +234,13 @@ def coverage(
     }
     if not out["available"]:
         return out
-    days, size = present_days(dataset_folder(data_dir, symbol, derivative, key))
+    folder = dataset_folder(data_dir, symbol, derivative, key)
+    days, size = funding_days(folder) if key == "funding" else present_days(folder)
     stamp = int(time.time() * 1000) if now_ms is None else now_ms
     until = stamp // DAY_MS - 1  # kemarin UTC
+    if dataset.last_day is not None:
+        until = min(until, dataset.last_day)
+        days = [day for day in days if day <= until]
     out["until"] = _date(until)
     if not days:
         return out
@@ -231,8 +275,18 @@ def coverage_all(
     *,
     now_ms: int | None = None,
 ) -> list[dict[str, Any]]:
-    """`coverage` untuk ketiga jenis data, urut seperti `DATASETS`."""
+    """`coverage` untuk semua jenis data, urut seperti `DATASETS`."""
     return [coverage(data_dir, symbol, derivative, key, now_ms=now_ms) for key in DATASETS]
 
 
-__all__ = ["DATASETS", "MAX_RANGES", "Dataset", "coverage", "coverage_all", "dataset_folder", "present_days"]
+__all__ = [
+    "DATASETS",
+    "FUNDING_FILES",
+    "MAX_RANGES",
+    "Dataset",
+    "coverage",
+    "coverage_all",
+    "dataset_folder",
+    "funding_days",
+    "present_days",
+]

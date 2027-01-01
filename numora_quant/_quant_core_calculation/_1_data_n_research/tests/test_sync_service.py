@@ -14,19 +14,24 @@ from numora_quant._quant_core_calculation._1_data_n_research.io.kline_sync impor
 from numora_quant._quant_core_calculation._1_data_n_research.io.sync_service import (
     DONE,
     FAILED,
+    FULL,
     RUNNING,
     JobBoard,
+    data_spans,
     download_klines_range,
     month_chunks,
     resolve_range,
     run_download_job,
+    run_funding_job,
     run_metrics_job,
+    run_option_job,
     run_trades_job,
     supports_timeframe,
     validate_data_request,
 )
 
 from . import test_metrics_store as oi_fakes
+from . import test_option_store as option_fakes
 from . import test_trade_sync as trade_fakes
 from ._binance_fakes import MINUTE, FakeResponse, FakeSession, KlineServer, checksum_text, kline_zip, klines
 
@@ -464,3 +469,128 @@ def test_run_metrics_job_writes_days_and_never_opens_holdout(tmp_path):
     status = board.get("BTCUSDT:futures:metrics")
     assert status["state"] == FAILED and "HoldoutError" in status["message"]
     assert not list((tmp_path / "BTCUSDT" / "futures" / "metrics").glob("2026-*.parquet"))
+
+
+# --- Gamma opsi, funding, dan tombol "Unduh semua" ---
+
+
+def test_gamma_and_funding_requests_get_their_own_job_keys():
+    assert validate_data_request("btcusdt", "optionGex", "2023-06-01", "2023-06-02", "futures", "daily") == (
+        "BTCUSDT:option:gex"
+    )
+    assert validate_data_request("BTCUSDT", "funding", "2024-01-01", "2024-03-01", "futures", "monthly") == (
+        "BTCUSDT:futures:funding"
+    )
+    # "Unduh semua" tidak memakai isian tanggal, jadi isian kosong pun sah.
+    assert validate_data_request("BTCUSDT", "funding", "", "", "futures", FULL) == "BTCUSDT:futures:funding"
+    assert validate_data_request("BTCUSDT", "openInterest", "", "", "futures", FULL) == "BTCUSDT:futures:metrics"
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("BTCUSDT", "optionGex", "2024-01-01", "2024-01-05", "futures", "daily"), "Arsip opsi Binance"),
+        (("BTCUSDT", "optionGex", "2023-06-01", "2023-06-02", "spot", "daily"), "hanya ada di futures"),
+        (("BTCUSDT", "funding", "2026-04-30", "2026-05-01", "futures", "daily"), "holdout"),
+        (("BTCUSDT", "funding", "2026-12-25", "2026-12-27", "futures", "daily"), "holdout"),
+        (("BTCUSDT", "funding", "2024-01-01", "2024-01-02", "spot", "daily"), "hanya ada di futures"),
+        (("BTCUSDT", "aggTrades", "", "", "futures", FULL), "Unduh semua hanya"),
+        (("BTCUSDT", "funding", "", "2024-01-02", "futures", "daily"), "Tanggal"),
+    ],
+)
+def test_gamma_and_funding_requests_are_refused_with_a_readable_message(args, message):
+    with pytest.raises(ValueError, match=message):
+        validate_data_request(*args)
+
+
+def test_download_all_spans_stop_before_the_holdout_and_resume_after_it():
+    def day(text):
+        return int(pd.Timestamp(text).value // 1_000_000)
+
+    now = day("2027-01-01") + 3_600_000  # 1 Jan 2027 01.00 UTC: hari terakhir yang terbit = 31 Des 2026
+    assert data_spans("openInterest", "", "", FULL, now_ms=now) == [
+        (day("2020-09-01"), day("2026-05-01")),
+        (day("2026-12-26"), day("2027-01-01")),
+    ]
+    assert data_spans("funding", "", "", FULL, now_ms=now)[0] == (day("2020-01-01"), day("2026-05-01"))
+    # Arsip opsi berhenti 23 Okt 2023, jadi "semua" tidak pernah sampai ke holdout.
+    assert data_spans("optionGex", "", "", FULL, now_ms=now) == [(day("2023-05-18"), day("2023-10-24"))]
+    # Sebelum holdout dimulai hanya ada satu rentang; di tengah holdout rentang kedua belum ada.
+    assert data_spans("funding", "", "", FULL, now_ms=day("2024-03-11")) == [(day("2020-01-01"), day("2024-03-11"))]
+    assert data_spans("funding", "", "", FULL, now_ms=day("2026-08-01")) == [(day("2020-01-01"), day("2026-05-01"))]
+    # Rentang isian untuk gamma opsi dipotong ke masa arsip.
+    assert data_spans("optionGex", "2023-01-01", "2023-05-19", "daily") == [(day("2023-05-18"), day("2023-05-20"))]
+    with pytest.raises(ValueError, match="Jenis data"):
+        data_spans("aggTrades", "2024-01-01", "2024-01-02", "daily")
+
+
+def test_run_option_job_writes_days_and_a_day_without_archive_is_not_a_failure(tmp_path):
+    day = option_fakes.T  # 1 Jun 2023
+    session = option_fakes.server({day: option_fakes.day_zip(day, option_fakes.chain(day))})
+    board = JobBoard()
+    board.start("BTCUSDT:option:gex")
+    report = run_option_job(
+        board, "BTCUSDT:option:gex", tmp_path, "BTCUSDT", "2023-06-01", "2023-06-02",
+        session=session, sleep=lambda s: None, workers=1,
+    )  # fmt: skip
+    assert report is not None and report["written"] == 1 and report["missing"] == ["2023-06-02"]
+    status = board.get("BTCUSDT:option:gex")
+    assert status["state"] == DONE and status["ok"] is True
+    assert "1 hari ditulis" in status["message"] and "1 hari tanpa arsip di Binance" in status["message"]
+    assert (tmp_path / "BTCUSDT" / "option" / "eoh" / "2023-06-01.parquet").is_file()
+
+    board.start("BTCUSDT:option:gex")
+    assert run_option_job(board, "BTCUSDT:option:gex", tmp_path, "BTCUSDT", "2024-01-01", "2024-01-02") is None
+    status = board.get("BTCUSDT:option:gex")
+    assert status["state"] == FAILED and "Arsip opsi Binance" in status["message"]
+
+
+def _funding_month(stamp, count):
+    """Arsip bulanan funding tiruan: `count` kejadian tiap 8 jam mulai `stamp`, beserta checksum-nya."""
+    rows = [[stamp + i * 8 * 3_600_000, 8, "0.0001"] for i in range(count)]
+    content = kline_zip(rows, name=f"BTCUSDT-fundingRate-{pd.Timestamp(stamp, unit='ms'):%Y-%m}.csv")
+    return [FakeResponse(content=content), FakeResponse(text=checksum_text(content))]
+
+
+def test_run_funding_job_downloads_month_by_month_and_never_opens_holdout(tmp_path):
+    jan, feb = int(pd.Timestamp("2024-01-01").value // 1_000_000), int(pd.Timestamp("2024-02-01").value // 1_000_000)
+    session = FakeSession([*_funding_month(jan, 93), *_funding_month(feb, 3)])
+    board = JobBoard()
+    board.start("BTCUSDT:futures:funding")
+    report = run_funding_job(
+        board, "BTCUSDT:futures:funding", tmp_path, "BTCUSDT", "2024-01-31", "2024-02-01",
+        session=session, sleep=lambda s: None,
+    )  # fmt: skip
+    # 31 Jan punya 3 kejadian, 1 Feb punya 3: dua bulan, dua arsip, tidak ada lubang.
+    assert report == {"events": 6, "gaps": 0, "errors": []}
+    status = board.get("BTCUSDT:futures:funding")
+    assert status["state"] == DONE and status["ok"] is True and "6 kejadian funding ditulis" in status["message"]
+    assert [url.rsplit("-", 2)[-2:] for url, _ in session.calls if url.endswith(".zip")] == [
+        ["2024", "01.zip"],
+        ["2024", "02.zip"],
+    ]
+    folder = tmp_path / "BTCUSDT" / "futures" / "funding"
+    assert sorted(path.name for path in folder.iterdir()) == ["funding.parquet"]
+    assert len(pd.read_parquet(folder / "funding.parquet")) == 6
+
+    board.start("BTCUSDT:futures:funding")
+    empty = FakeSession([])
+    assert run_funding_job(
+        board, "BTCUSDT:futures:funding", tmp_path, "BTCUSDT", "2026-04-30", "2026-05-01", session=empty
+    ) is None  # fmt: skip
+    status = board.get("BTCUSDT:futures:funding")
+    assert status["state"] == FAILED and "holdout" in status["message"] and not empty.calls
+    assert sorted(path.name for path in folder.iterdir()) == ["funding.parquet"]
+
+
+def test_run_funding_job_reports_a_failed_month_instead_of_raising(tmp_path):
+    board = JobBoard()
+    board.start("BTCUSDT:futures:funding")
+    session = FakeSession([FakeResponse(status=500)])
+    report = run_funding_job(
+        board, "BTCUSDT:futures:funding", tmp_path, "BTCUSDT", "2024-01-01", "2024-01-02",
+        session=session, sleep=lambda s: None,
+    )  # fmt: skip
+    assert report is not None and report["events"] == 0 and len(report["errors"]) == 1
+    status = board.get("BTCUSDT:futures:funding")
+    assert status["state"] == FAILED and "1 rentang gagal" in status["message"]

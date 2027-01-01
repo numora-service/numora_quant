@@ -7,7 +7,20 @@ from datetime import date, timedelta
 from numora_quant._quant_core_calculation._1_data_n_research.io.data_coverage import MAX_RANGES, coverage_all
 
 # Nama jenis data untuk ditampilkan. Kuncinya = `data_type` yang dikirim ke FastAPI.
-DATA_LABELS = {"klines": "Candle", "aggTrades": "Transaksi (aggTrades)", "openInterest": "Open interest"}
+DATA_LABELS = {
+    "klines": "Candle",
+    "aggTrades": "Transaksi (aggTrades)",
+    "openInterest": "Open interest",
+    "optionGex": "Gamma opsi",
+    "funding": "Funding",
+}
+# Tombol "Unduh semua": satu klik mengunduh semua yang terbit dan belum ada, di luar holdout (`download_type` "full").
+FULL_BUTTONS = (("openInterest", "Open interest"), ("optionGex", "Gamma opsi"), ("funding", "Funding"))
+FULL_GUIDE = (
+    "Unduh semua: satu klik mengunduh semua yang sudah terbit, di luar holdout. Open interest sejak 1 Sep 2020 "
+    "dan gamma opsi 18 Mei sampai 23 Okt 2023: hari yang sudah ada dilewati. Funding sejak 1 Jan 2020: diunduh "
+    "ulang per bulan (beberapa menit)."
+)
 COVERAGE_GUIDE = (
     "Dihitung dari nama berkas per hari UTC, dari berkas pertama sampai kemarin. Klik satu baris untuk melihat "
     "rinciannya. Di kalender, angka = jumlah hari di bulan itu yang berkasnya sudah ada, dan sel makin terang "
@@ -44,7 +57,11 @@ async def _send_download(state, interval: str, period: str, start_date: str, end
             return
         state.is_downloading = True
         state.download_state = "running"
-        state.status_message = f"🔄 Mengirim instruksi {interval} ({period}) ke FastAPI..."
+        state.status_message = (
+            f"🔄 Mengirim instruksi unduh semua {DATA_LABELS.get(state.data_type, state.data_type)} ke FastAPI..."
+            if period == "full"
+            else f"🔄 Mengirim instruksi {interval} ({period}) ke FastAPI..."
+        )
         payload = {
             "symbol": state.symbol,
             "interval": interval,
@@ -191,9 +208,10 @@ class binance_downloader(rx.ComponentState):
             self.cov_note = f"{chosen['label']}: belum ada berkas. Dihitung sampai {chosen['until']} (kemarin, UTC)."
         else:
             extra = max(chosen["have_total"], chosen["missing_total"]) > MAX_RANGES
+            until = "akhir arsip Binance" if chosen["key"] == "optionGex" else "kemarin, UTC"
             self.cov_note = (
                 f"{chosen['label']}: {_number(chosen['days'])} hari ada, {_number(chosen['gaps'])} hari belum, "
-                f"dihitung sampai {chosen['until']} (kemarin, UTC)."
+                f"dihitung sampai {chosen['until']} ({until})."
                 + (f" Daftar rentang dibatasi {MAX_RANGES} yang terbaru." if extra else "")
             )
 
@@ -215,6 +233,21 @@ class binance_downloader(rx.ComponentState):
     async def download_gap(self, start_date: str, end_date: str):
         """Tombol Unduh di daftar 'Belum ada': unduh persis rentang itu untuk jenis data terpilih."""
         await _send_download(self, "1m", "daily", start_date, end_date)
+
+    @rx.event(background=True)
+    async def download_all(self, data_type: str):
+        """Tombol 'Unduh semua': open interest, gamma opsi, atau funding, semua yang terbit di luar holdout.
+
+        Ketiganya hanya ada di futures, jadi saklar Spot dimatikan; jenis data ikut berganti supaya kartu riwayat
+        langsung menunjukkan data yang sedang diunduh.
+        """
+        async with self:
+            if self.is_downloading or data_type not in dict(FULL_BUTTONS):
+                return
+            self.data_type = data_type
+            self.isSpot = False
+            self._load_coverage()
+        await _send_download(self, "1m", "full", "", "")
 
     # --- FUNGSI TEMBAK API (MONTHLY) ---
     
@@ -463,7 +496,7 @@ class binance_downloader(rx.ComponentState):
                     
                     # 💡 FITUR BARU: Dropdown Data Type (Sangat rapi di sebelah Spot/Futures)
                     rx.select(
-                        ["klines", "aggTrades", "openInterest"],
+                        list(DATA_LABELS),
                         value=cls.data_type,
                         on_change=cls.set_data_type,
                         width="140px"
@@ -479,6 +512,8 @@ class binance_downloader(rx.ComponentState):
                         cls.data_type,
                         ("aggTrades", "Transaksi per hari UTC. Satu hari BTCUSDT puluhan MB. Hari yang sudah ada dilewati."),
                         ("openInterest", "Open interest tiap 5 menit, futures saja. Hari yang sudah ada dilewati. Holdout 1 Mei sampai 25 Des 2026 terkunci."),
+                        ("optionGex", "Arsip opsi Binance untuk gamma exposure, per hari UTC. Hanya ada 18 Mei sampai 23 Okt 2023 (Binance berhenti menerbitkannya); 8 sampai 18 dan 25 Sep 2023 memang tidak ada. Hari yang sudah ada dilewati."),
+                        ("funding", "Funding rate futures. Sebelum holdout dari arsip bulanan Binance (checksum dicek), sesudahnya dari REST publik. Holdout 1 Mei sampai 25 Des 2026 terkunci."),
                         "Candle 1 menit (Monthly dan Daily) dan candle harian (Monthly 1D).",
                     ),
                     size="1", color="gray", max_width="520px",
@@ -535,6 +570,21 @@ class binance_downloader(rx.ComponentState):
                     align="end", spacing="3"
                 ),
                 
+                # --- UNDUH SEMUA (open interest, gamma opsi, funding) ---
+                rx.hstack(
+                    rx.text("Semua:", font_weight="bold", width="80px"),
+                    *[
+                        rx.button(
+                            rx.icon("download", size=14), label,
+                            on_click=cls.download_all(key), loading=cls.is_downloading,
+                            color_scheme="cyan", variant="soft",
+                        )
+                        for key, label in FULL_BUTTONS
+                    ],
+                    align="center", spacing="3", wrap="wrap",
+                ),
+                rx.text(FULL_GUIDE, size="1", color="gray", max_width="520px"),
+
                 # --- STATUS MESSAGE ---
                 rx.text(
                     cls.status_message, 

@@ -7,8 +7,10 @@ ini bukan klaim bahwa OI bisa dipakai mencari untung.
 
 ## Unduh
 
-Cara termudah: tab Data, pilih `openInterest` di Data Downloader, isi tanggal, klik tombolnya. Kartu "Riwayat
-unduhan" di sebelahnya menunjukkan tanggal yang sudah dan belum ada. Lewat terminal:
+Cara termudah: tab Data, kartu Data Downloader, baris "Semua:", klik "Open interest". Itu mengunduh 1 September
+2020 sampai kemarin UTC kecuali holdout, dan melewati hari yang sudah ada. Untuk sebagian tanggal, pilih
+`openInterest`, isi tanggal, klik tombolnya. Kartu "Riwayat unduhan" di sebelahnya menunjukkan tanggal yang
+sudah dan belum ada. Lewat terminal:
 
 ```bash
 python scripts/sync_open_interest.py

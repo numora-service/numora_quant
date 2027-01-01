@@ -6,6 +6,11 @@ strategi carry menguntungkan. Premium index belum termasuk.
 
 ## Unduh dan periksa
 
+Cara termudah: tab Data, kartu Data Downloader, baris "Semua:", klik "Funding". Itu mengunduh arsip bulanan dari
+1 Januari 2020 sampai kemarin UTC kecuali holdout (sekitar 2 menit; bagian sesudah holdout diambil dari REST
+publik). Untuk sebagian tanggal, pilih `funding` di pilihan jenis data lalu pakai baris Monthly atau Daily.
+Lewat terminal:
+
 ```bash
 python scripts/sync_funding.py
 python scripts/sync_funding.py --source rest --start 2026-04-01 --end 2026-04-30

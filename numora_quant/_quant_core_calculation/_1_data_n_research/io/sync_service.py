@@ -14,6 +14,7 @@ import json
 import re
 import threading
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,14 +26,26 @@ from ..._3_backtest_n_optimizing.holdout import PROJECT_HOLDOUT, format_ms
 from ..normalize.data_quality import DataQualityError
 from .base import DataSourceError
 from .binance_endpoints import INTERVAL_MS
+from .funding_store import sync_funding
 from .kline_sync import SyncResult, quality_report_path, sync_klines
 from .metrics_store import sync_metrics
+from .option_store import ARCHIVE_END_MS, ARCHIVE_START_MS, sync_gex
 from .trade_sync import sync_trades
 
 PERIODS = ("daily", "monthly")
 DERIVATIVES = ("futures", "spot")
 KLINES, TRADES, OPEN_INTEREST = "klines", "aggTrades", "openInterest"
-DATA_TYPES = (KLINES, TRADES, OPEN_INTEREST)
+OPTION_GEX, FUNDING = "optionGex", "funding"
+FULL = "full"  # isi `download_type` tombol "Unduh semua": semua yang terbit, di luar holdout
+# Tanggal awal tombol "Unduh semua", sama dengan bawaan `scripts/sync_open_interest.py`, `scripts/sync_funding.py`,
+# dan `scripts/sync_option_gex.py`.
+FULL_START_MS = {
+    OPEN_INTEREST: int(pd.Timestamp("2020-09-01").value // 1_000_000),
+    FUNDING: int(pd.Timestamp("2020-01-01").value // 1_000_000),
+    OPTION_GEX: ARCHIVE_START_MS,
+}
+_FULL_NAMES = {OPEN_INTEREST: "open interest", OPTION_GEX: "gamma opsi", FUNDING: "funding"}
+DATA_TYPES = (KLINES, TRADES, OPEN_INTEREST, OPTION_GEX, FUNDING)
 _SYMBOL = re.compile(r"[A-Z0-9_]{2,30}")
 _DAY_MS = 86_400_000
 _MAX_LISTED = 50
@@ -400,18 +413,61 @@ def _span_ms(start_date: Any, end_date: Any, period: str) -> tuple[int, int, str
     return lo, hi, f"{first:%Y-%m-%d} s.d. {last:%Y-%m-%d}"
 
 
+def _stamp(ms: int) -> str:
+    return f"{pd.Timestamp(ms, unit='ms'):%Y-%m-%d}"
+
+
+def data_spans(
+    data_type: str, start_date: Any, end_date: Any, period: str, *, now_ms: int | None = None
+) -> list[tuple[int, int]]:
+    """Rentang `[awal, akhir)` (ms UTC, batas hari) yang diunduh untuk open interest, gamma opsi, atau funding.
+
+    `period` "daily" atau "monthly": satu rentang dari isian tanggal. Gamma opsi dipotong ke masa arsip Binance
+    (18 Mei sampai 23 Okt 2023). `period` "full" (tombol "Unduh semua"): dari `FULL_START_MS` sampai kemarin UTC
+    (gamma opsi: sampai akhir arsip), dipecah dua supaya holdout tidak tersentuh.
+
+    Raises:
+        ValueError: Rentang menyentuh holdout, atau (gamma opsi) seluruhnya di luar masa arsip.
+    """
+    if data_type not in FULL_START_MS:
+        raise ValueError(f"Jenis data harus salah satu dari {tuple(FULL_START_MS)}.")
+    hold_lo, hold_hi = PROJECT_HOLDOUT.start_ms, -(-PROJECT_HOLDOUT.end_ms // _DAY_MS) * _DAY_MS
+    if period == FULL:
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+        lo, hi = FULL_START_MS[data_type], stamp // _DAY_MS * _DAY_MS  # arsip harian terbit sehari sesudahnya
+        if data_type == OPTION_GEX:
+            hi = min(hi, ARCHIVE_END_MS)
+        spans = [(lo, min(hi, hold_lo)), (max(lo, hold_hi), hi)]
+        return [(first, last) for first, last in spans if first < last]
+    lo, hi, _ = _span_ms(start_date, end_date, period)
+    if data_type == OPTION_GEX:
+        lo, hi = max(lo, ARCHIVE_START_MS), min(hi, ARCHIVE_END_MS)
+        if lo >= hi:
+            raise ValueError(
+                "Arsip opsi Binance hanya mencakup 18 Mei sampai 23 Okt 2023. Pilih tanggal di dalam rentang itu."
+            )
+    if PROJECT_HOLDOUT.overlaps(lo, hi):
+        raise ValueError(
+            f"Rentang ini menyentuh holdout ({format_ms(PROJECT_HOLDOUT.start_ms)} sampai "
+            f"{format_ms(PROJECT_HOLDOUT.end_ms)} UTC) yang terkunci sampai evaluasi final. "
+            "Pilih tanggal di luar rentang itu."
+        )
+    return [(lo, hi)]
+
+
 def validate_data_request(
     symbol: str, data_type: str, start_date: Any, end_date: Any, derivative: str, period: str
 ) -> str:
-    """Periksa permintaan unduh transaksi atau open interest. Mengembalikan kunci tugasnya.
+    """Periksa permintaan unduh transaksi, open interest, gamma opsi, atau funding. Mengembalikan kunci tugasnya.
 
-    Open interest hanya ada di futures dan rentangnya tidak boleh menyentuh holdout (aturan yang sama dengan
-    `metrics_store.sync_metrics`); ditolak di sini supaya pesannya langsung terlihat di aplikasi.
+    Open interest, gamma opsi, dan funding hanya ada di futures dan rentangnya tidak boleh menyentuh holdout (aturan
+    yang sama dengan store masing-masing); ditolak di sini supaya pesannya langsung terlihat di aplikasi. `period`
+    "full" (tombol "Unduh semua") tidak memakai isian tanggal dan hanya berlaku untuk ketiga data itu.
 
     Raises:
         ValueError: dengan pesan yang layak ditampilkan langsung di aplikasi.
     """
-    if data_type not in (TRADES, OPEN_INTEREST):
+    if data_type not in (TRADES, *FULL_START_MS):
         raise ValueError(f"Jenis data harus salah satu dari {DATA_TYPES}.")
     name = symbol.strip().upper()
     if not _SYMBOL.fullmatch(name) or not name.isalnum():
@@ -419,22 +475,23 @@ def validate_data_request(
     market = derivative.lower()
     if market not in DERIVATIVES:
         raise ValueError(f"Pasar harus salah satu dari {DERIVATIVES}.")
-    try:
-        _utc_day(start_date), _utc_day(end_date)
-    except Exception as exc:
-        raise ValueError(f"Tanggal tidak bisa dibaca: {exc}") from exc
-    lo, hi, _ = _span_ms(start_date, end_date, period)
+    if period == FULL and data_type == TRADES:
+        raise ValueError("Unduh semua hanya ada untuk open interest, gamma opsi, dan funding.")
+    if period != FULL:
+        try:
+            _utc_day(start_date), _utc_day(end_date)
+        except Exception as exc:
+            raise ValueError(f"Tanggal tidak bisa dibaca: {exc}") from exc
+        _span_ms(start_date, end_date, period)
     if data_type == TRADES:
         return JobBoard.key(name, market, "aggtrades")
     if market != "futures":
-        raise ValueError("Open interest hanya ada di futures. Matikan saklar Spot.")
-    if PROJECT_HOLDOUT.overlaps(lo, hi):
-        raise ValueError(
-            f"Rentang ini menyentuh holdout ({format_ms(PROJECT_HOLDOUT.start_ms)} sampai "
-            f"{format_ms(PROJECT_HOLDOUT.end_ms)} UTC) yang terkunci sampai evaluasi final. "
-            "Pilih tanggal di luar rentang itu."
-        )
-    return JobBoard.key(name, market, "metrics")
+        raise ValueError(f"{_FULL_NAMES[data_type].capitalize()} hanya ada di futures. Matikan saklar Spot.")
+    if not data_spans(data_type, start_date, end_date, period):
+        raise ValueError("Tidak ada tanggal yang bisa diunduh di rentang ini.")
+    if data_type == OPTION_GEX:
+        return JobBoard.key(name, "option", "gex")
+    return JobBoard.key(name, market, "funding" if data_type == FUNDING else "metrics")
 
 
 def run_trades_job(
@@ -496,12 +553,22 @@ def run_metrics_job(
     def on_progress(done: int, total: int) -> None:
         board.progress(job, done, total, f"Mengunduh open interest ({done} dari {total} hari)")
 
+    report: dict[str, Any] = {"written": 0, "skipped": 0, "missing": [], "short": []}
     try:
-        lo, hi, span = _span_ms(start_date, end_date, period)
-        report = sync_metrics(data_dir, symbol, lo, hi, refresh=refresh, progress=on_progress, **kwargs)
+        # Rentang isian diperiksa `sync_metrics` sendiri (HoldoutError); "Unduh semua" memang melompati holdout.
+        spans = (
+            data_spans(OPEN_INTEREST, start_date, end_date, period)
+            if period == FULL
+            else [_span_ms(start_date, end_date, period)[:2]]
+        )
+        for lo, hi in spans:
+            part = sync_metrics(data_dir, symbol, lo, hi, refresh=refresh, progress=on_progress, **kwargs)
+            for name in report:
+                report[name] += part[name]
     except Exception as exc:
         board.finish(job, ok=False, failed=True, message=f"Gagal: {type(exc).__name__}: {exc}")
         return None
+    span = _spans_text(spans)
     text = (
         f"{symbol.upper()} open interest, {span}: {report['written']} hari ditulis, {report['skipped']} hari sudah ada"
     )
@@ -513,8 +580,119 @@ def run_metrics_job(
     return report
 
 
+def _spans_text(spans: list[tuple[int, int]]) -> str:
+    return " dan ".join(f"{_stamp(lo)} s.d. {_stamp(hi - _DAY_MS)}" for lo, hi in spans)
+
+
+def run_option_job(
+    board: JobBoard,
+    job: str,
+    data_dir: Path | str,
+    symbol: str,
+    start_date: Any,
+    end_date: Any,
+    *,
+    period: str = "daily",
+    refresh: bool = False,
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """Jalankan `option_store.sync_gex` (arsip opsi untuk gamma exposure) dan catat hasilnya. Tidak pernah melempar.
+
+    Hari tanpa arsip tidak dianggap gagal: arsip Binance memang tidak punya 8 sampai 18 dan 25 September 2023.
+    """
+
+    def on_progress(done: int, total: int) -> None:
+        board.progress(job, done, total, f"Mengunduh arsip opsi ({done} dari {total} hari)")
+
+    report: dict[str, Any] = {"written": 0, "rebuilt": 0, "skipped": 0, "hours": 0, "missing": []}
+    try:
+        spans = data_spans(OPTION_GEX, start_date, end_date, period)
+        for lo, hi in spans:
+            part = sync_gex(data_dir, symbol, lo, hi, refresh=refresh, progress=on_progress, **kwargs)
+            for name in report:
+                report[name] += part[name]
+    except Exception as exc:
+        board.finish(job, ok=False, failed=True, message=f"Gagal: {type(exc).__name__}: {exc}")
+        return None
+    text = (
+        f"{symbol.upper()} gamma opsi, {_spans_text(spans)}: {report['written']} hari ditulis, "
+        f"{report['skipped'] + report['rebuilt']} hari sudah ada"
+    )
+    if report["missing"]:
+        text += f", {len(report['missing'])} hari tanpa arsip di Binance (contoh {report['missing'][0]})"
+    have = report["written"] + report["skipped"] + report["rebuilt"]
+    board.finish(job, ok=have > 0, message=text + ".")
+    return report
+
+
+def _month_chunks(lo: int, hi: int) -> list[tuple[int, int]]:
+    """Pecah `[lo, hi)` di tiap tanggal 1 (UTC), supaya kemajuan funding bisa dilaporkan per bulan."""
+    chunks: list[tuple[int, int]] = []
+    while lo < hi:
+        following = (pd.Timestamp(lo, unit="ms").normalize().replace(day=1) + pd.offsets.MonthBegin()).value
+        cut = min(hi, int(following // 1_000_000))
+        chunks.append((lo, cut))
+        lo = cut
+    return chunks
+
+
+def run_funding_job(
+    board: JobBoard,
+    job: str,
+    data_dir: Path | str,
+    symbol: str,
+    start_date: Any,
+    end_date: Any,
+    *,
+    period: str = "daily",
+    **kwargs: Any,
+) -> dict[str, Any] | None:
+    """Jalankan `funding_store.sync_funding` dan catat hasilnya di `board`. Tidak pernah melempar.
+
+    Sebelum holdout sumbernya arsip bulanan Binance Vision (checksum dicek). Sesudah holdout sumbernya REST publik
+    `fundingRate`, karena arsip bulanan Desember 2026 memuat hari holdout dan bulan berjalan belum terbit.
+    """
+    report: dict[str, Any] = {"events": 0, "gaps": 0, "errors": []}
+    try:
+        spans = data_spans(FUNDING, start_date, end_date, period)
+    except Exception as exc:
+        board.finish(job, ok=False, failed=True, message=f"Gagal: {type(exc).__name__}: {exc}")
+        return None
+    chunks = [chunk for lo, hi in spans for chunk in _month_chunks(lo, hi)]
+    for index, (lo, hi) in enumerate(chunks):
+        source = "rest" if lo >= PROJECT_HOLDOUT.end_ms else "vision"
+        label = f"{pd.Timestamp(lo, unit='ms'):%Y-%m}"
+        board.progress(job, index, len(chunks), f"Mengunduh funding {label} (bulan {index + 1} dari {len(chunks)})")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # lubang dilaporkan lewat `attrs["gaps"]`, bukan peringatan
+                frame = sync_funding(data_dir, symbol, lo, hi, source=source, **kwargs)
+        except Exception as exc:
+            report["errors"].append(f"{_stamp(lo)} s.d. {_stamp(hi - _DAY_MS)}: {type(exc).__name__}: {exc}")
+            continue
+        report["events"] += len(frame)
+        report["gaps"] += len(frame.attrs.get("gaps", []))
+    events = f"{report['events']:,}".replace(",", ".")
+    text = f"{symbol.upper()} funding, {_spans_text(spans)}: {events} kejadian funding ditulis"
+    if report["gaps"]:
+        text += f", {report['gaps']} dugaan lubang"
+    if report["errors"]:
+        text += f", {len(report['errors'])} rentang gagal ({report['errors'][0][:170]})"
+    failed = bool(report["errors"]) and report["events"] == 0
+    ok = not report["errors"] and not report["gaps"] and report["events"] > 0
+    board.finish(job, ok=ok, failed=failed, message=text + ".")
+    return report
+
+
 __all__ = [
     "DATA_TYPES",
+    "FULL",
+    "FULL_START_MS",
+    "FUNDING",
+    "OPTION_GEX",
+    "data_spans",
+    "run_funding_job",
+    "run_option_job",
     "DERIVATIVES",
     "DONE",
     "FAILED",

@@ -2755,6 +2755,50 @@ jadi tampilan per strike ditambahkan. Hanya tampilan; tidak ada strategi yang di
 - Batasan tetap: arsip hanya 18 Mei sampai 23 Okt 2023, tanda hijau dan merah adalah konvensi, Binance hanya
   sebagian kecil pasar opsi BTC, belum pernah diuji sebagai sinyal; `gamma_exposure` tetap BLOCKED.
 
+## Tombol unduh gamma opsi dan funding, "Unduh semua" (1 Jan 2027 siang)
+
+Cabang `feat/download-option-funding` (di atas `feat/gex-strike-profile`). Permintaan pemilik: "buat kan fitur
+tombol download untuk OI, gamma, dan funding". Open interest sudah bisa diunduh dari tab Data (PR unduhan
+sebelumnya); gamma opsi dan funding sebelumnya hanya lewat skrip terminal. Tidak ada strategi yang dijalankan;
+hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- `io/sync_service.py`: jenis data baru `optionGex` dan `funding`; `data_spans` (rentang yang diunduh, murni);
+  `run_option_job` memanggil `option_store.sync_gex`, `run_funding_job` memanggil `funding_store.sync_funding`
+  bulan demi bulan supaya kemajuannya terlihat. Keduanya memakai papan tugas yang sama dengan candle dan tidak
+  pernah melempar. `validate_data_request` menolak spot, rentang holdout, dan (gamma opsi) tanggal di luar arsip
+  sebelum ada unduhan.
+- `download_type` "full" = tombol "Unduh semua": open interest sejak 1 Sep 2020, gamma opsi 18 Mei sampai 23 Okt
+  2023, funding sejak 1 Jan 2020 (sama dengan bawaan ketiga skrip), sampai kemarin UTC. Rentangnya dipecah dua di
+  holdout, jadi holdout tidak pernah diminta. Tidak ada izin holdout yang bisa diberikan dari aplikasi.
+- Funding sebelum holdout diambil dari arsip bulanan Binance Vision (checksum dicek), sesudah holdout dari REST
+  publik `fundingRate`, karena arsip bulanan Desember 2026 memuat hari holdout.
+- `io/data_coverage.py`: riwayat unduhan kini lima baris. Gamma opsi dihitung sampai akhir arsip (23 Okt 2023),
+  bukan sampai kemarin. Funding disimpan satu berkas, jadi harinya dibaca dari kolom `funding_time` di
+  `funding.parquet` dan `forward.parquet`; `holdout.parquet` tidak pernah dibuka.
+- `numora_quant.py`: `POST /fast_api/download_vision` meneruskan dua jenis data baru ke tugasnya.
+- Tab Data, kartu Data Downloader: pilihan jenis data bertambah `optionGex` dan `funding` (tombol Monthly dan
+  Daily berlaku juga untuk keduanya), dan baris "Semua:" berisi tiga tombol: Open interest, Gamma opsi, Funding.
+  Kartu tetap dua.
+- 11 fungsi tes baru (23 kasus), semua tanpa jaringan.
+
+### Dicek di browser dengan data nyata
+
+- Tombol Gamma opsi: "0 hari ditulis, 147 hari sudah ada, 12 hari tanpa arsip di Binance". Dua belas hari itu
+  (8 sampai 18 dan 25 Sep 2023) memang tidak ada di Binance, jadi tidak dianggap gagal.
+- Tombol Funding: 76 bulan arsip (Jan 2020 sampai Apr 2026) terunduh dalam 117 detik, 6.936 kejadian ditulis.
+  Bagian sesudah holdout (26 sampai 31 Des 2026) ditolak HTTP 451 dari sandbox dan dilaporkan sebagai "1 rentang
+  gagal"; dari Mac pemilik REST futures selama ini bisa diakses, tetapi itu belum dicek untuk tombol ini.
+- Tombol Open interest tidak diklik di browser (jalurnya sama dengan yang sudah ada, ditambah pemecahan rentang
+  yang dites).
+
+### Batasan
+
+- Funding "Unduh semua" mengunduh ulang semua bulan tiap kali diklik (sekitar 2 menit), karena `sync_funding`
+  tidak punya daftar bulan yang sudah lengkap.
+- Gamma opsi tetap hanya arsip 2023; potret baru tetap lewat `scripts/collect_option_gex.py` di Mac.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2879,6 +2923,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   hitungan tetap 2.646 sampai pemilik memutuskan apakah lima pengujian itu dihitung. Holdout tidak dibuka.
 - Kotak profil rentang dan gamma per strike (1 Jan 2027 pagi): hanya tampilan, tidak ada strategi yang
   dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka; data opsi dibaca lewat pemeriksaan holdout yang sama.
+- Tombol unduh gamma opsi dan funding (1 Jan 2027 siang): hanya unduhan data di luar holdout, tidak ada strategi
+  yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka: rentang yang menyentuhnya ditolak, "Unduh semua"
+  melompatinya, dan `holdout.parquet` tidak dibaca oleh riwayat unduhan.
 
 ## Keputusan
 
@@ -3264,3 +3311,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    gamma per strike, menarik `main`, membuka Simulasi, lompat ke tanggal di antara 18 Mei dan 23 Okt 2023, dan
    memasang "Gamma per strike". Pertanyaan: apakah kolomnya lebih baik di kiri, dan apakah gamma di Research
    tetap diinginkan.
+47. Tombol unduh (1 Jan 2027): pemilik me-merge PR ini sesudah dua PR di butir 46, menarik `main`, membuka tab
+   Data, dan mengklik Open interest, Gamma opsi, lalu Funding di baris "Semua:". Yang perlu dilaporkan: apakah
+   funding sesudah holdout (dari REST) berhasil dari Mac. Bila mengganggu, funding bisa dibuat melewati bulan
+   yang sudah lengkap.
