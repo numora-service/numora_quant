@@ -48,6 +48,7 @@ FLAGS = (
     "Show_Footprint",
     "Show_ML_Bounds",
     "Wheel_Zoom",
+    "Show_Countdown",
 )
 # Sesudah sekian candle baru, chart dibangun ulang sekali (posisi gulir dipertahankan): chart membuang candle lama
 # saat melewati "Jumlah candle", sedangkan garis indikator hanya bisa dipotong lewat kiriman penuh.
@@ -82,6 +83,9 @@ class Execution_State(rx.State):
     # Roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView (permintaan pemilik 30 Des
     # 2026). Dimatikan: roda mouse menggulir halaman walau kursor di atas chart.
     Wheel_Zoom: bool = True
+    # Sisa waktu sampai candle berjalan tutup, di bawah label harga terakhir seperti TradingView (permintaan pemilik
+    # 2 Jan 2027). Hanya tampil selama proses sesi berjalan.
+    Show_Countdown: bool = True
     Indicator_Tab: str = INDICATOR_TABS[0]
     FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
     FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
@@ -390,6 +394,8 @@ class Execution_State(rx.State):
             # Kotak posisi ikut saklar "Garis posisi". None menghapus kotak yang lama.
             "position": sv.chart_position(view) if self.Show_Lines else None,
             "max_bars": self._bars,
+            # Hitung mundur hanya untuk sesi yang prosesnya hidup; sesi berhenti tidak punya candle berjalan.
+            "countdown": self.Show_Countdown and view["health"] == sv.HEALTH_RUNNING,
         }
         # Kiriman ekor hanya menambah dan menimpa. Bila yang berubah lebih dari ekornya (tab tertidur, candle
         # terlewat baru terisi, kelompok dibuang), kirim data penuh sambil mempertahankan posisi gulir.

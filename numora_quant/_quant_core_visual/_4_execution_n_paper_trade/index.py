@@ -445,6 +445,11 @@ def _settings_card() -> rx.Component:
             "Show_Lines",
             "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label PnL.",
         ),
+        _switch(
+            "Hitung mundur candle",
+            "Show_Countdown",
+            "Sisa waktu sampai candle berjalan tutup, di bawah label harga terakhir. Mengikuti timeframe chart.",
+        ),
         _section("Cara pakai"),
         _switch(
             "Zoom roda mouse",

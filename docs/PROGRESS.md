@@ -3048,6 +3048,27 @@ skrip yang menggambar, chart dibangun ulang sekali per candle dasar.
 
 Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
 
+## Hitung mundur candle di chart live (2 Jan 2027 dini hari)
+
+Permintaan pemilik: "tolong dikasih count down juga mengikuti timeframe seperti trading view".
+
+- `assets/numora_live_chart.js`: label sisa waktu sampai candle berjalan tutup, di sumbu harga tepat di bawah
+  label harga terakhir (sewarna dan selebar label itu). Digambar lewat `priceAxisViews` primitive seri candle;
+  angkanya dihitung browser tiap 250 milidetik dari jam komputer dan `chart_seconds`. Fungsi murni
+  `countdownSeconds` dan `countdownText` diekspor untuk tes.
+- Execution `_states.py`: saklar `Show_Countdown` (bawaan menyala) dan `payload.countdown`, yang hanya benar bila
+  keadaan sesi Berjalan. Dikirim di tiap kiriman, jadi padam begitu sesi berhenti.
+- Execution `index.py`: saklar "Hitung mundur candle" di kartu Setting chart.
+- Chart Simulasi tidak berubah (tidak mengirim `countdown`, jadi tidak ada label).
+
+Tes: 5 kasus di `test_execution_countdown.py` (12 contoh rumus lewat node).
+
+Dicoba di browser (sandbox) dengan sesi demo berkecepatan waktu nyata: timeframe 5 menit dan 15 menit cocok
+dengan jam, saklar mematikan dan menyalakan label. BELUM teruji terhadap candle Binance asli (sandbox ditolak
+HTTP 451) dan di Mac pemilik.
+
+Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang
