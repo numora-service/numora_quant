@@ -2,7 +2,8 @@
 
 Dibaca di awal sesi bersama `AGENTS.md`, diperbarui di akhir sesi. Tulis apa adanya, termasuk yang gagal.
 
-Pembaruan terakhir: 1 Jan 2027 malam (audit gap penyelesaian pada `main` @ `8a5c7b9`, sesudah PR #66; hanya dokumen).
+Pembaruan terakhir: 1 Jan 2027 malam (chart Bebas di tab Simulasi, cabang `feat/sim-free-chart`; sebelumnya hasil uji
+pemilik: funding sesudah holdout dan pengumpul potret opsi terbukti terhadap layanan asli).
 
 ## Status ringkas (audit 1 Jan 2027 malam, `main` @ `8a5c7b9`)
 
@@ -35,7 +36,11 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - Order dikirim saat candle mulai (PR #46): tes memakai bursa tiruan; belum ada sesi Demo Trading sesudahnya.
 - Penolakan order, kode -2022, harga terlewati, posisi yatim, keluar karena sinyal (batal stop lalu tutup).
 - Pengumpul potret opsi (`collect_option_gex.py`): jawaban REST tiruan.
+  Pembaruan 1 Jan 2027, 21.18 WITA: satu potret sudah terbukti di Mac pemilik (lihat VERIFIED). Yang masih
+  hanya tiruan: mode berulang `--every` dan tampilan potret baru itu di chart Simulasi.
 - Funding sesudah holdout lewat REST (`forward.parquet`): jawaban REST tiruan.
+  Pembaruan 1 Jan 2027, 21.14 WITA: sudah terbukti lewat skrip di Mac pemilik (lihat VERIFIED). Yang masih
+  hanya tiruan: tombol Funding di tab Data (`run_funding_job`) untuk rentang sesudah holdout.
 - Trade Evaluation akun asli: berkas buatan; berkas ekspor Binance sungguhan belum pernah dicoba.
 - Snapshot trade: sesi buatan; sesi Demo Trading sungguhan belum dicoba.
 
@@ -48,6 +53,10 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
 - Arsip `data.binance.vision` dari sandbox: candle, aggTrades, open interest (2.068 hari), opsi (147 hari),
   funding Jan 2020 sampai Apr 2026 (76 bulan, 6.936 kejadian, checksum dicek).
 - REST futures publik dari Mac pemilik (`risk_check.py`, unduhan candle).
+- Funding sesudah holdout (1 Jan 2027, 21.14 WITA, Mac pemilik): `sync_funding.py --source rest` untuk 26 sampai
+  31 Des 2026 menulis `forward.parquet` berisi 18 kejadian tanpa lubang.
+- Pengumpul potret opsi (1 Jan 2027, 21.18 WITA, Mac pemilik): `collect_option_gex.py` menyimpan satu potret REST
+  `eapi` (560 kontrak) ke `option/eoh/2027-01-01.parquet` dan `option/gex_1h/2027-01-01.parquet`.
 
 ### BLOCKED
 
@@ -2998,6 +3007,28 @@ Temuan sampingan di Mac: `main` lokal `ahead 1, behind 3`. Commit lokal `4d13106
 terketik di docstring `bollinger` (`features/incremental/batch.py`) dan `funding.parquet` yang ditulis ulang
 (101.990 menjadi 101.988 byte). Tidak diubah; cara merapikannya ada di `docs/OWNER_VERIFICATION.md`.
 
+Hasil uji pemilik (`docs/OWNER_VERIFICATION.md`), dicatat sesudah tabel di atas ditulis:
+
+- **Bagian 1, funding sesudah holdout: LULUS** (1 Jan 2027, 21.14 WITA, Mac pemilik, tanpa kunci). Perintah:
+  `python scripts/sync_funding.py --start 2026-12-26 --end 2026-12-31 --source rest`. Keluaran: `count` 18 (3
+  kejadian per hari x 6 hari), `dugaan_lubang_ms` kosong. Berkas `forward.parquet` (2.852 byte) muncul di folder
+  funding; `funding.parquet` tidak ditulis perintah ini (jam ubahnya 21.05, sebelum perintah). Rentangnya seluruhnya sesudah holdout, jadi holdout tidak
+  dibuka. Ini data, bukan pengujian strategi: hitungan tetap 2.646. Deskripsi enam hari itu (bukan sinyal, bukan
+  klaim): rata-rata 0,0056% per 8 jam, 17 dari 18 kejadian positif, terbesar 0,01%.
+  Yang terbukti: jalur `funding_store._rest` dan pemisahan berkas `_parts`. Yang belum: tombol Funding di tab
+  Data (`run_funding_job`) untuk rentang yang sama.
+- **Bagian 2, pengumpul potret opsi: LULUS** (1 Jan 2027, 21.18 WITA, Mac pemilik, tanpa kunci). Perintah:
+  `python scripts/collect_option_gex.py`. Keluaran: `2027-01-01 21.18 WITA | 560 kontrak | net GEX +0.41 juta |
+  total GEX 31.10 juta USDT per 1% | call wall 51,000 | put wall 48,000`. Berkas baru:
+  `option/eoh/2027-01-01.parquet` (39.038 byte) dan `option/gex_1h/2027-01-01.parquet` (6.852 byte); sebelumnya
+  folder itu berakhir di 2023-10-23. Yang terbukti: `option_store.fetch_snapshot` terhadap REST `eapi` asli dan
+  `append_snapshot`. Yang belum: mode berulang `--every` dan tampilan potret ini di chart Simulasi. Satu potret
+  bukan riwayat: gamma tetap hanya untuk dilihat dan tetap BLOCKED sebagai sinyal.
+- Commit lokal `ok` di Mac sudah dibuang pemilik (`git reset --hard origin/main`, 21.18 WITA): `git status -sb`
+  menampilkan `## main...origin/main` dan `funding.parquet` kembali ke versi GitHub (101.990 byte). Salah ketik
+  di `batch.py` tidak pernah sampai ke GitHub.
+- Sisa `docs/OWNER_VERIFICATION.md`: bagian 3 (sesi Demo Trading `tn3`, +1 pengujian) menunggu keputusan pemilik.
+
 ### 2. Matriks risk engine: spesifikasi dibanding kode dan tes
 
 Sumber spesifikasi: `docs/blueprint/03_PILAR_2_5_ROADMAP.md` (Risk Manager, Decay Detection) dan
@@ -3073,6 +3104,56 @@ Satu urutan. Tiap langkah satu PR kecil, tes lulus dulu baru lanjut.
 
 Yang sengaja tidak masuk rencana: indikator baru, mode uang sungguhan, pembukaan holdout, dan pengujian strategi
 baru.
+
+## Chart Bebas di tab Simulasi (1 Jan 2027 malam)
+
+Cabang `feat/sim-free-chart`. Permintaan pemilik: "ini simulasinya kok dibatasi tanggal tertentu? aku kan mau semua
+candle" dan "harusnya dibagian simulasi, ada 1 chart yang aku bisa bebas bereksperimen, ada 1 yang diterapkan
+pengujian". Tidak ada strategi yang dijalankan, holdout tidak dibuka, hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- Saklar **Bebas | Pengujian** di atas kendali chart Simulasi. Pengujian = perilaku lama tanpa perubahan (trade
+  arsip satu catatan, di rentang data catatan itu). Bebas = candle BTCUSDT futures saja, di tanggal mana pun yang
+  sudah diunduh, tanpa catatan dan tanpa trade.
+- `sim_view.build` menerima tanda `FREE_ID`: tanpa arsip, tanpa trade, garis strategi tidak digambar. Fungsi baru
+  `_free_window` (jendela bebas yang menolak atau memotong holdout), `_newest_ms` (candle terbaru di luar holdout,
+  dicari dari nama berkas), `free_shift` (geser satu layar, melompati holdout), `date_ms`.
+- State: `Mode`, `Free`, `Ready`; panah menggeser satu layar, Cari membuka layar dari tanggal yang diisi, Tampilkan
+  menjaga tepi kanan layar. Tiap mode mengingat timeframe, jumlah candle, dan tanggalnya sendiri. Chart Bebas
+  tetap bekerja saat tidak ada catatan atau tracker tidak terbaca.
+- Kartu "Layar chart bebas" menggantikan kartu trade dan tabel trade di mode Bebas. Pesan "Tanggal itu di luar data
+  catatan ini" sekarang menyarankan chart Bebas.
+- Perbaikan kecil di `assets/numora_live_chart.js`: angka garis yang sudah dilepas (mis. garis strategi saat
+  pindah catatan atau pindah ke chart Bebas) tidak lagi tertinggal di baris legenda indikator lain.
+- Dokumen: `docs/SIMULATION_CHART.md` bagian "Dua chart: Bebas dan Pengujian", dan `docs/WORKFLOW.md` (alur
+  Research, Strategy, Backtesting: apa yang tersambung dan apa yang belum).
+
+### Pemeriksaan
+
+- 12 tes baru (7 hitungan, 5 keadaan halaman), tanpa jaringan, hanya menulis ke folder sementara. Satu tes
+  memasang store buatan yang juga berisi candle di dalam holdout dan memastikan tidak ada pembacaan yang
+  menyentuh rentang itu.
+- Dicek di browser sandbox dengan store asli: chart Bebas terbuka di 26 sampai 30 Des 2026 (candle terbaru),
+  lompat ke 10 Apr 2026 (di luar rentang catatan mana pun), geser kanan berhenti di 1 Mei 2026 lalu melompat ke 26
+  Des 2026, tanggal 1 Jul 2026 ditolak dengan pesan holdout, timeframe 45 menit dengan 200 candle, lalu pindah ke
+  Pengujian dan kembali (layar tiap mode tetap).
+
+### Yang belum atau tidak diuji
+
+- Muat otomatis saat chart digeser dengan mouse belum ada; pindah waktu lewat panah, tombol Cari, atau navigator
+  tanggal. Satu layar paling banyak 2.000 candle (untuk timeframe kecil lebih sedikit, batas lama).
+- Simbol chart Bebas tetap BTCUSDT futures; belum ada pilihan simbol atau pasar spot.
+- Belum dicek di Mac pemilik.
+
+### Keputusan dan asumsi
+
+- Chart Bebas TIDAK menjalankan aturan masuk dan keluar. Mencoba aturan di atas candle adalah pengujian strategi,
+  dan aturan proyek mewajibkan pengujian tercatat dengan biaya; itu tempatnya di halaman Backtest. Bila pemilik
+  ingin mencoba aturan langsung di chart, itu fitur terpisah yang harus menulis ke tracker (NEEDS_OWNER_DECISION).
+- Holdout tetap terkunci di chart Bebas walaupun hanya untuk dilihat, karena melihat candle holdout sebelum
+  evaluasi final sudah termasuk membukanya.
+- Mode bawaan saat tab dibuka tetap Pengujian, supaya perilaku lama tidak berubah.
 
 ## Temuan riset BTCUSDT perpetual
 
@@ -3622,3 +3703,4 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    keluarannya; (b) memilih hitungan untuk X1 sampai X5 (usul 3, pilihan lain 5 atau 0) dan menyetujui atau
    mengubah aturan klasifikasi; (c) menyetujui, mengubah urutan, atau mencoret langkah di "Rencana perbaikan
    prioritas"; (d) memutuskan sesi `tn3` (+1 pengujian). Kode tidak diubah sebelum (c) dijawab.
+   Pembaruan 1 Jan 2027, 21.19 WITA: (a) selesai, keduanya lulus. (b), (c), (d) masih menunggu.

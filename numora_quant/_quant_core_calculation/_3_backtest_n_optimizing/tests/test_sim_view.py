@@ -1259,3 +1259,151 @@ def test_gamma_per_strike_sends_one_profile_per_snapshot_and_never_uses_a_later_
     out = view(runs, store, trade_no=2, active=active)
     (legend,) = [row for row in out["legend"] if row["key"] == ci.GEX_STRIKES]
     assert out["payload"]["strikes"] is None and legend["problem"] and "sync_option_gex.py" in legend["detail"]
+
+
+# ---------------------------------------------------------------------- chart bebas
+def free(store, **kwargs):
+    kwargs.setdefault("bars", 60)
+    return sv.build([], sv.FREE_ID, data_dir=store, **kwargs)
+
+
+def test_free_chart_needs_no_record_and_opens_on_the_newest_candles(store, minute_bars):
+    shown = free(store)
+    end = T0 + DAYS * DAY
+    candles = shown["payload"]["candles"]
+    assert len(candles) == 60 and candles[-1]["time"] * 1000 == end - HOUR  # 60 candle terakhir di store
+    expected, _ = resample_minutes(minute_bars, 60)
+    assert candles[-1]["close"] == pytest.approx(float(expected["close"].iloc[-1]))
+    assert shown["total"] == 0 and shown["rows"] == [] and shown["trade_no"] == 1
+    payload = shown["payload"]
+    assert payload["trades"] == [] and payload["markers"] == [] and payload["focus"] is None
+    assert payload["options"]["trades"] is False and payload["options"]["markers"] is False
+    head = shown["head"]
+    assert head["record"] == sv.FREE_ID and head["kind"] == "Chart bebas" and head["timeframe"] == "60 menit"
+    assert head["symbol"] == "BTCUSDT (futures)" and head["candles"] == "60"
+    assert all(head[name] == stv.EMPTY for name in sv.TRADE_HEAD)
+    assert shown["notes"][0] == sv.FREE_NOTE
+    assert shown["own_timeframe"] == 60 and shown["timeframe"] == 60
+
+
+def test_free_chart_opens_dates_the_record_does_not_cover(tmp_path, store):
+    short = save(  # catatan yang hanya memakai dua hari pertama
+        tmp_path,
+        record(
+            data_end="2024-01-03 00:00",
+            n_trades=1,
+            total_cost=2,
+            metrics={"final_equity": 10_012, "net_return_pct": 0.12},
+        ),
+        make_trades().iloc[:1],
+    )
+    window = sv.days_window(["2024-01-08"])
+    with pytest.raises(sv.SimError, match="pindah ke chart Bebas"):
+        sv.build([short], RUN, runs_root=tmp_path, data_dir=store, bars=60, window=window)
+    shown = free(store, window=window)
+    times = [row["time"] * 1000 for row in shown["payload"]["candles"]]
+    assert times[0] == window[0] and times[-1] == window[1] - HOUR and len(times) == 24
+    moved = free(store, window=window, timeframe=45)  # timeframe bebas; tidak ada timeframe catatan
+    assert moved["timeframe"] == 45 and moved["own_timeframe"] == 45
+    assert moved["payload"]["chart_seconds"] == 45 * 60 and moved["head"]["timeframe"] == "45 menit"
+    with pytest.raises(sv.SimError, match="tidak ada di store"):
+        free(store, window=sv.days_window(["2025-03-01"]))  # tanggal tanpa data: pesan, bukan chart kosong
+
+
+def test_free_chart_draws_indicators_and_blocks_but_never_strategy_lines(store, minute_bars):
+    active = [sv.new_item("strategy", [])]
+    active.append(sv.new_item("ema", active, {"period": 5}))
+    active.append(sv.new_item("session", active))
+    shown = free(store, active=active)
+    legend = {row["key"]: row for row in shown["legend"]}
+    assert legend["strategy"]["problem"] is True and "chart bebas" in legend["strategy"]["detail"]
+    assert legend["ema"]["problem"] is False
+    overlays = shown["payload"]["overlays"]
+    assert [row["id"].split("-")[0] for row in overlays] == [active[1]["id"]]  # hanya EMA; tanpa garis strategi
+    frame, _ = resample_minutes(minute_bars, 60)
+    expected = frame["close"].ewm(span=5, adjust=False).mean()
+    assert overlays[0]["data"][-1]["value"] == pytest.approx(float(expected.iloc[-1]), rel=1e-3)
+    assert len(shown["payload"]["ranges"]) >= 3  # profil session tetap digambar, satu per session di layar
+    spans = sv.block_spans(T0 + 3 * DAY, 60, [2, 5])
+    blocks = free(store, timeframe=5, spans=spans)
+    times = [row["time"] * 1000 for row in blocks["payload"]["candles"]]
+    assert len(times) == 24 and all(any(first <= t < last for first, last in spans) for t in times)
+
+
+def test_free_window_never_enters_the_holdout():
+    lo, hi = PROJECT_HOLDOUT.start_ms, PROJECT_HOLDOUT.end_ms
+    for window in ((lo, lo + DAY), (lo + 30 * DAY, lo + 31 * DAY), (hi - DAY, hi)):
+        with pytest.raises(sv.SimError, match="di dalam holdout"):
+            sv._free_window(window, HOUR)
+    start, end, notes = sv._free_window((lo - DAY, lo + DAY), HOUR)  # melintasi awal holdout: dipotong di awalnya
+    assert (start, end) == (lo - DAY, lo) and "holdout" in notes[0]
+    start, end, notes = sv._free_window((hi - DAY, hi + DAY), HOUR)  # melintasi akhir holdout: mulai sesudahnya
+    assert (start, end) == (hi, hi + DAY) and "holdout" in notes[0]
+    start, end, notes = sv._free_window((lo - DAY, hi + DAY), HOUR)  # menutupi seluruh holdout: bagian sebelumnya
+    assert (start, end) == (lo - DAY, lo)
+    assert sv._free_window((hi, hi + DAY), HOUR) == (hi, hi + DAY, [])
+    assert sv._free_window((T0, T0 + 100 * HOUR), HOUR, 60)[:2] == (T0, T0 + 60 * HOUR)  # batas layar
+    for bad in ((1,), ("a", "b"), None):
+        with pytest.raises(sv.SimError, match="Jendela tanggal"):
+            sv._free_window(bad, HOUR)
+    with pytest.raises(sv.SimError, match="kosong"):
+        sv._free_window((T0 + DAY, T0), HOUR)
+
+
+def test_free_chart_around_the_holdout_reads_only_candles_outside_it(tmp_path, monkeypatch):
+    lo, hi = PROJECT_HOLDOUT.start_ms, PROJECT_HOLDOUT.end_ms
+    # Store buatan yang juga berisi candle DI DALAM holdout: chart bebas tidak boleh membaca atau menggambarnya.
+    for start, days, seed in ((lo - 2 * DAY, 4, 1), (hi - 2 * DAY, 4, 2)):
+        bars = random_bars(days * 1440, seed=seed, step=MINUTE, start=start, vol=0.0005)
+        write_klines(tmp_path, rows_to_frame(raw_klines(bars)), "BTCUSDT", "1m")
+    read: list[tuple[int, int]] = []
+    original = sv.read_klines
+
+    def spy(folder, symbol, interval, first, last, **kwargs):
+        read.append((int(first.timestamp() * 1000), int(last.timestamp() * 1000) + 1))
+        return original(folder, symbol, interval, first, last, **kwargs)
+
+    monkeypatch.setattr(sv, "read_klines", spy)
+    newest = free(tmp_path, bars=50)  # tanpa tanggal: candle terbaru, yaitu sesudah holdout
+    times = [row["time"] * 1000 for row in newest["payload"]["candles"]]
+    assert times[-1] == hi + 2 * DAY - HOUR and times[0] == hi  # 48 candle sesudah holdout, tidak lebih
+    assert any("dipotong di batas holdout" in note for note in newest["notes"])
+    assert any("dimulai sesudah holdout" in note for note in newest["notes"])
+    before = free(tmp_path, window=(lo - DAY, lo + DAY))
+    times = [row["time"] * 1000 for row in before["payload"]["candles"]]
+    assert times[0] == lo - DAY and times[-1] == lo - HOUR
+    with pytest.raises(sv.SimError, match="di dalam holdout"):
+        free(tmp_path, window=(lo, lo + DAY))
+    assert read and not any(PROJECT_HOLDOUT.overlaps(first, last) for first, last in read)
+
+    monkeypatch.setattr(sv, "read_klines", original)
+    inside_only = tmp_path / "inside"
+    bars = random_bars(1440, seed=3, step=MINUTE, start=lo + 5 * DAY, vol=0.0005)
+    write_klines(inside_only, rows_to_frame(raw_klines(bars)), "BTCUSDT", "1m")
+    with pytest.raises(sv.SimError, match="belum ada di store"):
+        free(inside_only)  # hanya ada candle holdout: dianggap belum ada data
+    with pytest.raises(sv.SimError, match="belum ada di store"):
+        free(tmp_path / "kosong")
+
+
+def test_free_shift_moves_one_screen_and_jumps_over_the_holdout():
+    lo, hi = PROJECT_HOLDOUT.start_ms, PROJECT_HOLDOUT.end_ms
+    assert sv.free_shift(T0 + 100 * HOUR, T0 + 160 * HOUR, 60, HOUR, -1) == (T0 + 40 * HOUR, T0 + 100 * HOUR)
+    assert sv.free_shift(T0 + 100 * HOUR, T0 + 160 * HOUR, 60, HOUR, 1) == (T0 + 160 * HOUR, T0 + 220 * HOUR)
+    # layar terakhir sebelum holdout digeser ke kanan: layar pertama sesudah holdout
+    assert sv.free_shift(lo - 60 * HOUR, lo, 60, HOUR, 1) == (hi, hi + 60 * HOUR)
+    # layar pertama sesudah holdout digeser ke kiri: layar terakhir sebelum holdout
+    assert sv.free_shift(hi, hi + 60 * HOUR, 60, HOUR, -1) == (lo - 60 * HOUR, lo)
+    # geseran yang baru akan menyentuh holdout berhenti tepat di batasnya
+    assert sv.free_shift(lo - 90 * HOUR, lo - 30 * HOUR, 60, HOUR, 1) == (lo - 60 * HOUR, lo)
+    assert sv.free_shift(hi + 30 * HOUR, hi + 90 * HOUR, 60, HOUR, -1) == (hi, hi + 60 * HOUR)
+    for window in (sv.free_shift(lo - 60 * HOUR, lo, 60, HOUR, 1), sv.free_shift(hi, hi + 60 * HOUR, 60, HOUR, -1)):
+        assert not PROJECT_HOLDOUT.overlaps(*window)
+
+
+def test_date_ms_reads_wita_and_refuses_other_text():
+    assert sv.date_ms("2024-01-02") == T0 + DAY - 8 * HOUR  # 00.00 WITA = 16.00 UTC hari sebelumnya
+    assert sv.date_ms(" 2024-01-02 08:00 ") == T0 + DAY
+    for bad in ("", "besok", None, 20240102):
+        with pytest.raises(sv.SimError, match="YYYY-MM-DD"):
+            sv.date_ms(bad)

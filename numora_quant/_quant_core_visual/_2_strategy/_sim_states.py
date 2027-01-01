@@ -79,10 +79,18 @@ def _whole(text: Any, label: str) -> int:
     return int(number)
 
 
+MODE_TEST = "Pengujian"
+MODE_FREE = "Bebas"
+MODES = [MODE_FREE, MODE_TEST]
+
+
 class Sim_State(rx.State):
     """Pilihan dan teks siap tampil sub-tab Simulasi."""
 
     Busy: bool = False
+    Mode: str = MODE_TEST  # "Pengujian" = trade arsip satu catatan; "Bebas" = candle saja, tanggal bebas
+    Free: bool = False
+    Ready: bool = False  # chart sudah pernah tergambar di mode yang sedang dipilih
     Error: str = ""
     Runs: list[str] = []
     Run: str = ""
@@ -153,6 +161,8 @@ class Sim_State(rx.State):
     _tf: int = 0  # timeframe chart pilihan pemilik (menit); 0 = ikut timeframe catatan
     _own_tf: int = 0  # timeframe catatan yang sedang tampil
     _window: list[int] = []  # [awal, akhir) ms dari navigator tanggal; kosong = jendela di sekitar trade
+    _parked: list[Any] = [0, [], sim.DEFAULT_BARS]  # timeframe, jendela, jumlah candle mode yang sedang tidak tampil
+    _view: list[int] = []  # [awal, akhir) ms layar yang sedang tampil (dipakai panah geser chart bebas)
     _started: bool = False
 
     # ------------------------------------------------------------------ bantuan
@@ -206,8 +216,12 @@ class Sim_State(rx.State):
         self._active = [{**item, "params": params} if item["id"] == session["id"] else item for item in self._active]
 
     def _empty(self, message: str) -> None:
-        self.Error, self.Busy = message, False
+        self.Error, self.Busy, self.Ready = message, False, False
         self.Head, self.Legend, self.Rows, self.Notes, self.Total = {}, [], [], [], 0
+
+    def _run_id(self) -> str | None:
+        """Nomor catatan yang digambar; chart bebas memakai tanda `sim.FREE_ID` (tanpa catatan)."""
+        return sim.FREE_ID if self.Free else self._ids.get(self.Run)
 
     def _draw(self):
         """Gambar chart utama lalu panel per jam dan per menit (bila ada session yang dibuka)."""
@@ -241,7 +255,7 @@ class Sim_State(rx.State):
     def _draw_drill(self) -> list:
         """Kirim panel per jam dan per menit. Panel yang pilihannya tidak berubah tidak dihitung ulang."""
         self._sync_blocks()
-        run_id = self._ids.get(self.Run)
+        run_id = self._run_id()
         if run_id is None or not self._drill_day:
             return []
         # Rentang seretan milik chart utama. Garis strategi juga tidak ikut: letaknya bisa jauh dari harga session
@@ -280,11 +294,12 @@ class Sim_State(rx.State):
         """Susun layar dari pilihan sekarang dan kirim ke chart. Pesan salah ditulis ke `Error`; chart lama tetap."""
         self.Busy = False
         self._sync_dock()
-        run_id = self._ids.get(self.Run)
+        run_id = self._run_id()
         if run_id is None:
             self._empty(
                 "Belum ada catatan backtest atau walk-forward yang arsip trade-nya tersimpan. Jalankan "
-                "`python scripts/run_backtest.py ...` di terminal, lalu tekan Muat ulang."
+                "`python scripts/run_backtest.py ...` di terminal, lalu tekan Muat ulang. Chart Bebas tetap bisa "
+                "dipakai tanpa catatan."
             )
             return None
         try:
@@ -305,7 +320,8 @@ class Sim_State(rx.State):
         except Exception as exc:
             self.Error = f"Chart simulasi tidak bisa disusun ({type(exc).__name__})."
             return None
-        self.Error = ""
+        self.Error, self.Ready = "", True
+        self._view = [int(view["start_ms"]), int(view["end_ms"]) + int(view["tf_ms"])]
         self.Total, self.Trade_No = int(view["total"]), int(view["trade_no"])
         self.Trade_Text = str(self.Trade_No)
         self._own_tf, self.Bars_Max = int(view["own_timeframe"]), int(view["bars_limit"])
@@ -356,11 +372,26 @@ class Sim_State(rx.State):
         if self.Run not in self._ids:
             self.Run = self.Runs[0] if self.Runs else ""
             self.Trade_No, self._started = 1, False
-        if not self._started and self.Run:
-            self._active = sim.default_active(self._strategies[self.Run])
-            self._load_profile()
-            self._started = True
+        self._start()
         return True
+
+    def _start(self) -> None:
+        """Pasang indikator bawaan sekali saja. Chart bebas tidak memasang garis strategi."""
+        if self._started or not (self.Run or self.Free):
+            return
+        active = sim.default_active(self._strategies.get(self.Run, ""))
+        self._active = [item for item in active if not (self.Free and item["key"] == "strategy")]
+        self._load_profile()
+        self._started = True
+
+    def _move(self, window: list[int]):
+        """Chart bebas: buka jendela `window`. Bila ditolak, layar yang sedang tampil dibiarkan."""
+        before = list(self._window)
+        self._window = window
+        event = self._draw()
+        if self.Error:
+            self._window = before
+        return event
 
     # ------------------------------------------------------------------ kejadian: buka dan navigasi
     @rx.event
@@ -373,7 +404,38 @@ class Sim_State(rx.State):
             self.Sets, self.Set_Error = presets.names(), ""
         except presets.PresetError as exc:
             self.Sets, self.Set_Error = [], str(exc)
+        if not readable and self.Free:  # chart bebas tidak membutuhkan tracker
+            self._start()
+            return self._draw()
         return self._draw() if readable else None  # pesan tracker rusak tidak ditimpa
+
+    @rx.event
+    def set_mode(self, value: str | list[str]):
+        """Saklar Bebas | Pengujian. Indikator dan setting-nya dibawa; garis strategi hanya ada di mode Pengujian.
+
+        Timeframe, jumlah candle, dan tanggal tiap mode diingat sendiri-sendiri, jadi kembali ke mode sebelumnya
+        membuka layar yang sama.
+        """
+        if not isinstance(value, str) or value not in MODES or value == self.Mode:
+            return None
+        self.Mode, self.Free = value, value == MODE_FREE
+        parked = [self._tf, list(self._window), self._bars]
+        self._tf, self._window, self._bars = int(self._parked[0]), list(self._parked[1]), int(self._parked[2])
+        self._parked = parked
+        self.Bars_Text = str(self._bars)
+        kept = [item for item in self._active if item["key"] not in ("strategy", RANGE_KEY)]
+        fresh: list[dict[str, Any]] = []
+        if not self.Free and self.Run:
+            fresh = [item for item in sim.default_active(self._strategies[self.Run]) if item["key"] == "strategy"]
+        self._active = [*fresh, *kept]
+        self._start()
+        self._drill_day, self.Drill_Day, self.Blocks = 0, "", []
+        self._hour_sig, self._minute_sig = "", ""
+        self.Hour_Error, self.Minute_Error, self.Hour_Notes, self.Minute_Notes = "", "", [], []
+        self.Ready, self.Tool = False, ""
+        self._edit("")
+        self._list()
+        return self._draw()
 
     @rx.event
     def chart_ack(self, result: str = ""):
@@ -396,7 +458,13 @@ class Sim_State(rx.State):
 
     @rx.event
     def step(self, by: int):
-        """Tombol trade sebelumnya (-1) dan berikutnya (+1)."""
+        """Tombol trade sebelumnya (-1) dan berikutnya (+1). Di chart bebas: geser satu layar ke kiri atau kanan."""
+        if self.Free:
+            if len(self._view) != 2:
+                return None
+            tf_ms = (self._tf or sim.FREE_TIMEFRAME) * 60_000
+            width = max((self._view[1] - self._view[0]) // tf_ms, 1)  # geser selebar layar yang sedang tampil
+            return self._move(list(sim.free_shift(self._view[0], self._view[1], width, tf_ms, int(by))))
         target = self.Trade_No + int(by)
         if self.Total and 1 <= target <= self.Total:
             return self._goto(target)
@@ -416,7 +484,7 @@ class Sim_State(rx.State):
         yang diganti, chart tetap di tanggal itu; selain itu chart kembali ke satu trade.
         """
         try:
-            number = _whole(self.Trade_Text, "Nomor trade")
+            number = 1 if self.Free else _whole(self.Trade_Text, "Nomor trade")
             bars = _whole(self.Bars_Text, "Jumlah candle")
             minutes = _whole(self.Timeframe_Text, "Timeframe (menit)") if self.Timeframe_Text.strip() else 0
         except sim.SimError as exc:
@@ -425,6 +493,18 @@ class Sim_State(rx.State):
         if self.Timeframe_Text.strip() and not 1 <= minutes <= sim.MAX_TIMEFRAME:
             self.Error = f"Timeframe diisi bilangan bulat 1 sampai {sim.MAX_TIMEFRAME} menit."
             return None
+        if self.Free:
+            # Tepi kanan layar dijaga; jumlah candle dan timeframe baru dihitung mundur dari situ. Jendela kosong
+            # (candle terbaru) tetap candle terbaru.
+            kept = (self._bars, list(self._window), self._tf)
+            self._bars, self._tf = bars, minutes
+            if self._window and len(self._view) == 2:
+                edge = self._view[1]
+                self._window = [edge - bars * (minutes or sim.FREE_TIMEFRAME) * 60_000, edge]
+            event = self._draw()
+            if self.Error:
+                self._bars, self._window, self._tf = kept
+            return event
         minutes = 0 if minutes == self._own_tf else minutes
         before = (self.Trade_No, self._bars, list(self._window), self._tf)
         only_timeframe = minutes != self._tf and number == self.Trade_No and bars == self._bars
@@ -523,10 +603,20 @@ class Sim_State(rx.State):
 
     @rx.event
     def go_date(self):
-        """Tombol Cari: lompat ke trade pertama pada atau sesudah tanggal WITA yang diisi."""
-        run_id = self._ids.get(self.Run)
+        """Tombol Cari: lompat ke trade pertama pada atau sesudah tanggal WITA yang diisi.
+
+        Di chart bebas: layar dimulai dari tanggal itu.
+        """
+        run_id = self._run_id()
         if run_id is None:
             return None
+        if self.Free:
+            try:
+                start = sim.date_ms(self.Date_Text)
+            except sim.SimError as exc:
+                self.Error = str(exc)
+                return None
+            return self._move([start, start + self._bars * (self._tf or sim.FREE_TIMEFRAME) * 60_000])
         try:
             number = sim.trade_at(self._records, run_id, self.Date_Text)
         except sim.SimError as exc:
@@ -537,7 +627,7 @@ class Sim_State(rx.State):
     @rx.event
     def pick(self, number: str):
         """Klik baris tabel trade."""
-        if number.isdigit() and 1 <= int(number) <= self.Total:
+        if not self.Free and number.isdigit() and 1 <= int(number) <= self.Total:
             return self._goto(int(number))
         return None
 
