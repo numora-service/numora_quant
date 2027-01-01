@@ -118,6 +118,8 @@ dan kontrak yang sudah berakhir. Tabel mentah di `option/eoh/` tetap menyimpan s
 Candle hanya memakai potret yang cap waktunya SEBELUM candle itu tutup. Candle 60 menit yang buka pukul 10.00
 menampilkan potret bercap 10.00 (keadaan saat candle buka), bukan potret 11.00. Candle 15 menit dalam jam yang
 sama mengulang potret itu. Jam tanpa potret membuat garis terputus, tidak ditambal. Ada tes untuk ketiganya.
+Profil "Gamma per strike" memakai aturan yang sama: candle tanpa potret menulis "candle ini tidak punya potret
+opsi", dan ada tes bahwa potret sesudah candle tutup tidak pernah dipakai.
 
 ## Cara pakai di chart
 
@@ -128,6 +130,25 @@ Strategy > Simulasi > tombol Indikator > kelompok Order flow:
 - **Option walls (OI terbesar, opsi Binance).** Dua garis di atas candle: call wall (garis penuh) dan put wall
   (putus-putus). Isian "Jarak terjauh dari harga (%)", bawaan 25: wall yang lebih jauh dari itu tidak digambar
   supaya skala harga tidak melebar sampai candle sulit dibaca. Isi 100 untuk menggambar semuanya.
+- **Gamma per strike (opsi Binance).** Profil di sisi kanan panel harga: satu batang mendatar di tiap harga
+  strike, dari satu sumbu tegak. Hijau ke kanan = net GEX strike itu positif, merah ke kiri = negatif. Garis
+  putus-putus = harga acuan opsi saat potret. Judul di kanan atas menulis waktu potret (WITA), besar batang
+  terpanjang (juta USDT per gerak 1%), dan net semua strike. Yang digambar adalah potret candle di bawah kursor;
+  tanpa kursor, candle terakhir di layar yang punya potret. Isian: "Jarak strike terjauh dari harga (%)" (bawaan
+  15), "Lebar kolom (% lebar chart)" (bawaan 22), saklar "Pisahkan call dan put" (dua batang per strike: GEX call
+  ke kanan, GEX put ke kiri; tidak bergantung pada anggapan arah dealer), dan saklar "Lebarkan skala harga" (skala
+  harga melebar sampai semua strike terlihat; mati = hanya strike di dalam layar harga yang tampak).
+
+### Beda dengan tampilan situs gamma saham
+
+Situs seperti gexstream menggambar hal yang sama dengan "Gamma per strike": profil per strike pada SATU saat.
+Garis "Gamma exposure" di panel bawah adalah jumlah semua batang itu, digambar SEPANJANG waktu. Datanya sama,
+sudut pandangnya berbeda. Yang tidak sama dengan situs itu:
+
+- Satuan. Situs saham memakai "saham per gerak 1 dolar". Di sini juta USDT per gerak harga 1%, supaya angka dari
+  bulan yang harganya berbeda bisa dibandingkan.
+- Sumber. Di sini hanya opsi Binance, sebagian kecil pasar opsi BTC. Bentuk profil di bursa lain bisa berbeda.
+- Titik-titik di samping batang pada situs itu tidak ditiru: artinya tidak bisa dipastikan dari gambarnya.
 
 Pilih tanggal di antara 18 Mei dan 23 Okt 2023 lewat "Lompat ke tanggal", atau tanggal yang potretnya sudah kamu
 kumpulkan. Di luar itu legenda menulis bahwa data opsi tidak ada dan chart tetap terbuka.
@@ -188,11 +209,15 @@ di wall belum pernah diuji.
 
 ## Kode
 
-- `io/option_store.py`: `sync_gex` (unduh arsip), `parse_eoh` (baca CSV), `gex_table` (rumus), `read_gex` dan
+- `io/option_store.py`: `sync_gex` (unduh arsip), `parse_eoh` (baca CSV), `gex_table` (rumus per potret),
+  `strike_table` (rumus yang sama, dijumlah per strike; jumlah semua strike = angka `gex_table`), `read_gex` dan
   `read_contracts` (baca), `gex_summary` (ringkasan), `fetch_snapshot`, `append_snapshot`, `collect_snapshot`
   (potret maju).
 - `scripts/sync_option_gex.py`: perintah unduh arsip. `scripts/collect_option_gex.py`: pengumpul potret maju.
 - `chart_indicators.py`: indikator `gex` dan `gex_walls`. `sim_view.build` menempelkan kolom GEX ke candle hanya
   bila salah satu indikator itu terpasang.
+- Indikator `gex_strikes` (jenis `KIND_STRIKES`): `sim_view._gamma_strikes` membaca tabel kontrak, memasangkan
+  potret ke candle dengan aturan `metrics_store.align` yang sama, dan mengirim `payload.strikes`;
+  `assets/numora_live_chart.js` menggambarnya (`drawStrikeBars`, `drawStrikeLabels`).
 - Tes: `_1_data_n_research/tests/test_option_store.py`, `_2_strategy/tests/test_chart_indicators.py`,
   `_3_backtest_n_optimizing/tests/test_sim_view.py`. Semua tanpa jaringan.

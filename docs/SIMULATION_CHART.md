@@ -214,6 +214,12 @@ adalah konvensi (dealer dianggap memegang call dan menjual put), bukan posisi ya
 sebagian kecil pasar opsi BTC. Rumus, batasan, dan hasil unduhan nyata di
 [DATA_GAMMA_EXPOSURE.md](DATA_GAMMA_EXPOSURE.md).
 
+**Gamma per strike (opsi Binance).** Data yang sama, dilihat per strike pada satu saat: batang mendatar di tiap
+harga strike di sisi kanan chart (hijau ke kanan = net positif, merah ke kiri = negatif), seperti tampilan situs
+gamma saham. Potretnya mengikuti candle di bawah kursor; tanpa kursor, candle terakhir di layar yang punya potret.
+Saklar "Pisahkan call dan put" dan "Lebarkan skala harga" ada di setting indikatornya. Satuannya juta USDT per
+gerak harga 1%, bukan "saham per gerak 1 dolar".
+
 **CVD (delta kumulatif).** Garis di panel bawah: jumlah berjalan volume beli agresif dikurangi volume jual
 agresif. Sumbernya kolom taker buy di candle (sisi agresor yang dicatat bursa), jadi ini BUKAN perkiraan dari arah
 candle. "Reset per session" nyala = garis mulai lagi dari nol tiap 08.00 WITA. Garis naik = pembeli agresif lebih
@@ -357,7 +363,7 @@ Batasan:
 | Tren | EMA, SMA, VWAP harian | di atas candle |
 | Volatilitas | Bollinger Bands, Donchian Channel, ATR, Realized volatility | Bollinger dan Donchian di atas candle; ATR dan volatilitas di panel sendiri |
 | Momentum | RSI, Momentum, Squeeze Momentum (LazyBear) | panel sendiri |
-| Order flow | Aggression z-score, CVD (delta kumulatif), Gamma exposure (opsi Binance), Open interest (futures), Perubahan open interest, Rasio long/short (futures), Rasio taker beli/jual, Volume delta, Volume | panel sendiri |
+| Order flow | Aggression z-score, CVD (delta kumulatif), Gamma exposure (opsi Binance), Gamma per strike (opsi Binance), Open interest (futures), Perubahan open interest, Rasio long/short (futures), Rasio taker beli/jual, Volume delta, Volume | panel sendiri |
 | Order flow | Option walls (OI terbesar, opsi Binance) | di atas candle |
 | Profil | Profil session (tata letak Research), Profil rentang, Volume Profile harian, TPO harian | di atas candle |
 | Level | Level session (high, low, close kemarin, median berjalan) | di atas candle |

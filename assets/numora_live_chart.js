@@ -32,6 +32,7 @@
  *                     docs/INDICATOR_MANUAL.md
  *   payload.trades    kotak tiap trade arsip: area risiko (masuk ke stop), area hasil (masuk ke keluar)
  *   payload.ranges    profil rentang (Volume Profile/TPO untuk rentang yang ditarik dengan mouse)
+ *   payload.strikes   profil gamma per strike (batang mendatar di harga strike, potret opsi per candle)
  *   NumoraLive.setTool(id, "range")   berikutnya, menyeret di chart membuat rentang baru
  *   NumoraLive.setRanges(id, payload) ganti profil rentang tanpa membangun ulang chart
  *   NumoraLive.takeRange(id)          rentang yang baru selesai ditarik (dibaca Python setelah tombol tersembunyi
@@ -90,6 +91,10 @@
   var RANGE_BAR = 16; // tinggi batang judul rentang (pegangan untuk memindah)
   var RANGE_STRIP = 3; // tinggi garis di dasar panel saat rentang tidak disentuh (batang judul muncul saat disentuh)
   var RANGE_PAD = 10; // piksel di atas dan di bawah profil yang masih dihitung bagian dari tepi rentang
+  var STRIKE_PAD = 6; // jarak kolom gamma per strike dari tepi kanan panel harga
+  var STRIKE_THICK = 9; // tebal batang paling besar, piksel
+  var STRIKE_FILL = 0.55;
+  var STRIKE_TITLE_Y = 12;
   var TRADE_RISK_FILL = 0.1;
   var TRADE_RESULT_FILL = 0.26;
   var charts = {};
@@ -1858,6 +1863,207 @@
     };
   }
 
+  // Profil gamma per strike (payload.strikes): potret opsi untuk candle di bawah kursor, atau candle terakhir di
+  // layar yang punya potret. Batang mendatar di harga strike, dari satu sumbu tegak di sisi kanan panel harga:
+  // positif (hijau) ke kanan, negatif (merah) ke kiri. Angka dalam juta USDT per gerak harga 1%.
+  function toStrikes(payload) {
+    var raw = payload.strikes;
+    if (!raw || !raw.snaps || !raw.snaps.length) return null;
+    var at = {};
+    (raw.at || []).forEach(function (pair) {
+      at[shift(pair[0], payload)] = pair[1];
+    });
+    var low = Infinity;
+    var high = -Infinity;
+    raw.snaps.forEach(function (snap) {
+      if (!snap.strikes.length) return;
+      low = Math.min(low, snap.strikes[0]);
+      high = Math.max(high, snap.strikes[snap.strikes.length - 1]);
+    });
+    return {
+      group: raw.group,
+      width: raw.width || 22,
+      split: !!raw.split,
+      fit: !!raw.fit && isFinite(low) && high > low,
+      low: low,
+      high: high,
+      snaps: raw.snaps,
+      at: at,
+    };
+  }
+
+  function strikeSnap(held) {
+    var data = held.strikes;
+    if (!data) return null;
+    var time = held.cursorTime;
+    if (time !== null && time !== undefined) {
+      var slot = data.at[time];
+      return slot === undefined ? { snap: null, cursor: true } : { snap: data.snaps[slot], cursor: true };
+    }
+    var range = held.chart.timeScale().getVisibleLogicalRange();
+    if (!range || !held.candles.length) return null;
+    var last = Math.min(held.candles.length - 1, Math.floor(range.to));
+    var first = Math.max(0, Math.ceil(range.from));
+    for (var index = last; index >= first; index--) {
+      var found = data.at[held.candles[index].time];
+      if (found !== undefined) return { snap: data.snaps[found], cursor: false };
+    }
+    return { snap: null, cursor: false };
+  }
+
+  function strikeNumber(value) {
+    var digits = Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2;
+    return value.toLocaleString("id-ID", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function strikeLayout(held, size) {
+    var picked = strikeSnap(held);
+    held.strikeShown = null;
+    if (!picked) return null;
+    var data = held.strikes;
+    var half = Math.max(20, (size.width * data.width) / 200);
+    var layout = { picked: picked, half: half, axis: size.width - half - STRIKE_PAD, rows: [], peak: 0, thick: 2 };
+    var snap = picked.snap;
+    if (!snap) return layout;
+    var previous = null;
+    var gap = Infinity;
+    for (var index = 0; index < snap.strikes.length; index++) {
+      var y = held.candle.priceToCoordinate(snap.strikes[index]);
+      if (y === null || y < 0 || y > size.height) continue;
+      var call = snap.call[index];
+      var put = snap.put[index];
+      layout.rows.push({ strike: snap.strikes[index], y: y, call: call, put: put, net: call - put });
+      layout.peak = Math.max(layout.peak, data.split ? Math.max(call, put) : Math.abs(call - put));
+      if (previous !== null) gap = Math.min(gap, Math.abs(previous - y));
+      previous = y;
+    }
+    layout.thick = Math.max(1, Math.min(STRIKE_THICK, isFinite(gap) ? Math.floor(gap * 0.7) : STRIKE_THICK));
+    held.strikeShown = { time: snap.time, label: snap.label, rows: layout.rows.length, peak: layout.peak, axis: layout.axis };
+    return layout;
+  }
+
+  function drawStrikeBars(held, ctx, size) {
+    var layout = strikeLayout(held, size);
+    held.strikeLayout = layout;
+    if (!layout || !layout.rows.length || !(layout.peak > 0)) return;
+    var split = held.strikes.split;
+    var unit = layout.half / layout.peak;
+    ctx.save();
+    layout.rows.forEach(function (row) {
+      var top = Math.round(row.y - layout.thick / 2);
+      if (split) {
+        ctx.fillStyle = "rgba(" + UP_RGB + "," + STRIKE_FILL + ")";
+        ctx.fillRect(layout.axis, top, row.call * unit, layout.thick);
+        ctx.fillStyle = "rgba(" + DOWN_RGB + "," + STRIKE_FILL + ")";
+        ctx.fillRect(layout.axis - row.put * unit, top, row.put * unit, layout.thick);
+      } else if (row.net >= 0) {
+        ctx.fillStyle = "rgba(" + UP_RGB + "," + STRIKE_FILL + ")";
+        ctx.fillRect(layout.axis, top, row.net * unit, layout.thick);
+      } else {
+        ctx.fillStyle = "rgba(" + DOWN_RGB + "," + STRIKE_FILL + ")";
+        ctx.fillRect(layout.axis + row.net * unit, top, -row.net * unit, layout.thick);
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawStrikeLabels(held, ctx, size) {
+    var layout = held.strikeLayout;
+    if (!layout) return;
+    var data = held.strikes;
+    var snap = layout.picked.snap;
+    var right = size.width - STRIKE_PAD;
+    ctx.save();
+    ctx.font = "11px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    ctx.fillStyle = TEXT;
+    if (!snap) {
+      ctx.fillText(
+        layout.picked.cursor ? "Gamma per strike: candle ini tidak punya potret opsi" : "Gamma per strike: tidak ada potret di layar",
+        right,
+        STRIKE_TITLE_Y
+      );
+      ctx.restore();
+      return;
+    }
+    ctx.fillText("Gamma per strike  " + snap.label + " WITA", right, STRIKE_TITLE_Y);
+    var second = layout.rows.length
+      ? "batang terpanjang " + strikeNumber(layout.peak) + " jt USDT per 1%"
+      : "strike di luar layar harga";
+    ctx.fillText(second + (data.split ? "" : "   net semua strike " + strikeNumber(snap.net_all)), right, STRIKE_TITLE_Y + 14);
+    if (layout.rows.length) {
+      ctx.strokeStyle = RANGE_AXIS;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      var low = layout.rows[0].y;
+      var high = layout.rows[layout.rows.length - 1].y;
+      ctx.moveTo(Math.round(layout.axis) + 0.5, Math.min(low, high) - layout.thick);
+      ctx.lineTo(Math.round(layout.axis) + 0.5, Math.max(low, high) + layout.thick);
+      ctx.stroke();
+      // Angka di batang terpanjang tiap sisi, supaya besarnya terbaca tanpa menebak dari panjang batang.
+      var best = { up: null, down: null };
+      layout.rows.forEach(function (row) {
+        var up = data.split ? row.call : Math.max(row.net, 0);
+        var down = data.split ? row.put : Math.max(-row.net, 0);
+        if (up > 0 && (!best.up || up > best.up.value)) best.up = { value: up, row: row };
+        if (down > 0 && (!best.down || down > best.down.value)) best.down = { value: down, row: row };
+      });
+      ctx.font = "10px sans-serif";
+      if (best.up) {
+        ctx.fillStyle = UP;
+        ctx.textAlign = "right";
+        ctx.fillText(strikeNumber(best.up.row.strike) + "  +" + strikeNumber(best.up.value), right, best.up.row.y - layout.thick / 2 - 6);
+      }
+      if (best.down) {
+        ctx.fillStyle = DOWN;
+        ctx.textAlign = "left";
+        ctx.fillText(strikeNumber(best.down.row.strike) + "  \u2212" + strikeNumber(best.down.value), layout.axis - layout.half, best.down.row.y - layout.thick / 2 - 6);
+      }
+    }
+    var spotY = held.candle.priceToCoordinate(snap.spot);
+    if (spotY !== null && spotY >= 0 && spotY <= size.height) {
+      ctx.strokeStyle = VP_LINE;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(layout.axis - layout.half, Math.round(spotY) + 0.5);
+      ctx.lineTo(right, Math.round(spotY) + 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "10px sans-serif";
+      ctx.fillStyle = VP_LINE;
+      ctx.textAlign = "left";
+      ctx.fillText("acuan " + strikeNumber(snap.spot), layout.axis - layout.half, spotY + 8);
+    }
+    ctx.restore();
+  }
+
+  function strikePrimitive(held) {
+    var views = layered(held, [
+      [drawStrikeBars, "bottom"],
+      [drawStrikeLabels, "top"],
+    ]);
+    return {
+      attached: function (param) {
+        held.redrawStrikes = param.requestUpdate;
+      },
+      detached: function () {
+        held.redrawStrikes = null;
+      },
+      // Saklar "Lebarkan skala harga": skala otomatis ikut memuat strike terendah dan tertinggi semua potret di
+      // layar (bukan hanya potret di bawah kursor, supaya skala tidak melompat saat kursor digeser).
+      autoscaleInfo: function () {
+        var data = held.strikes;
+        if (!data || !data.fit) return null;
+        return { priceRange: { minValue: data.low, maxValue: data.high } };
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return views;
+      },
+    };
+  }
+
   // Candle terdekat ke koordinat x (indeks di held.candles), dijepit ke candle yang ada.
   function barAt(held, x) {
     if (!held.candles.length) return null;
@@ -2428,11 +2634,17 @@
       candle.attachPrimitive(rangePrimitive(held));
       installRangeTool(held);
     }
+    if (payload.strikes) candle.attachPrimitive(strikePrimitive(held));
     attachDrawings(held, payload); // gambar skrip indikator: di atas profil, di bawah area posisi
     candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
       paintLegend(held, param && param.time !== undefined ? param.time : null);
+      var time = param && param.time !== undefined ? param.time : null;
+      if (held.strikes && held.cursorTime !== time) {
+        held.cursorTime = time;
+        if (held.redrawStrikes) held.redrawStrikes();
+      }
     });
     charts[id] = held;
     return held;
@@ -2562,6 +2774,8 @@
     });
     held.profiles = toProfiles(payload);
     held.ranges = toRanges(payload);
+    held.strikes = toStrikes(payload);
+    held.cursorTime = null;
     held.trades = toTrades(payload);
     held.focus = payload.focus === undefined ? null : payload.focus;
     addFootprints(held, payload.footprints, payload);
@@ -2717,6 +2931,9 @@
       drawings: held.drawings.map(function (layer) {
         return { group: layer.group, pane: layer.pane, drawn: layer.stats };
       }),
+      strikes: held.strikes
+        ? { snaps: held.strikes.snaps.length, split: held.strikes.split, fit: held.strikes.fit, shown: held.strikeShown || null }
+        : null,
       trades: held.trades.length,
       tradesDrawn: held.tradesDrawn,
       focus: held.focus,

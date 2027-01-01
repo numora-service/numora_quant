@@ -76,6 +76,7 @@ NET, TOTAL, CALL_WALL, PUT_WALL = "net_gex", "total_gex", "call_oi_wall", "put_o
 OPTION_REST = "https://eapi.binance.com"
 GEX_VALUES = ("spot", "call_gex", "put_gex", NET, TOTAL, CALL_WALL, PUT_WALL, "call_oi", "put_oi", "contracts")
 GEX_COLUMNS = (TIME, *GEX_VALUES)
+STRIKE_COLUMNS = (TIME, "strike", "spot", "call_gex", "put_gex", NET)
 _CSV = (
     "date,hour,symbol,underlying,type,strike,open,high,low,close,volume_contracts,volume_usdt,best_bid_price,"
     "best_ask_price,best_bid_qty,best_ask_qty,best_buy_iv,best_sell_iv,mark_price,mark_iv,delta,gamma,vega,theta,"
@@ -142,6 +143,45 @@ def parse_eoh(content: bytes, symbol: str, day_ms: int) -> pd.DataFrame:
     return frame.reset_index(drop=True)
 
 
+def _live(contracts: pd.DataFrame) -> pd.DataFrame:
+    """Kontrak yang dihitung, dengan kolom `spot` dan `gex` (USDT per gerak 1%, positif). Aturan: lihat `gex_table`."""
+    live = contracts[(contracts["open_interest"] > 0) & (contracts["gamma"] > 0)].copy()
+    live = live[live["open_interest_usdt"] > 0]
+    if not live.empty:  # tabel kosong tidak punya kolom teks `expiry` yang bisa diurai
+        expiry = pd.to_datetime("20" + live["expiry"], format="%Y%m%d")
+        expiry_ms = (expiry - pd.Timestamp(0)) // pd.Timedelta(milliseconds=1) + EXPIRY_HOUR_MS
+        live = live[expiry_ms > live[TIME]]
+    if live.empty:
+        return live.assign(spot=np.nan, gex=np.nan)
+    live["implied"] = live["open_interest_usdt"] / live["open_interest"]
+    live["spot"] = live.groupby(TIME)["implied"].transform("median")
+    live["gex"] = live["gamma"] * live["open_interest"] * CONTRACT_UNIT * live["spot"] ** 2 * MOVE
+    return live
+
+
+def strike_table(contracts: pd.DataFrame) -> pd.DataFrame:
+    """GEX per strike per potret (`STRIKE_COLUMNS`): bahan profil "gamma per strike".
+
+    Kontrak yang dihitung dan rumusnya sama dengan `gex_table`; bedanya di sini GEX dijumlah per strike (semua
+    kedaluwarsa digabung), bukan per potret. Jadi jumlah `net_gex` semua strike satu potret = `net_gex` potret itu
+    di `gex_table`.
+
+    Kolom: `time`, `strike`, `spot`, `call_gex` dan `put_gex` (USDT per gerak 1%, keduanya positif), `net_gex` =
+    call dikurangi put. Urut menurut `time` lalu `strike`. Tanda `net_gex` KONVENSI, sama seperti di `gex_table`.
+    """
+    live = _live(contracts)
+    if live.empty:
+        return _empty(STRIKE_COLUMNS)
+    live["call_gex"] = live["gex"].where(live["side"] == "C", 0.0)
+    live["put_gex"] = live["gex"].where(live["side"] == "P", 0.0)
+    out = live.groupby([TIME, "strike"], as_index=False).agg(
+        spot=("spot", "first"), call_gex=("call_gex", "sum"), put_gex=("put_gex", "sum")
+    )
+    out[NET] = out["call_gex"] - out["put_gex"]
+    out = out.sort_values([TIME, "strike"], kind="stable").reset_index(drop=True)
+    return out[list(STRIKE_COLUMNS)].astype({TIME: "int64", **{name: float for name in STRIKE_COLUMNS[1:]}})
+
+
 def gex_table(contracts: pd.DataFrame) -> pd.DataFrame:
     """Ringkas tabel kontrak menjadi satu baris per potret (`GEX_COLUMNS`).
 
@@ -157,16 +197,9 @@ def gex_table(contracts: pd.DataFrame) -> pd.DataFrame:
     terbesar (semua kedaluwarsa dijumlah per strike), `call_oi` dan `put_oi` (kontrak), `contracts` (jumlah kontrak
     yang dihitung).
     """
-    live = contracts[(contracts["open_interest"] > 0) & (contracts["gamma"] > 0)].copy()
-    live = live[live["open_interest_usdt"] > 0]
-    expiry = pd.to_datetime("20" + live["expiry"], format="%Y%m%d")
-    expiry_ms = (expiry - pd.Timestamp(0)) // pd.Timedelta(milliseconds=1) + EXPIRY_HOUR_MS
-    live = live[expiry_ms > live[TIME]]
+    live = _live(contracts)
     if live.empty:
         return _empty(GEX_COLUMNS)
-    live["implied"] = live["open_interest_usdt"] / live["open_interest"]
-    live["spot"] = live.groupby(TIME)["implied"].transform("median")
-    live["gex"] = live["gamma"] * live["open_interest"] * CONTRACT_UNIT * live["spot"] ** 2 * MOVE
     calls, puts = live[live["side"] == "C"], live[live["side"] == "P"]
     out = pd.DataFrame({"spot": live.groupby(TIME)["spot"].first()})
     out["call_gex"] = calls.groupby(TIME)["gex"].sum()

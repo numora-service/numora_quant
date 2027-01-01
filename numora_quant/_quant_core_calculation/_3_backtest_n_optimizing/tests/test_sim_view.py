@@ -1182,3 +1182,80 @@ def test_gamma_exposure_comes_from_the_option_archive_and_never_uses_a_later_sna
     out = view(runs, store, trade_no=2, active=active)
     assert not [row for row in out["payload"]["overlays"] if row["group"] in {item["id"] for item in active}]
     assert all("sync_option_gex.py" in row["detail"] for row in out["legend"])
+
+
+def test_gamma_per_strike_sends_one_profile_per_snapshot_and_never_uses_a_later_snapshot(
+    runs, store, minute_bars, tmp_path_factory
+):
+    root = tmp_path_factory.mktemp("strike_store")
+    write_klines(root, rows_to_frame(raw_klines(minute_bars)), "BTCUSDT", "1m")
+    pieces = []
+    for stamp in np.arange(T0 + HOUR, T0 + DAYS * DAY + HOUR, HOUR):
+        hour = int(stamp - T0) // HOUR  # potret bercap jam ke-k: GEX call di strike 110 = k juta USDT
+        if hour == 101:
+            continue  # satu jam tanpa potret
+        # (strike, sisi, gamma); open interest 10.000 kontrak, harga acuan 100: GEX = gamma x 1 juta USDT.
+        chain = [(90.0, "P", 2.0), (100.0, "C", 3.0), (100.0, "P", 1.0), (110.0, "C", float(hour)), (200.0, "C", 5.0)]
+        for strike, side, gamma in chain:
+            pieces.append(
+                {
+                    ms.TIME: int(stamp),
+                    "contract": f"BTC-991231-{strike:g}-{side}",
+                    "expiry": "991231",
+                    "side": side,
+                    "strike": strike,
+                    "mark_price": 1.0,
+                    "mark_iv": 0.5,
+                    "delta": 0.5,
+                    "gamma": gamma,
+                    "open_interest": 10_000.0,
+                    "open_interest_usdt": 1_000_000.0,
+                }
+            )
+    table = pd.DataFrame(pieces)[list(ops.CONTRACT_COLUMNS)]
+    folder = ops.option_folder(root, "BTCUSDT", "eoh")
+    folder.mkdir(parents=True)
+    for day, part in table.groupby((table[ms.TIME] - HOUR) // DAY):  # potret 00.00 disimpan di berkas hari sebelumnya
+        part.to_parquet(folder / f"{pd.Timestamp(int(day) * DAY, unit='ms'):%Y-%m-%d}.parquet", index=False)
+
+    active = [sv.new_item(ci.GEX_STRIKES, [])]
+    out = view(runs, root, trade_no=2, active=active)  # 60 candle 60 menit di sekitar jam ke-100
+    body = out["payload"]["strikes"]
+    (legend,) = [row for row in out["legend"] if row["key"] == ci.GEX_STRIKES]
+    assert not legend["problem"] and legend["detail"] == "59 potret, 59 dari 60 candle"
+    assert (body["group"], body["width"], body["split"], body["fit"]) == (active[0]["id"], 22.0, False, False)
+    assert not [row for row in out["payload"]["overlays"] if row["group"] == active[0]["id"]]  # bukan garis
+    at = {time * 1000: body["snaps"][index] for time, index in body["at"]}
+    candles = [row["time"] * 1000 for row in out["payload"]["candles"]]
+    assert len(candles) == 60 and (T0 + 101 * HOUR) in candles and (T0 + 101 * HOUR) not in at
+    for open_ms in candles:
+        hour = (open_ms - T0) // HOUR
+        if hour == 101:
+            continue
+        snap = at[open_ms]  # candle yang buka di jam k memakai potret bercap jam k, bukan potret jam k+1
+        assert snap["time"] * 1000 == open_ms and snap["spot"] == 100.0
+        assert snap["strikes"] == [90.0, 100.0, 110.0]  # strike 200 lebih jauh dari 15% harga
+        assert snap["call"] == [0.0, 3.0, float(hour)] and snap["put"] == [2.0, 1.0, 0.0]
+        assert snap["net_all"] == pytest.approx(3.0 + hour + 5.0 - 3.0)  # semua strike, termasuk yang tidak digambar
+    assert at[T0 + 100 * HOUR]["label"].endswith(":00") and len(body["snaps"]) == 59
+
+    wide = sv.with_params(active, active[0]["id"], {"span": "100", "split": True, "fit": True, "width": "30"})
+    body = view(runs, root, trade_no=2, active=wide)["payload"]["strikes"]
+    assert body["snaps"][0]["strikes"] == [90.0, 100.0, 110.0, 200.0]
+    assert (body["split"], body["fit"], body["width"]) == (True, True, 30.0)
+    with pytest.raises(ci.IndicatorError):
+        sv.with_params(active, active[0]["id"], {"span": "0.5"})
+
+    # Timeframe 240 menit: candle memakai potret terakhir SEBELUM candle itu tutup (bercap jam buka + 3).
+    out = view(runs, root, trade_no=2, active=active, timeframe=240)
+    body = out["payload"]["strikes"]
+    for time, index in body["at"]:
+        assert body["snaps"][index]["time"] * 1000 in (time * 1000 + 3 * HOUR, time * 1000 + 2 * HOUR)
+        assert body["snaps"][index]["time"] * 1000 < time * 1000 + 4 * HOUR
+
+    # Indikator disembunyikan: tidak ada yang dikirim. Store tanpa data opsi: legenda mengatakan apa yang diunduh.
+    hidden = [{**active[0], "visible": False}]
+    assert view(runs, root, trade_no=2, active=hidden)["payload"]["strikes"] is None
+    out = view(runs, store, trade_no=2, active=active)
+    (legend,) = [row for row in out["legend"] if row["key"] == ci.GEX_STRIKES]
+    assert out["payload"]["strikes"] is None and legend["problem"] and "sync_option_gex.py" in legend["detail"]

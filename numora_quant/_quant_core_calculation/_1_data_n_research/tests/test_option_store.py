@@ -141,6 +141,36 @@ def test_gex_table_matches_the_formula_by_hand():
     assert ops.gex_table(near)[ops.CALL_WALL].iloc[0] == 24000.0
 
 
+def test_strike_table_sums_each_strike_over_expiries_and_adds_up_to_the_snapshot_total():
+    contracts = ops.parse_eoh(csv(chain(T, hours=[0, 1])), SYMBOL, T)
+    table = ops.strike_table(contracts)
+    unit = SPOT**2 * 0.01
+    assert list(table.columns) == list(ops.STRIKE_COLUMNS) and table[ms.TIME].dtype == "int64"
+    first = table[table[ms.TIME] == T + HOUR].set_index("strike")
+    assert list(first.index) == [18000.0, 20000.0, 22000.0]  # urut naik; strike 30000 tanpa open interest dibuang
+    assert first.loc[22000.0, "call_gex"] == pytest.approx(0.00002 * 100 * unit) and first.loc[22000.0, "put_gex"] == 0
+    assert first.loc[18000.0, ops.NET] == pytest.approx(-0.00001 * 300 * unit)
+    # Strike 20000: call kedaluwarsa Juni dan put kedaluwarsa September digabung di satu baris.
+    assert first.loc[20000.0, "call_gex"] == pytest.approx(0.00005 * 10 * unit)
+    assert first.loc[20000.0, "put_gex"] == pytest.approx(0.00004 * 20 * unit)
+    assert first.loc[20000.0, ops.NET] == pytest.approx((0.00005 * 10 - 0.00004 * 20) * unit)
+    assert first["spot"].to_numpy() == pytest.approx(np.full(3, SPOT))
+    # Jumlah semua strike satu potret = angka potret itu di `gex_table`.
+    totals = table.groupby(ms.TIME)[["call_gex", "put_gex", ops.NET]].sum()
+    whole = ops.gex_table(contracts).set_index(ms.TIME)
+    for name in ("call_gex", "put_gex", ops.NET):
+        assert totals[name].to_numpy() == pytest.approx(whole[name].to_numpy())
+    assert ops.strike_table(contracts[contracts["open_interest"].isna()]).empty
+    assert list(ops.strike_table(contracts.iloc[:0]).columns) == list(ops.STRIKE_COLUMNS)
+    # Kontrak yang sudah berakhir saat potret tidak ikut, sama seperti di `gex_table`.
+    late = T + 29 * DAY  # 30 Juni 2023: kontrak 230630 berakhir 08.00 UTC
+    rows = [line(late, 6, "230630", 20000, "C", 0.5, 10), line(late, 9, "230630", 20000, "C", 0.5, 10)]
+    rows.append(line(late, 9, "230929", 21000, "C", 0.00001, 10))
+    after = ops.strike_table(ops.parse_eoh(csv(rows), SYMBOL, late))
+    assert after[after[ms.TIME] == late + 10 * HOUR]["strike"].tolist() == [21000.0]
+    assert after[after[ms.TIME] == late + 7 * HOUR]["strike"].tolist() == [20000.0]
+
+
 def test_contracts_that_already_expired_at_the_snapshot_are_left_out():
     # Kontrak 230601 berakhir 08.00 UTC tanggal 1 Juni. Baris jam 06 = potret 07.00 (masih hidup), baris jam 07 =
     # potret 08.00 (sudah berakhir), baris jam 08 = potret 09.00.

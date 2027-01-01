@@ -44,6 +44,7 @@ KIND_SERIES = "series"  # batang bawaan chart (volume, delta); tidak punya `func
 KIND_RANGE = "range"  # profil rentang: dipilih dari daftar lalu ditarik dengan mouse di chart
 KIND_SESSION = "session"  # profil tiap session di layar, tata letak tab Research (hitungan = profil rentang)
 KIND_STRATEGY = "strategy"  # garis milik strategi yang diuji (`StrategySpec.plots`), dengan parameter catatannya
+KIND_STRIKES = "strikes"  # profil gamma per strike (batang mendatar di harga strike), dihitung `sim_view`
 KIND_SCRIPT = "script"  # skrip kit indikator (`features/kit`): plot dan gambar, lihat docs/INDICATOR_MANUAL.md
 SCRIPT_PREFIX = "skrip_"  # kunci katalog skrip = awalan ini + key skrip, supaya tidak bertabrakan dengan bawaan
 SCRIPT_GROUP = "Skrip"
@@ -60,6 +61,7 @@ RATIO_TOP_ACCOUNTS = "count_toptrader_long_short_ratio"  # topLongShortAccountRa
 RATIO_TOP_POSITIONS = "sum_toptrader_long_short_ratio"  # topLongShortPositionRatio
 RATIO_ALL_ACCOUNTS = "count_long_short_ratio"  # globalLongShortAccountRatio
 GEX_KEYS = frozenset({"gex", "gex_walls"})  # indikator yang butuh kolom `io/option_store.py` di `bars`
+GEX_STRIKES = "gex_strikes"  # profil per strike; datanya tabel kontrak, bukan kolom di `bars`
 GEX_NET, GEX_TOTAL, GEX_CALL_WALL, GEX_PUT_WALL = "net_gex", "total_gex", "call_oi_wall", "put_oi_wall"
 GEX_MISSING = (
     "data opsi belum ada di komputer ini untuk tanggal ini. Jalankan `python scripts/sync_option_gex.py` sekali "
@@ -124,8 +126,8 @@ class ChartIndicator:
         read: Cara membaca.
         limits: Batasan.
         pane: `PANE_PRICE` atau `PANE_OWN`.
-        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_SESSION`, `KIND_STRATEGY`, atau
-            `KIND_SCRIPT`.
+        kind: `KIND_LINES`, `KIND_PROFILE`, `KIND_SERIES`, `KIND_RANGE`, `KIND_SESSION`, `KIND_STRATEGY`,
+            `KIND_SCRIPT`, atau `KIND_STRIKES`.
         params: Angka yang bisa diubah.
         function: `(bars, params) -> {nama garis: deret}` untuk `KIND_LINES`.
         warmup: `(params) -> jumlah candle` sebelum layar yang perlu ikut dihitung supaya nilai di candle
@@ -902,6 +904,65 @@ register(
         function=_gex_walls,
         short=lambda p: f"maks {float(p['max_distance']):g}%",
         dashed=("Put wall",),
+        single=True,
+    )
+)
+register(
+    ChartIndicator(
+        key=GEX_STRIKES,
+        name="Gamma per strike (opsi Binance)",
+        group="Order flow",
+        use="Profil gamma exposure per strike di sisi kanan chart: satu batang mendatar di tiap harga strike. Untuk "
+        "melihat di strike mana gamma menumpuk pada satu saat, bukan hanya jumlahnya sepanjang waktu.",
+        read="Batang hijau ke kanan = net GEX positif di strike itu (GEX call lebih besar), merah ke kiri = negatif "
+        "(GEX put lebih besar). Satuan: juta USDT per gerak harga 1%. Batang terpanjang selalu selebar kolomnya, "
+        "jadi baca besarnya dari angka di judul. Garis putus-putus = harga acuan opsi saat potret. Yang digambar "
+        "adalah potret untuk candle di bawah kursor; tanpa kursor, candle terakhir di layar yang punya potret. "
+        "Jumlah semua batang = net GEX di indikator Gamma exposure.",
+        limits="Riwayat: arsip Binance 18 Mei sampai 23 Okt 2023 (per jam), lalu hanya potret yang kamu kumpulkan "
+        "sendiri. Potret dipakai oleh candle yang tutup sesudah potret itu diambil, tidak pernah sebaliknya. Tanda "
+        "hijau dan merah adalah KONVENSI (anggapan dealer memegang call dan menjual put), bukan posisi dealer yang "
+        "teramati. Binance hanya sebagian kecil pasar opsi BTC, jadi bentuknya bisa berbeda dari situs yang memakai "
+        "bursa lain. Satuan di situs saham (saham per gerak 1 dolar) tidak sama dengan di sini. Belum pernah diuji "
+        "sebagai sinyal.",
+        kind=KIND_STRIKES,
+        params=(
+            ParamSpec(
+                "span",
+                "Jarak strike terjauh dari harga (%)",
+                15.0,
+                FLOAT,
+                1.0,
+                100.0,
+                "Strike yang lebih jauh dari ini tidak digambar. Strike di luar layar harga juga tidak terlihat.",
+            ),
+            ParamSpec(
+                "width",
+                "Lebar kolom (% lebar chart)",
+                22.0,
+                FLOAT,
+                5.0,
+                60.0,
+                "Lebar seluruh kolom profil di sisi kanan; setengahnya untuk batang positif, setengahnya negatif.",
+            ),
+            ParamSpec(
+                "split",
+                "Pisahkan call dan put",
+                False,
+                BOOL,
+                hint="Nyala: tiap strike punya dua batang, GEX call (hijau, ke kanan) dan GEX put (merah, ke kiri), "
+                "bukan selisihnya. Tampilan ini tidak bergantung pada anggapan arah dealer.",
+            ),
+            ParamSpec(
+                "fit",
+                "Lebarkan skala harga",
+                False,
+                BOOL,
+                hint="Nyala: skala harga melebar sampai strike terendah dan tertinggi terlihat, jadi candle tampak "
+                "lebih pendek. Mati: skala mengikuti candle dan hanya strike di dalam layar yang terlihat.",
+            ),
+        ),
+        short=lambda p: f"maks {float(p['span']):g}%" + (" call dan put" if p["split"] else " net"),
         single=True,
     )
 )

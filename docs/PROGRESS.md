@@ -2728,6 +2728,33 @@ lainnya, coba diatur agar tidak menghalangi ketika ditaruh". Hanya tampilan; hit
   rentang memunculkan batang judul, memindah dan melebarkan tetap bekerja, kursor di tepi di atas profil tidak
   mengubah kursor. Tidak dicek: panel per jam dan per menit (memakai berkas JS yang sama).
 
+## Gamma per strike di chart Simulasi (1 Jan 2027 pagi)
+
+Cabang `feat/gex-strike-profile` (di atas `fix/range-box-unobtrusive`). Pertanyaan pemilik, dengan gambar situs
+gexstream: "setauku bentuk gamma exposure kayak gambar no 2 punya mu kok beda?". Jawabannya: yang sudah ada
+adalah net GEX SEPANJANG waktu (satu angka per jam); gambar itu profil PER STRIKE pada satu saat. Datanya sama,
+jadi tampilan per strike ditambahkan. Hanya tampilan; tidak ada strategi yang dijalankan, hitungan tetap 2.646.
+
+- `io/option_store.py`: `strike_table` (GEX per strike per potret). Aturan kontrak dan rumus dipindah ke `_live`
+  dan dipakai bersama `gex_table`, jadi jumlah semua strike = net GEX potret (ada tesnya). Tabel kontrak kosong
+  kini tidak membuat `gex_table` gagal.
+- `chart_indicators.py`: indikator `gex_strikes` "Gamma per strike (opsi Binance)", jenis baru `KIND_STRIKES`,
+  kelompok Order flow, dengan kegunaan, cara baca, batasan. Isian: jarak strike terjauh (15%), lebar kolom (22%),
+  saklar "Pisahkan call dan put", saklar "Lebarkan skala harga".
+- `sim_view._gamma_strikes`: potret dipasangkan ke candle dengan `metrics_store.align` (potret terakhir sebelum
+  candle tutup, umur paling lama satu candle atau satu jam). Dikirim sebagai `payload.strikes`.
+- `assets/numora_live_chart.js`: batang mendatar di harga strike di sisi kanan panel harga, garis harga acuan,
+  judul (waktu potret WITA, batang terpanjang, net semua strike), angka di batang terpanjang tiap sisi. Potret
+  mengikuti kursor. `inspect().strikes` untuk pemeriksaan.
+- Tes: 3 tes baru (`test_option_store.py`, `test_chart_indicators.py`, `test_sim_view.py`), tanpa jaringan.
+- Dicek di browser dengan arsip nyata (T000023, 60 menit, lompat ke 20 Mei 2023): 225 potret untuk 300 candle;
+  tampilan net, tampilan call dan put terpisah, skala harga melebar (13 strike terlihat, tanpa itu 5), kursor di
+  candle 22 Mei mengganti potret, kursor di candle 16 Mei (sebelum arsip) menulis tidak ada potret.
+- Tidak dicek: panel per jam dan per menit, dan potret yang dikumpulkan sendiri (REST opsi ditolak 451 dari
+  sandbox). Titik-titik pada gambar situs itu tidak ditiru karena artinya tidak bisa dipastikan.
+- Batasan tetap: arsip hanya 18 Mei sampai 23 Okt 2023, tanda hijau dan merah adalah konvensi, Binance hanya
+  sebagian kecil pasar opsi BTC, belum pernah diuji sebagai sinyal; `gamma_exposure` tetap BLOCKED.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2850,6 +2877,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Halaman Backtesting & Optimization (1 Jan 2027 dini hari): lima pengujian `donchian_breakout` dijalankan di
   sandbox untuk memeriksa halaman lalu dibuang (rinciannya di bagian halaman itu). Tracker tidak berubah;
   hitungan tetap 2.646 sampai pemilik memutuskan apakah lima pengujian itu dihitung. Holdout tidak dibuka.
+- Kotak profil rentang dan gamma per strike (1 Jan 2027 pagi): hanya tampilan, tidak ada strategi yang
+  dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka; data opsi dibaca lewat pemeriksaan holdout yang sama.
 
 ## Keputusan
 
@@ -3231,3 +3260,7 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    dan `research/runs/` berubah dan perlu di-commit. Pertanyaan: (a) lima pengujian sandbox yang dibuang mau
    dihitung atau tidak; (b) apakah perlu tombol batal untuk pengujian yang sedang berjalan; (c) apakah perlu
    memilih beberapa strategi sekaligus. Tawaran lama tetap: tombol unduh arsip opsi di tab Data, gamma di Research.
+46. Kotak profil rentang dan gamma per strike (1 Jan 2027): pemilik me-merge PR kotak profil rentang lalu PR
+   gamma per strike, menarik `main`, membuka Simulasi, lompat ke tanggal di antara 18 Mei dan 23 Okt 2023, dan
+   memasang "Gamma per strike". Pertanyaan: apakah kolomnya lebih baik di kiri, dan apakah gamma di Research
+   tetap diinginkan.
