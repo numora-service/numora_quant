@@ -28,8 +28,10 @@ def test_folders_match_the_stores(tmp_path):
     assert dc.dataset_folder(tmp_path, SYMBOL, "futures", "klines") == tmp_path / SYMBOL / "futures" / "1m"
     assert dc.dataset_folder(tmp_path, SYMBOL, "spot", "aggTrades") == tmp_path / SYMBOL / "spot" / "aggtrades"
     assert dc.dataset_folder(tmp_path, SYMBOL, "spot", "openInterest") == tmp_path / SYMBOL / "futures" / "metrics"
+    assert dc.dataset_folder(tmp_path, SYMBOL, "futures", "optionGex") == tmp_path / SYMBOL / "option" / "eoh"
+    assert dc.dataset_folder(tmp_path, SYMBOL, "spot", "funding") == tmp_path / SYMBOL / "futures" / "funding"
     with pytest.raises(ValueError, match="Jenis data"):
-        dc.dataset_folder(tmp_path, SYMBOL, "futures", "funding")
+        dc.dataset_folder(tmp_path, SYMBOL, "futures", "liquidations")
 
 
 def test_ranges_gaps_and_tail_until_yesterday(tmp_path):
@@ -84,7 +86,7 @@ def test_empty_folder_spot_open_interest_and_all(tmp_path):
     assert not spot["available"] and spot["days"] == 0
     assert [item["key"] for item in dc.coverage_all(tmp_path, SYMBOL, "futures", now_ms=NOW)] == list(dc.DATASETS)
     with pytest.raises(ValueError, match="Jenis data"):
-        dc.coverage(tmp_path, SYMBOL, "futures", "funding", now_ms=NOW)
+        dc.coverage(tmp_path, SYMBOL, "futures", "liquidations", now_ms=NOW)
 
 
 def test_file_newer_than_yesterday_does_not_create_negative_gap(tmp_path):
@@ -99,3 +101,45 @@ def test_range_lists_are_capped_but_counted(tmp_path):
     found = dc.coverage(tmp_path, SYMBOL, "futures", "klines", now_ms=NOW)
     assert found["have_total"] == dc.MAX_RANGES + 5 and len(found["have"]) == dc.MAX_RANGES
     assert found["have"][0]["start"] == dates[-1]  # yang terbaru di atas
+
+
+def test_option_archive_window_ends_with_the_archive_not_yesterday(tmp_path):
+    touch(tmp_path, "optionGex", [*span("2023-05-18", "2023-09-07"), *span("2023-09-19", "2023-10-20")])
+    touch(tmp_path, "optionGex", ["2026-12-30"])  # potret di luar arsip tidak ikut dihitung
+    found = dc.coverage(tmp_path, SYMBOL, "futures", "optionGex", now_ms=utc_ms(2027, 1, 1))
+    assert (found["first"], found["last"], found["until"]) == ("2023-05-18", "2023-10-20", "2023-10-23")
+    assert found["days"] == 145 and found["gaps"] == 14
+    assert found["missing"] == [
+        {"start": "2023-10-21", "end": "2023-10-23", "days": 3, "locked": False},
+        {"start": "2023-09-08", "end": "2023-09-18", "days": 11, "locked": False},
+    ]
+    assert not dc.coverage(tmp_path, SYMBOL, "spot", "optionGex", now_ms=NOW)["available"]
+
+
+def test_funding_days_come_from_the_event_times_and_holdout_file_is_never_opened(tmp_path):
+    folder = dc.dataset_folder(tmp_path, SYMBOL, "futures", "funding")
+    folder.mkdir(parents=True)
+    hours = 3_600_000
+    first = utc_ms(2026, 4, 29)
+    stamps = [first + i * 8 * hours for i in range(6)]  # 29 dan 30 Apr 2026, tiga kejadian per hari
+    pd.DataFrame({"funding_time": stamps, "funding_rate": 0.0001}).to_parquet(folder / "funding.parquet")
+    pd.DataFrame({"funding_time": [utc_ms(2026, 12, 27)], "funding_rate": 0.0001}).to_parquet(
+        folder / "forward.parquet"
+    )
+    (folder / "holdout.parquet").write_bytes(b"bukan parquet: berkas ini tidak boleh dibuka")
+    found = dc.coverage(tmp_path, SYMBOL, "futures", "funding", now_ms=utc_ms(2026, 12, 29))
+    assert (found["first"], found["last"], found["until"], found["days"]) == (
+        "2026-04-29",
+        "2026-12-27",
+        "2026-12-28",
+        3,
+    )
+    assert found["missing"] == [
+        {"start": "2026-12-28", "end": "2026-12-28", "days": 1, "locked": False},
+        {"start": "2026-12-26", "end": "2026-12-26", "days": 1, "locked": False},
+        {"start": "2026-05-01", "end": "2026-12-25", "days": 239, "locked": True},
+    ]
+    # Berkas rusak dilewati, bukan menjatuhkan kartu riwayat.
+    (folder / "forward.parquet").write_bytes(b"rusak")
+    assert dc.funding_days(folder)[0] == [first // dc.DAY_MS, first // dc.DAY_MS + 1]
+    assert dc.funding_days(tmp_path / "tidak-ada") == ([], 0)

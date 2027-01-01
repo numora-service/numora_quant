@@ -6,6 +6,11 @@ bukan klaim bahwa GEX bisa dipakai mencari untung. Metode `gamma_exposure` di Me
 
 ## Unduh arsip 2023
 
+Cara termudah: tab Data, kartu Data Downloader, baris "Semua:", klik "Gamma opsi". Itu mengunduh seluruh arsip
+dan melewati hari yang sudah ada. Untuk sebagian tanggal, pilih `optionGex` di pilihan jenis data lalu pakai
+baris Daily. Kartu "Riwayat unduhan" menunjukkan hari yang sudah dan belum ada, dihitung sampai akhir arsip.
+Lewat terminal:
+
 ```bash
 python scripts/sync_option_gex.py
 python scripts/sync_option_gex.py --start 2023-08-01 --end 2023-08-31

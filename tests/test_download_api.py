@@ -29,7 +29,7 @@ def _body(**changes):
 
 @pytest.fixture
 def api(monkeypatch):
-    calls = {"new": [], "trades": [], "metrics": [], "old_monthly": [], "old_daily": []}
+    calls = {"new": [], "trades": [], "metrics": [], "option": [], "funding": [], "old_monthly": [], "old_daily": []}
     board = JobBoard()
     monkeypatch.setattr(app_module, "download_jobs", board)
 
@@ -48,6 +48,16 @@ def api(monkeypatch):
     monkeypatch.setattr(app_module, "run_download_job", fake_job)
     monkeypatch.setattr(app_module, "run_trades_job", fake_trades)
     monkeypatch.setattr(app_module, "run_metrics_job", fake_metrics)
+
+    def fake_other(name):
+        def run(job_board, job, data_dir, symbol, start_date, end_date, **kwargs):
+            calls[name].append((job, data_dir, symbol, start_date, end_date, kwargs))
+            job_board.finish(job, ok=True, message=f"Selesai: {name} tiruan.")
+
+        return run
+
+    monkeypatch.setattr(app_module, "run_option_job", fake_other("option"))
+    monkeypatch.setattr(app_module, "run_funding_job", fake_other("funding"))
     monkeypatch.setattr(
         app_module, "download_and_process_binance_vision", lambda *args: calls["old_monthly"].append(args)
     )
@@ -98,8 +108,41 @@ def test_open_interest_reports_a_job(api):
 
 
 @pytest.mark.parametrize(
+    ("data_type", "bucket", "job", "start", "end"),
+    [
+        ("optionGex", "option", "BTCUSDT:option:gex", "2023-06-01", "2023-06-30"),
+        ("funding", "funding", "BTCUSDT:futures:funding", "2024-01-01", "2024-03-31"),
+    ],
+)
+def test_gamma_and_funding_report_a_job(api, data_type, bucket, job, start, end):
+    client, calls, _ = api
+    body = _body(data_type=data_type, download_type="daily", start_date=start, end_date=end)
+    answer = client.post("/fast_api/download_vision", json=body).json()
+    assert answer["status"] == "success" and answer["job"] == job
+    assert calls[bucket] == [(job, "unused", "BTCUSDT", start, end, {"period": "daily"})]
+    assert not calls["metrics"] and not calls["trades"] and not calls["new"] and not calls["old_daily"]
+    status = client.get("/fast_api/download_status", params={"job": job}).json()
+    assert status["state"] == "done" and status["message"] == f"Selesai: {bucket} tiruan."
+
+
+@pytest.mark.parametrize(
+    ("data_type", "bucket"), [("openInterest", "metrics"), ("optionGex", "option"), ("funding", "funding")]
+)
+def test_download_all_needs_no_dates(api, data_type, bucket):
+    client, calls, _ = api
+    body = _body(data_type=data_type, download_type="full", start_date="", end_date="")
+    answer = client.post("/fast_api/download_vision", json=body).json()
+    assert answer["status"] == "success"
+    assert [call[-1] for call in calls[bucket]] == [{"period": "full"}]
+
+
+@pytest.mark.parametrize(
     ("changes", "message"),
     [
+        ({"data_type": "optionGex", "start_date": "2024-01-01", "end_date": "2024-01-31"}, "Arsip opsi Binance"),
+        ({"data_type": "funding", "start_date": "2026-04-01", "end_date": "2026-05-01"}, "holdout"),
+        ({"data_type": "funding", "derivative": "spot"}, "hanya ada di futures"),
+        ({"data_type": "aggTrades", "download_type": "full"}, "Unduh semua hanya"),
         ({"data_type": "openInterest", "start_date": "2026-04-01", "end_date": "2026-05-01"}, "holdout"),
         ({"data_type": "openInterest", "derivative": "spot"}, "hanya ada di futures"),
         ({"data_type": "aggTrades", "symbol": "../x"}, "Simbol"),
