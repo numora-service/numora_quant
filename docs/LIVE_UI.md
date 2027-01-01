@@ -230,6 +230,15 @@ demo (yang jamnya buatan) tetap dinilai benar.
     nilai sah terakhir.
   - Mengganti timeframe chart TIDAK mengubah strategi: sinyal tetap dihitung di timeframe sesi.
 - Jumlah candle: 10 sampai 5000, bawaan 500.
+- Hitung mundur candle (saklar, bawaan menyala): sisa waktu sampai candle yang sedang berjalan tutup, ditulis di
+  sumbu harga tepat di bawah label harga terakhir dan sewarna dengannya, seperti TradingView.
+  - Mengikuti Timeframe chart: timeframe 15 menit menghitung mundur dari 15:00, timeframe 45 menit dari 45:00.
+    Timeframe di atas satu jam ditulis dengan jam (mis. 03:59:55).
+  - Hanya tampil selama keadaan sesi Berjalan. Sesi yang berhenti, denyutnya usang, atau candle terakhirnya
+    bukan candle saat ini tidak punya hitung mundur.
+  - Waktunya dihitung dari jam komputer dan batas candle (00.00 UTC 1 Januari 1970, sama dengan Binance). Bila
+    jam komputer meleset, hitung mundur ikut meleset sebesar itu; candle tetap tutup mengikuti data Binance.
+  - Tepat setelah candle tutup dan candle baru belum punya transaksi, hitung mundur sudah menghitung candle baru.
 - Saklar Volume, Ekuitas, Penanda trade, Garis posisi, Zoom roda mouse.
 
 Kotak posisi (ikut saklar Garis posisi, muncul selama ada posisi terbuka):
@@ -439,6 +448,8 @@ baris "Batas atas gerak (90%)".
 - `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_indicators.py`: pasang, sembunyikan, atur,
   kembalikan bawaan, hapus; kiriman penuh lalu kiriman ekor; profil session dikirim ulang saat candle dasar
   bertambah; tinggi chart; simpanan browser; indikator yang gagal tidak mematikan candle.
+- `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_countdown.py`: hitung mundur hanya menyala
+  saat sesi berjalan, saklarnya, dan rumus sisa waktu per timeframe (dijalankan lewat node bila terpasang).
 - `_4_execution_n_paper_trade/tests/test_session_view.py`: penggabungan candle, candle berjalan, penanda,
   garis posisi, kotak posisi (hitungan tangan PnL, stop, target), kesehatan sesi, file KILL, order ditolak, teks kartu, daftar sesi, cache, dan penolakan nama
   sesi yang menunjuk ke luar folder.

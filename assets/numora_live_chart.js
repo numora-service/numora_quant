@@ -40,6 +40,9 @@
  * Chart live Execution memakai payload.overlays, payload.drawings, dan payload.ranges yang sama (tombol Indikator),
  * ditambah di NumoraLive.update: payload.overlay_tail = [{id, data}] (ekor tiap garis untuk candle berjalan) dan
  * payload.ranges (profil session, dikirim saat candle dasar bertambah).
+ * Hitung mundur candle (seperti TradingView): payload.countdown = true menyalakan label sisa waktu sampai candle
+ * berjalan tutup, di sumbu harga tepat di bawah label harga terakhir. Waktunya dihitung dari jam browser dan
+ * timeframe chart (payload.chart_seconds); label hilang bila candle terakhir bukan candle saat ini.
  * Rentang yang sudah ada bisa diubah dengan menyeret tepi kiri atau kanannya, dan dipindah dengan menyeret batang
  * judul di atasnya. Selama diseret hanya kotaknya yang bergerak; profilnya dihitung ulang Python saat mouse dilepas.
  */
@@ -56,6 +59,9 @@
   var DAY_SECONDS = 86400;
   var BG = "#131722";
   var POC_RGB = "242,255,56"; // sama dengan warna POC Footprint di tab Research
+  var COUNTDOWN_SKEW = 5; // detik; selisih jam komputer dan bursa yang masih ditoleransi
+  var COUNTDOWN_FONT = "11px -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif"; // huruf sumbu
+  var COUNTDOWN_OFFSET = 16; // piksel; tinggi satu label sumbu harga pada huruf 11px
   var FP_MIN_SPACING = 14; // piksel per candle; di bawah ini footprint tidak digambar
   var FP_TEXT_WIDTH = 26; // lebar sel minimal supaya angka ditulis
   var FP_DELTA_SPACING = 48; // piksel per candle minimal supaya delta ditulis di bawah candle
@@ -129,6 +135,8 @@
     var held = charts[id];
     if (!held) return;
     if (held.removeTool) held.removeTool();
+    if (held.countdownTimer) window.clearInterval(held.countdownTimer);
+    held.countdownTimer = null;
     try {
       held.chart.remove();
     } catch (error) {
@@ -772,6 +780,105 @@
     var tone = box.pnl !== null && box.pnl < 0 ? DOWN_RGB : UP_RGB;
     boxLabel(held, ctx, size, at, box.pnlText, at.yEntry, tone, legends);
     ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- Hitung mundur candle (sumbu harga)
+  // Sisa detik sampai candle berjalan tutup, atau null bila tidak layak ditampilkan. `lastOpen` = waktu buka candle
+  // terakhir di chart dan `now` = jam sekarang, keduanya detik UTC. Candle terakhir harus candle saat ini atau
+  // candle tepat sebelumnya (candle baru belum punya transaksi); selain itu datanya bukan data saat ini.
+  function countdownSeconds(chartSeconds, lastOpen, now) {
+    if (!(chartSeconds > 0) || lastOpen === null || lastOpen === undefined) return null;
+    var elapsed = now - lastOpen;
+    if (elapsed < 0 && elapsed > -COUNTDOWN_SKEW) elapsed = 0; // jam komputer sedikit tertinggal dari bursa
+    if (elapsed < 0 || elapsed >= 2 * chartSeconds) return null;
+    return Math.max(0, Math.ceil(chartSeconds - (elapsed % chartSeconds)));
+  }
+
+  // 75 -> "01:15"; 3725 -> "01:02:05" (jam hanya ditulis untuk timeframe satu jam ke atas).
+  function countdownText(seconds, chartSeconds) {
+    if (seconds === null) return "";
+    var hours = Math.floor(seconds / 3600);
+    var rest = pad(Math.floor((seconds % 3600) / 60)) + ":" + pad(seconds % 60);
+    return chartSeconds > 3600 || hours ? pad(hours) + ":" + rest : rest;
+  }
+
+  function countdownNow(held) {
+    var count = held.candles.length;
+    if (!held.countdown || !count) return "";
+    var lastOpen = held.candles[count - 1].time - held.tzOffset;
+    return countdownText(countdownSeconds(held.chartSeconds, lastOpen, Date.now() / 1000), held.chartSeconds);
+  }
+
+  // Label sumbu harga selebar teksnya, jadi hitung mundur diberi spasi kiri dan kanan sampai selebar label harga
+  // di atasnya: keduanya terlihat sebagai satu kotak. Lebar diukur seperti pustakanya (angka 2-9 dihitung "0").
+  var measureCtx = null;
+  function countdownPadded(text, priceText) {
+    if (!text || !priceText) return text;
+    if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+    if (!measureCtx) return text;
+    measureCtx.font = COUNTDOWN_FONT;
+    var width = function (value) {
+      return measureCtx.measureText(value.replace(/[2-9]/g, "0")).width;
+    };
+    var space = width(" ");
+    var spaces = space > 0 ? Math.round((width(priceText) - width(text)) / space) : 0;
+    if (spaces <= 0) return text;
+    var left = Math.floor(spaces / 2);
+    return new Array(left + 1).join(" ") + text + new Array(spaces - left + 1).join(" ");
+  }
+
+  // Label di sumbu harga, menempel di bawah label harga terakhir dan sewarna dengannya.
+  function countdownPrimitive(held) {
+    var view = {
+      coordinate: function () {
+        var last = held.candles[held.candles.length - 1];
+        var y = last ? held.candle.priceToCoordinate(last.close) : null;
+        return y === null ? -1000 : y + COUNTDOWN_OFFSET;
+      },
+      text: function () {
+        var last = held.candles[held.candles.length - 1];
+        return countdownPadded(held.countdownShown || "", last ? held.candle.priceFormatter().format(last.close) : "");
+      },
+      textColor: function () {
+        return "#ffffff";
+      },
+      backColor: function () {
+        var last = held.candles[held.candles.length - 1];
+        return last && last.close < last.open ? DOWN : UP;
+      },
+      visible: function () {
+        return !!held.countdownShown;
+      },
+      tickVisible: function () {
+        return false;
+      },
+    };
+    var views = [view];
+    function tick() {
+      var text = countdownNow(held);
+      if (text === held.countdownShown) return;
+      held.countdownShown = text;
+      if (held.redrawCountdown) held.redrawCountdown();
+    }
+    return {
+      attached: function (param) {
+        held.redrawCountdown = param.requestUpdate;
+        held.countdownTimer = window.setInterval(tick, 250);
+        held.countdownTick = tick;
+      },
+      detached: function () {
+        held.redrawCountdown = null;
+        if (held.countdownTimer) window.clearInterval(held.countdownTimer);
+        held.countdownTimer = null;
+      },
+      updateAllViews: function () {},
+      paneViews: function () {
+        return [];
+      },
+      priceAxisViews: function () {
+        return views;
+      },
+    };
   }
 
   function positionPrimitive(held) {
@@ -2530,6 +2637,9 @@
       tradesDrawn: { boxes: 0, labels: 0 },
       footprints: {},
       chartSeconds: payload.chart_seconds || 60,
+      countdown: !!payload.countdown,
+      countdownShown: "",
+      countdownTimer: null,
       redraw: null,
       redrawPrints: null,
       redrawBox: null,
@@ -2648,6 +2758,7 @@
     attachDrawings(held, payload); // gambar skrip indikator: di atas profil, di bawah area posisi
     candle.attachPrimitive(positionPrimitive(held)); // sesudah profil: area posisi di atas Volume Profile
     if (options.footprint) candle.attachPrimitive(footprintPrimitive(held));
+    candle.attachPrimitive(countdownPrimitive(held));
     chart.subscribeCrosshairMove(function (param) {
       paintLegend(held, param && param.time !== undefined ? param.time : null);
       var time = param && param.time !== undefined ? param.time : null;
@@ -2834,6 +2945,7 @@
       var show = Math.min(total, payload.visible_bars || 150);
       if (total) scale.setVisibleLogicalRange({ from: total - show - 0.5, to: total + 5.5 });
     }
+    if (held.countdownTick) held.countdownTick();
     paintLegend(held, null);
     return "ok";
   }
@@ -2927,6 +3039,8 @@
       pruneFootprints(held);
       if (held.redrawPrints) held.redrawPrints();
     }
+    if (payload.countdown !== undefined && payload.countdown !== null) held.countdown = !!payload.countdown;
+    if (held.countdownTick) held.countdownTick();
     decorate(held, payload);
     paintLegend(held, null);
     return "ok";
@@ -3027,6 +3141,7 @@
       zoneBoxes: held.zoneBoxes || [], // [kiri, kanan, atas, tinggi] piksel, paling banyak 12 zona pertama
       linesDrawn: held.linesDrawn || null,
       spacing: held.chart.timeScale().options().barSpacing,
+      countdown: { on: !!held.countdown, text: held.countdownShown || "" },
     };
   }
 
@@ -3041,5 +3156,7 @@
     setTool: setTool,
     takeRange: takeRange,
     setRanges: setRanges,
+    countdownSeconds: countdownSeconds,
+    countdownText: countdownText,
   };
 })();
