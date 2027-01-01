@@ -83,5 +83,6 @@ Sesi harian dimulai pukul 08.00 WITA (00.00 UTC).
 - [Halaman Execution: chart live sesi paper](docs/LIVE_UI.md)
 - [Halaman Strategy: daftar, detail, perbandingan, metode](docs/STRATEGY_UI.md)
 - [Halaman Backtesting & Optimization: menjalankan backtest dan walk-forward lewat klik](docs/BACKTEST.md#menjalankan-dari-aplikasi-halaman-backtesting--optimization)
+- [Halaman Trade Evaluation: menilai trade sesi demo dan akun asli](docs/TRADE_EVALUATION.md)
 - [Method Library: daftar metode, status, dan hasil uji TSMOM](docs/METHOD_LIBRARY.md)
 - [Rancangan lima pilar dan kontrak data](docs/blueprint/)
