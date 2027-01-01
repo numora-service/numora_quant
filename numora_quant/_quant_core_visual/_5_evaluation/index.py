@@ -4,7 +4,8 @@ Dua sumber, satu tampilan. "Sesi demo" membaca folder sesi engine (paper, replay
 "Akun asli" membaca berkas riwayat trade Binance Futures yang diimpor sendiri; aplikasi tidak memakai API key.
 Hitungan ada di `_quant_core_calculation/_5_evaluation`; berkas ini hanya tata letak.
 
-Paling banyak enam kartu: Sumber, Ringkasan, Biaya dan eksekusi, Kurva, Rincian, Daftar trade.
+Paling banyak enam kartu: Sumber, Ringkasan, Biaya dan eksekusi, Kurva, Rincian, Snapshot dan daftar trade.
+Snapshot memakai chart lightweight yang sama dengan chart Simulasi (`assets/numora_live_chart.js`).
 """
 
 import reflex as rx
@@ -15,13 +16,25 @@ from numora_quant._quant_core_visual._2_strategy._parts import _card, _note, _ro
 from numora_quant._quant_core_visual._2_strategy.index import _plot
 from numora_quant._quant_core_visual._3_backtest_n_optimizing.index import _line
 
-from ._states import ALL, BREAK_TABS, SIDE_CHOICES, UPLOAD_ID, Evaluation_State
+from ._states import ALL, BREAK_TABS, CHART_ID, SIDE_CHOICES, UPLOAD_ID, Evaluation_State
 
 S = Evaluation_State
 GRID_3 = rx.breakpoints(initial="minmax(0, 1fr)", lg="repeat(3, minmax(0, 1fr))")
 GRID_2 = rx.breakpoints(initial="minmax(0, 1fr)", lg="minmax(0, 3fr) minmax(0, 2fr)")
 SHADE = "rgba(131,200,255,"  # satu warna; yang berubah hanya kepekatannya
 R_TAB = "R"
+CHART_BG = "#131722"
+CHART_HEIGHT = "520px"
+CHART_BORDER = "1px solid rgba(255,255,255,0.08)"
+LEGEND_TEXT = {"text_shadow": "0 0 3px #131722, 0 0 3px #131722", "font_variant_numeric": "tabular-nums"}
+PICKED = "rgba(131,200,255,0.16)"  # baris tabel yang sedang digambar di snapshot
+SNAP_GUIDE = (
+    "Cara baca snapshot: chart memuat satu hari tempat trade itu masuk (08.00 WITA sampai 08.00 WITA besoknya); "
+    "bila trade keluar di hari lain, chart diperpanjang sampai hari keluar. Garis putih = harga masuk. Area merah "
+    "= jarak harga masuk ke stop loss (risiko yang dipasang). Area hijau tipis = jarak harga masuk ke take profit. "
+    "Area hijau atau merah pekat = jarak harga masuk ke harga keluar (hasil). Segitiga = masuk, silang = keluar. "
+    "Trade yang dipilih bergaris tepi putih. Snapshot hanya untuk melihat; pola yang tampak di sini belum teruji."
+)
 ACCEPT = {
     "text/csv": [".csv"],
     "application/json": [".json"],
@@ -389,6 +402,143 @@ def _break_card() -> rx.Component:
 
 
 # ---------------------------------------------------------------------- kartu 6
+def _snap_input(label: str, name: str, value, width: str, placeholder: str = "") -> rx.Component:
+    """Isian bebas; diperiksa saat tombol Tampilkan ditekan, dan yang salah ditolak dengan pesan."""
+    return rx.vstack(
+        rx.text(label, size="1", color_scheme="gray"),
+        rx.input(
+            value=value,
+            placeholder=placeholder,
+            aria_label=label,
+            size="1",
+            width=width,
+            on_change=lambda v: S.set_snap_text(name, v),
+        ),
+        spacing="1",
+        align="stretch",
+        min_width="0",
+    )
+
+
+def _icon_button(icon: str, title: str, on_click) -> rx.Component:
+    return rx.icon_button(
+        rx.icon(icon, size=13), size="1", variant="soft", color_scheme="gray", title=title, on_click=on_click
+    )
+
+
+def _snap_controls() -> rx.Component:
+    call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
+    return rx.flex(
+        rx.vstack(
+            rx.text("Trade", size="1", color_scheme="gray"),
+            rx.flex(
+                _icon_button("chevron-left", "Trade sebelumnya", S.snap_step(-1)),
+                rx.input(
+                    value=S.Snap_Text,
+                    aria_label="Nomor trade",
+                    size="1",
+                    width="70px",
+                    on_change=lambda v: S.set_snap_text("Snap_Text", v),
+                ),
+                rx.text("dari ", S.Snap_Total, size="1", color_scheme="gray", white_space="nowrap"),
+                _icon_button("chevron-right", "Trade berikutnya", S.snap_step(1)),
+                align="center",
+                spacing="1",
+            ),
+            spacing="1",
+            align="stretch",
+        ),
+        _snap_input("Timeframe (menit)", "Snap_TF", S.Snap_TF, "110px", "otomatis"),
+        rx.button("Tampilkan", size="1", on_click=S.snap_go, title="Pakai nomor trade dan timeframe"),
+        rx.button(
+            "Otomatis",
+            size="1",
+            variant="soft",
+            color_scheme="gray",
+            on_click=S.snap_auto,
+            title="Kembali ke timeframe otomatis (15 menit bila bisa disusun, selain itu timeframe sesi)",
+        ),
+        rx.flex(
+            _icon_button("zoom-in", "Perbesar", rx.call_script(call.format("zoom", ", 0.7"))),
+            _icon_button("zoom-out", "Perkecil", rx.call_script(call.format("zoom", ", 1.4"))),
+            _icon_button("maximize-2", "Tampilkan semua candle", rx.call_script(call.format("fit", ""))),
+            spacing="1",
+        ),
+        rx.flex(
+            rx.switch(checked=S.Wheel, size="1", on_change=lambda v: S.set_wheel(v)),
+            rx.text("Zoom roda mouse", size="1", color_scheme="gray"),
+            align="center",
+            spacing="2",
+            title="Mati: roda mouse menggulir halaman. Nyala: roda mouse memperbesar dan memperkecil chart.",
+        ),
+        align="end",
+        wrap="wrap",
+        spacing="3",
+        width="100%",
+        id=f"{CHART_ID}-top",
+    )
+
+
+def _snap_chart() -> rx.Component:
+    """Kotak chart lightweight. Baris ber-id `<chart>-legend` dst. diisi oleh pustaka chart."""
+
+    def line(suffix: str) -> rx.Component:
+        return rx.text(id=f"{CHART_ID}-{suffix}", size="1", color_scheme="gray", style=LEGEND_TEXT)
+
+    return rx.box(
+        rx.box(id=CHART_ID, width="100%", height="100%"),
+        rx.vstack(
+            line("legend"),
+            line("profile"),
+            line("trade"),
+            position="absolute",
+            top="6px",
+            left="10px",
+            max_width="calc(100% - 90px)",
+            z_index="3",
+            spacing="0",
+            pointer_events="none",
+        ),
+        position="relative",
+        width="100%",
+        height=CHART_HEIGHT,
+        background=CHART_BG,
+        border=CHART_BORDER,
+        border_radius="10px",
+        overflow="hidden",
+    )
+
+
+def _snapshot() -> rx.Component:
+    return rx.vstack(
+        _note(SNAP_GUIDE),
+        _snap_controls(),
+        rx.cond(
+            S.Snap_Error != "",
+            rx.callout(S.Snap_Error, icon="triangle-alert", color_scheme="orange", size="1", width="100%"),
+        ),
+        rx.cond(
+            S.Snap_Ready,
+            rx.vstack(
+                _snap_chart(),
+                rx.box(
+                    rx.foreach(S.Snap_Head, lambda row: _row(row["label"], row["value"])),
+                    display="grid",
+                    grid_template_columns=rx.breakpoints(initial="minmax(0, 1fr)", md="repeat(2, minmax(0, 1fr))"),
+                    column_gap="24px",
+                    row_gap="4px",
+                    width="100%",
+                ),
+                rx.foreach(S.Snap_Notes, _note),
+                spacing="2",
+                width="100%",
+            ),
+        ),
+        spacing="2",
+        width="100%",
+    )
+
+
 def _trades_card() -> rx.Component:
     def line(row) -> rx.Component:
         return rx.table.row(
@@ -406,6 +556,10 @@ def _trades_card() -> rx.Component:
             rx.table.cell(row["net_pnl"]),
             rx.table.cell(row["r_multiple"]),
             rx.table.cell(row["cumulative"]),
+            on_click=S.snap_pick(row["no"]),
+            cursor="pointer",
+            background=rx.cond(row["no"] == S.Snap_Pick, PICKED, "transparent"),
+            title="Klik untuk melihat snapshot trade ini",
         )
 
     headers = [
@@ -425,12 +579,14 @@ def _trades_card() -> rx.Component:
         "Kumulatif",
     ]
     return _card(
-        "Daftar trade",
+        "Snapshot dan daftar trade",
         "list",
+        rx.cond(S.Trades.length() > 0, _snapshot()),
         _note(
-            "Cara baca: satu baris = satu trade dari masuk sampai keluar, terbaru di atas. Biaya, hasil bersih, dan "
-            "kumulatif dalam USDT. Kumulatif = jumlah hasil bersih sampai trade itu. Akun asli: satu trade = posisi "
-            "dari kosong sampai kosong lagi, harga = rata-rata tertimbang isiannya."
+            "Cara baca tabel: satu baris = satu trade dari masuk sampai keluar, terbaru di atas. Klik baris untuk "
+            "melihat snapshot-nya di chart. Biaya, hasil bersih, dan kumulatif dalam USDT. Kumulatif = jumlah hasil "
+            "bersih sampai trade itu. Akun asli: satu trade = posisi dari kosong sampai kosong lagi, harga = "
+            "rata-rata tertimbang isiannya."
         ),
         rx.cond(S.Trades_Note != "", _note(S.Trades_Note)),
         _table(headers, S.Trades, line, "Belum ada trade selesai pada pilihan ini."),

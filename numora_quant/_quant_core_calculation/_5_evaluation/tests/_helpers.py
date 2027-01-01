@@ -72,6 +72,26 @@ def make_session(root: Path, name: str, trades, *, orders=None, mode="paper", da
     return folder
 
 
+def bars(start: int, count: int, step: int, price: float = 80_000.0) -> list[dict]:
+    """Candle naik turun kecil di sekitar `price`; cukup untuk memeriksa jumlah, waktu, dan penggabungan."""
+    rows = []
+    for i in range(count):
+        base = price + (i % 7) * 10.0
+        rows.append(
+            {
+                "open_time": start + i * step,
+                "open": base,
+                "high": base + 30.0,
+                "low": base - 30.0,
+                "close": base + 5.0,
+                "volume": 2.0,
+                "taker_buy_base": 1.5,
+                "equity": None,
+            }
+        )
+    return rows
+
+
 def xlsx(rows) -> bytes:
     """Berkas .xlsx paling sederhana: teks lewat sharedStrings, angka sebagai nilai biasa."""
     strings: list[str] = []

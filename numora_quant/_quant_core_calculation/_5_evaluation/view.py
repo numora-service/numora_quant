@@ -388,6 +388,19 @@ def sources(runtime_dir: str | Path = DEFAULT_RUNTIME_DIR, real_dir: str | Path 
     }
 
 
+def filtered(all_trades: Sequence[Mapping[str, Any]], form: Mapping[str, str]) -> list[Row]:
+    """Trade yang lolos saringan layar (tanggal masuk, sisi, simbol), urut seperti semula."""
+    symbols = {str(trade["symbol"]) for trade in all_trades}
+    symbol = form.get("symbol", "")
+    return report.select(
+        all_trades,
+        start=form.get("start", ""),
+        end=form.get("end", ""),
+        side=form.get("side", "") if form.get("side", "") in ("LONG", "SHORT") else "",
+        symbol=symbol if symbol in symbols else "",
+    )
+
+
 def build(
     source: str,
     name: str,
@@ -418,14 +431,7 @@ def build(
     except (sv.ViewError, tl.ImportFailed) as exc:
         return empty_view(str(exc))
     symbols = sorted({str(trade["symbol"]) for trade in all_trades})
-    symbol = form.get("symbol", "")
-    trades = report.select(
-        all_trades,
-        start=form.get("start", ""),
-        end=form.get("end", ""),
-        side=form.get("side", "") if form.get("side", "") in ("LONG", "SHORT") else "",
-        symbol=symbol if symbol in symbols else "",
-    )
+    trades = filtered(all_trades, form)
     stats = report.summarize(trades, capital)
     if len(trades) != len(all_trades):
         warnings.append(f"Saringan aktif: {len(trades)} dari {len(all_trades)} trade dinilai.")

@@ -2847,6 +2847,45 @@ strategi yang dijalankan; hitungan pengujian tetap 2.646.
 - Uji t memakai return per trade bila ada (sesi engine), selain itu hasil bersih per trade (akun asli).
 - Hari pada rincian dimulai 08.00 WITA; jam masuk ditampilkan dalam WITA.
 
+## Snapshot trade di halaman Trade Evaluation (1 Jan 2027 malam)
+
+Cabang `feat/evaluation-snapshot`. Permintaan pemilik: "tolong tambahkan snapshot, posisi dan 1 Day candle itu,
+gunakan chart simulasi; jadi setiap ada trade position dia munculkan 1 hari itu, posisi pemasangan dan lokasi
+takeprofit dan stoplossnya". Tidak ada strategi yang dijalankan; hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- `_5_evaluation/snapshot.py` (murni): jendela satu hari (08.00 WITA sampai 08.00 WITA besoknya, diperpanjang
+  sampai hari keluar, paling banyak 7 hari), candle pada timeframe bebas 1 sampai 1440 menit, dan kiriman ke chart
+  berbentuk sama dengan chart Simulasi (kotak posisi, penanda masuk dan keluar dari `sim_view`).
+- Candle sesi demo diambil dari catatan sesi itu sendiri (`bars.jsonl` atau `base.jsonl`). Candle akun asli
+  diambil dari store 1 menit lewat pemeriksaan holdout yang sama dengan chart Simulasi.
+- Trade sesi sekarang membawa `stop` dan `take_profit` dari `trades.jsonl` ke bentuk trade bersama.
+- Kartu keenam menjadi "Snapshot dan daftar trade": chart di atas, rincian trade di bawahnya, lalu tabel. Klik
+  baris tabel = gambar trade itu; baris terpilih diberi latar. Tetap enam kartu.
+- Saklar "Zoom roda mouse" bawaannya mati (roda mouse menggulir halaman).
+
+### Pemeriksaan
+
+- 17 tes baru (12 hitungan + 5 keadaan halaman), tanpa jaringan, hanya menulis ke folder sementara.
+- Dicek di browser sandbox dengan sesi buatan (candle acak, 6 trade, sebagian dengan take profit): kotak posisi,
+  area stop dan take profit, klik baris, ganti timeframe ke 5 menit, tombol Otomatis. Data contoh dihapus.
+
+### Yang belum atau tidak diuji
+
+- Snapshot akun asli belum dicek di browser dengan candle store sungguhan (diuji lewat tes dengan store
+  sementara). Sesi Demo Trading sungguhan dari Mac pemilik juga belum.
+- Stop yang digeser di tengah trade tidak digambar; yang digambar stop dan take profit awal.
+
+### Keputusan dan asumsi
+
+- "Snapshot" dibuat sebagai satu chart yang berganti mengikuti trade terpilih, bukan galeri banyak chart kecil.
+  Ini asumsi; galeri bisa ditambahkan bila pemilik menginginkannya.
+- Trade akun asli yang harinya di dalam holdout tidak digambar, karena aturan proyek melarang candle holdout
+  dibaca di luar evaluasi final. Angka dan tabelnya tetap tampil.
+- Indikator dan profil (TPO, Volume Profile, Footprint) tidak dipasang di snapshot; yang digambar candle, volume,
+  dan posisi.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2977,6 +3016,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Halaman Trade Evaluation (1 Jan 2027 siang): hanya laporan atas trade yang sudah terjadi (sesi engine atau
   berkas akun asli). Tidak ada strategi yang dijalankan dan tidak ada data pasar yang dibaca. Hitungan tetap
   2.646. Holdout tidak dibuka. Nilai p di halaman itu tidak dikoreksi dan bukan catatan pengujian.
+- Snapshot trade di Trade Evaluation (1 Jan 2027 malam): hanya tampilan atas trade yang sudah terjadi. Tidak ada
+  strategi yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka: candle store untuk akun asli dibaca lewat
+  pemeriksaan holdout yang sama dengan chart Simulasi, sehingga hari di dalam holdout ditolak.
 
 ## Keputusan
 
@@ -3375,3 +3417,6 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    apakah berkas ekspor Binance diterima (bila ditolak, kirim daftar kolom dari pesan galat), dan apakah
    pemilik ingin funding akun asli ikut dihitung (butuh impor riwayat pendapatan) atau tarikan otomatis lewat
    kunci khusus baca.
+49. Snapshot trade (1 Jan 2027): pemilik me-merge PR ini, menarik `main`, membuka Trade Evaluation, lalu mengklik
+   beberapa baris di tabel trade sesi Demo Trading. Yang perlu dilaporkan: apakah satu chart yang berganti sudah
+   cukup atau ingin galeri satu chart per trade, dan apakah stop yang digeser perlu digambar sebagai garis.

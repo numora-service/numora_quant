@@ -3,7 +3,8 @@
 Halaman `/terminal/evaluation` menilai trade yang **sudah terjadi**. Halaman ini tidak menjalankan strategi,
 tidak membaca data pasar, dan tidak mengirim order. Karena itu membukanya tidak menambah hitungan pengujian.
 
-Kode hitungan: `numora_quant/_quant_core_calculation/_5_evaluation/` (`trade_log.py`, `report.py`, `view.py`).
+Kode hitungan: `numora_quant/_quant_core_calculation/_5_evaluation/` (`trade_log.py`, `report.py`, `view.py`,
+`snapshot.py`).
 Tampilan: `numora_quant/_quant_core_visual/_5_evaluation/`.
 
 ## Dua sumber
@@ -86,7 +87,54 @@ Yang **tidak** dinilai, dan selalu dilaporkan di layar:
 3. **Biaya dan eksekusi**: fee, slippage, funding, biaya per nilai transaksi (bps), dan mutu eksekusi.
 4. **Kurva hasil**: hasil bersih kumulatif dan penurunan dari puncak, satu titik tiap trade selesai.
 5. **Rincian**: per nama hari, jam masuk, sisi, alasan keluar, simbol, bulan, dan sebaran R.
-6. **Daftar trade**: satu baris per trade, terbaru di atas.
+6. **Snapshot dan daftar trade**: chart satu hari untuk trade terpilih, lalu tabel satu baris per trade
+   (terbaru di atas). Klik baris untuk melihat snapshot trade itu.
+
+## Snapshot satu trade
+
+Snapshot menggambar trade terpilih di atas candle, memakai chart yang sama dengan chart Simulasi (TradingView
+Lightweight Charts lewat `assets/numora_live_chart.js`). Saat halaman dibuka, yang tampil adalah trade terbaru.
+
+Cara pakai:
+
+1. Klik satu baris di tabel, atau tekan `‹` dan `›`, atau isi nomor trade lalu tekan **Tampilkan**.
+2. **Timeframe (menit)** bebas diisi 1 sampai 1440 (mis. 5, 15, 45, 60), lalu tekan **Tampilkan**. Tombol
+   **Otomatis** kembali ke 15 menit; bila 15 menit tidak bisa disusun dari catatan sesi, dipakai timeframe sesi.
+3. Tombol perbesar, perkecil, dan tampilkan semua candle ada di kanan. Saklar "Zoom roda mouse" bawaannya mati,
+   jadi roda mouse menggulir halaman.
+
+Hari yang digambar = hari trade itu **masuk**, dari 08.00 WITA sampai 08.00 WITA besoknya. Bila trade keluar di
+hari lain, chart diperpanjang sampai akhir hari keluar, paling banyak 7 hari.
+
+| Gambar | Arti |
+| --- | --- |
+| Garis putih | Harga masuk |
+| Area merah tipis | Jarak harga masuk ke stop loss (risiko yang dipasang) |
+| Area hijau tipis | Jarak harga masuk ke take profit (bila dipasang) |
+| Area hijau atau merah pekat | Jarak harga masuk ke harga keluar (hasil) |
+| Segitiga dan `#nomor` | Candle masuk. Titik = candle keluar, dengan alasan keluar dan hasil dalam R |
+| Garis tepi putih | Trade yang sedang dipilih; trade lain di hari yang sama ikut digambar tanpa garis tepi |
+
+Di bawah chart ada rinciannya: waktu dan harga masuk, keluar, stop loss, take profit (dengan jarak persen dari
+harga masuk), hasil bersih, hari yang digambar, dan asal candle.
+
+Asal candle:
+
+- **Sesi demo**: candle yang dicatat sesi itu sendiri. Kelipatan timeframe sesi memakai `bars.jsonl`; angka lain
+  memakai `base.jsonl` (candle dasar, bawaan 1 menit). Sesi lama tanpa `base.jsonl` hanya bisa digambar pada
+  timeframe sesi dan kelipatannya. Candle hanya ada sejak sesi dijalankan.
+- **Akun asli**: candle 1 menit dari store aplikasi (tab Data). Bila hari itu belum diunduh, layar memintanya.
+  Pembacaan melewati pemeriksaan holdout yang sama dengan chart Simulasi, jadi trade yang harinya di dalam
+  holdout (1 Mei sampai 25 Des 2026) **tidak digambar**; angka dan tabelnya tetap tampil.
+
+Batasan snapshot:
+
+- Berkas riwayat trade akun asli tidak memuat stop loss dan take profit, jadi untuk akun asli hanya harga masuk
+  dan keluar (rata-rata tertimbang isiannya) yang digambar.
+- Sesi demo menggambar stop dan take profit **awal** yang tercatat pada trade itu. Stop yang digeser di tengah
+  trade tidak digambar sebagai garis bergerak.
+- Snapshot hanya untuk melihat. Pola yang tampak di chart adalah dugaan, bukan bukti; aturan baru tetap harus
+  diuji lewat backtest yang tercatat.
 
 ## Cara membaca angkanya
 
