@@ -860,6 +860,69 @@ def _range_profile(
     return entry, " · ".join([label, *remarks, *([origin] if origin else [])])
 
 
+def _gamma_strikes(
+    item: Row, data_dir: Path | str, symbol: str, times_ms: Sequence[int], tf_ms: int
+) -> tuple[Row | None, str]:
+    """Profil gamma per strike untuk candle di layar. Mengembalikan (isi untuk chart atau None, keterangan).
+
+    Tiap candle memakai potret opsi TERAKHIR yang diambil sebelum candle itu tutup dan umurnya tidak lebih dari
+    satu candle (atau satu jam untuk candle yang lebih pendek): aturan `metrics_store.align`, sama dengan garis net
+    GEX. Potret sesudah candle tutup tidak pernah dipakai. Angka dikirim dalam juta USDT per gerak harga 1%.
+    """
+    # Isian bawaan dulu: indikator yang disimpan sebelum sebuah isian ditambahkan tetap bisa digambar.
+    params = {**ci.get(ci.GEX_STRIKES).defaults(), **item["params"]}
+    reach = max(tf_ms, option_store.HOUR_MS)
+    first, last = int(times_ms[0]) + tf_ms - reach, int(times_ms[-1]) + tf_ms
+    # Store opsi dibaca per hari UTC penuh; baris di luar `[first, last)` dibuang sebelum dihitung.
+    contracts = option_store.read_contracts(data_dir, symbol, first // DAY_MS * DAY_MS, -(-last // DAY_MS) * DAY_MS)
+    contracts = contracts[contracts[metrics_store.TIME].between(first, last - 1)]
+    table = option_store.strike_table(contracts)
+    if table.empty:
+        return None, ci.GEX_MISSING
+    stamps = np.unique(table[metrics_store.TIME].to_numpy(dtype="int64"))
+    slots = pd.DataFrame({metrics_store.TIME: stamps, "slot": np.arange(len(stamps), dtype=float)})
+    slot = metrics_store.align(slots, list(times_ms), tf_ms, columns=("slot",), spacing_ms=option_store.HOUR_MS)[
+        "slot"
+    ].to_numpy(dtype=float)
+    used = sorted({int(value) for value in slot if math.isfinite(value)})
+    if not used:
+        return None, ci.GEX_MISSING
+    order = {position: index for index, position in enumerate(used)}
+    span = float(params["span"]) / 100.0
+    snaps: list[Row] = []
+    groups = {int(stamp): rows for stamp, rows in table.groupby(metrics_store.TIME, sort=False)}
+    for position in used:
+        stamp = int(stamps[position])
+        rows = groups[stamp]
+        spot = float(rows["spot"].iloc[0])
+        near = rows[(rows["strike"] - spot).abs() <= span * spot]
+        snaps.append(
+            {
+                "time": stamp // 1000,
+                "label": _wita(stamp),
+                "spot": round(spot, 2),
+                "strikes": [float(value) for value in near["strike"]],
+                "call": [round(float(value) / 1e6, 4) for value in near["call_gex"]],
+                "put": [round(float(value) / 1e6, 4) for value in near["put_gex"]],
+                "net_all": round(float(rows[option_store.NET].sum()) / 1e6, 4),
+            }
+        )
+    at = [
+        [int(time) // 1000, order[int(value)]]
+        for time, value in zip(times_ms, slot, strict=True)
+        if math.isfinite(value)
+    ]
+    body = {
+        "group": item["id"],
+        "width": float(params["width"]),
+        "split": bool(params["split"]),
+        "fit": bool(params["fit"]),
+        "snaps": snaps,
+        "at": at,
+    }
+    return body, f"{stv.whole(len(snaps))} potret, {stv.whole(len(at))} dari {stv.whole(len(times_ms))} candle"
+
+
 def _session_profiles(
     item: Mapping[str, Any],
     rows: list[Row],
@@ -1215,6 +1278,7 @@ def build(
     overlays: list[Row] = []
     drawings: list[Row] = []
     ranges: list[Row] = []
+    strikes: Row | None = None
     profile_settings: dict[str, Mapping[str, Any]] = {}
     options = {"volume": False, "delta": False, "markers": True, "lines": False, "equity": False, "wheel": bool(wheel)}
     # Volume delta selalu menempati panel pertama di bawah harga (aturan chart); indikator berpanel sendiri sesudahnya.
@@ -1278,6 +1342,12 @@ def build(
                     bodies, entry["detail"] = [], f"tidak digambar: {exc}"
                     entry["problem"] = True
                 ranges.extend(bodies)
+            continue
+        if indicator.kind == ci.KIND_STRIKES:
+            entry["color"] = UP
+            if visible:
+                strikes, entry["detail"] = _gamma_strikes(item, data_dir or DEFAULT_DATA_DIR, symbol, times_ms, tf_ms)
+                entry["problem"] = strikes is None
             continue
         if indicator.kind == ci.KIND_STRATEGY:
             entry["color"] = NEUTRAL
@@ -1450,6 +1520,7 @@ def build(
         "drawings": drawings,
         "profiles": profiles,
         "ranges": ranges,
+        "strikes": strikes,
         "options": options,
     }
     return {

@@ -404,3 +404,17 @@ def test_taker_ratio_is_aggressive_buy_over_aggressive_sell_from_the_candle_itse
     assert "Belum pernah diuji sebagai sinyal" in spec.limits
     with pytest.raises(ci.IndicatorError, match="taker buy"):
         ci.compute("taker_ratio", frame[["volume"]], spec.defaults())
+
+
+def test_gamma_per_strike_is_a_profile_drawn_by_the_chart_not_a_line():
+    spec = ci.get(ci.GEX_STRIKES)
+    assert (spec.kind, spec.pane, spec.group, spec.single) == (ci.KIND_STRIKES, ci.PANE_PRICE, "Order flow", True)
+    assert spec.function is None and ci.GEX_STRIKES not in ci.GEX_KEYS  # datanya tabel kontrak, bukan kolom bars
+    assert spec.defaults() == {"span": 15.0, "width": 22.0, "split": False, "fit": False}
+    assert spec.label(spec.defaults()).endswith("maks 15% net")
+    assert spec.label({**spec.defaults(), "split": True}).endswith("maks 15% call dan put")
+    assert all(item.hint for item in spec.params)
+    assert "juta USDT per gerak harga 1%" in spec.read and "KONVENSI" in spec.limits
+    assert "18 Mei sampai 23 Okt 2023" in spec.limits and "Belum pernah diuji sebagai sinyal" in spec.limits
+    with pytest.raises(ci.IndicatorError):
+        ci.compute(ci.GEX_STRIKES, pd.DataFrame({"close": [1.0]}), spec.defaults())
