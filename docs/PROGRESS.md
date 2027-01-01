@@ -2799,6 +2799,54 @@ hitungan pengujian tetap 2.646.
   tidak punya daftar bulan yang sudah lengkap.
 - Gamma opsi tetap hanya arsip 2023; potret baru tetap lewat `scripts/collect_option_gex.py` di Mac.
 
+## Halaman Trade Evaluation: sesi demo dan akun asli (1 Jan 2027 siang)
+
+Cabang `feat/trade-evaluation`. Permintaan pemilik: "buatkan trade evaluation baik yang demo maupun yang asli".
+Pemilik sedang di perjalanan, jadi keputusan kecil diambil sendiri dan ditulis sebagai asumsi di bawah. Tidak ada
+strategi yang dijalankan; hitungan pengujian tetap 2.646.
+
+### Yang selesai
+
+- Logika murni baru di `_quant_core_calculation/_5_evaluation/` (tanpa Reflex dan Plotly):
+  - `trade_log.py`: pemuat sesi engine (`trades.jsonl`, `journal.jsonl`, `state.json`, `orders.jsonl`), pembaca
+    berkas riwayat trade (CSV, XLSX lewat pustaka bawaan, JSON `userTrades`), penyusun isian menjadi trade
+    (posisi dari kosong sampai kosong, isian pembalik dipecah), dan simpanan impor di `runtime/real/`.
+  - `report.py`: ringkasan (hasil bersih, biaya, profit factor, R, rentetan rugi, penurunan, uji t), saringan,
+    rincian per hari/jam/sisi/alasan keluar/simbol/bulan, sebaran R, kurva, eksekusi, kesimpulan tertulis.
+  - `view.py`: isi layar sebagai teks siap tampil untuk kedua sumber.
+- Halaman `/terminal/evaluation` (sebelumnya kerangka kosong) dengan enam kartu: Sumber, Ringkasan, Biaya dan
+  eksekusi, Kurva hasil, Rincian, Daftar trade. Sumber dipilih lewat saklar "Sesi demo" / "Akun asli".
+- Persen pada tabel Rincian memakai satu warna dengan kepekatan; nilai tertinggi paling pekat, tidak ada merah.
+- Kesimpulan tertulis berubah mengikuti angka dan tidak pernah menyatakan strategi layak atau menguntungkan.
+- Panduan: `docs/TRADE_EVALUATION.md`.
+- `pyproject.toml`: pengecualian lint dan format untuk `_5_evaluation/index.py` dihapus karena berkasnya ditulis
+  ulang mengikuti aturan.
+
+### Pemeriksaan
+
+- 45 tes baru (33 hitungan + 8 isi layar + 4 keadaan halaman), tanpa jaringan, hanya menulis ke folder sementara.
+- Dicek di browser sandbox: sesi buatan 48 trade dengan catatan order bursa (semua kartu, tab Rincian, kurva)
+  dan impor berkas CSV contoh lewat kotak impor (2 trade selesai, 1 posisi terbuka, fee BNB dilaporkan), isian
+  modal awal, perpindahan sumber. Data contoh dihapus sesudahnya.
+
+### Yang belum atau tidak diuji
+
+- Berkas ekspor sungguhan dari situs Binance belum pernah dicoba. Nama kolomnya tidak ada di dokumentasi resmi;
+  pembaca menerima nama resmi `userTrades` dan nama ekspor yang umum.
+- Sesi Demo Trading sungguhan (dengan `orders.jsonl` dari Mac pemilik) belum dicoba; yang diuji catatan buatan
+  berbentuk sama.
+- Funding akun asli tidak dihitung (tidak ada di berkas riwayat trade). Impor riwayat pendapatan belum dibuat.
+- Fee yang dibayar dengan BNB tidak dikonversi ke USDT.
+
+### Keputusan dan asumsi
+
+- "Akun asli" dibaca dari berkas yang diimpor, bukan dari API, karena aturan proyek melarang API key asli dan
+  engine belum punya mode uang sungguhan. Ini asumsi; bila pemilik ingin tarikan otomatis, perlu izin eksplisit
+  dan kunci khusus baca di Mac pemilik.
+- Hasil sesi demo adalah hasil akun paper; isian bursa simulasi hanya dipakai untuk mengukur selisih eksekusi.
+- Uji t memakai return per trade bila ada (sesi engine), selain itu hasil bersih per trade (akun asli).
+- Hari pada rincian dimulai 08.00 WITA; jam masuk ditampilkan dalam WITA.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -2926,6 +2974,9 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
 - Tombol unduh gamma opsi dan funding (1 Jan 2027 siang): hanya unduhan data di luar holdout, tidak ada strategi
   yang dijalankan. Hitungan tetap 2.646. Holdout tidak dibuka: rentang yang menyentuhnya ditolak, "Unduh semua"
   melompatinya, dan `holdout.parquet` tidak dibaca oleh riwayat unduhan.
+- Halaman Trade Evaluation (1 Jan 2027 siang): hanya laporan atas trade yang sudah terjadi (sesi engine atau
+  berkas akun asli). Tidak ada strategi yang dijalankan dan tidak ada data pasar yang dibaca. Hitungan tetap
+  2.646. Holdout tidak dibuka. Nilai p di halaman itu tidak dikoreksi dan bukan catatan pengujian.
 
 ## Keputusan
 
@@ -2998,6 +3049,10 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   sendiri. Posisi yatim, posisi yang berbeda dari catatan, dan order pihak lain tetap hanya menghentikan
   cermin. Order stop boleh dibatalkan tepat sebelum order penutup bila bursa menolak -2022. Order stop atau
   take profit yang terpicu tetapi belum selesai langsung ditutup.
+- 1 Jan 2027 (11.51 WITA, pemilik): gamma exposure cukup di chart Simulasi, tidak dibawa ke tab Research.
+  Tata letak gamma per strike yang sekarang (kolom di kanan chart) dipertahankan.
+- 1 Jan 2027 (asumsi, menunggu konfirmasi pemilik): Trade Evaluation untuk akun asli memakai impor berkas
+  riwayat trade, bukan API key.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
 
@@ -3315,3 +3370,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    Data, dan mengklik Open interest, Gamma opsi, lalu Funding di baris "Semua:". Yang perlu dilaporkan: apakah
    funding sesudah holdout (dari REST) berhasil dari Mac. Bila mengganggu, funding bisa dibuat melewati bulan
    yang sudah lengkap.
+48. Trade Evaluation (1 Jan 2027): pemilik me-merge PR ini, menarik `main`, membuka halaman Trade Evaluation,
+   memilih satu sesi Demo Trading, lalu mengimpor satu berkas riwayat trade akun asli. Yang perlu dilaporkan:
+   apakah berkas ekspor Binance diterima (bila ditolak, kirim daftar kolom dari pesan galat), dan apakah
+   pemilik ingin funding akun asli ikut dihitung (butuh impor riwayat pendapatan) atau tarikan otomatis lewat
+   kunci khusus baca.
