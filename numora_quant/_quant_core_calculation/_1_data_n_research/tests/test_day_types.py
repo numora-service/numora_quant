@@ -87,6 +87,28 @@ def test_cache_fitur(tmp_path):
     assert total == 0 and again.equals(first)
 
 
+def test_berkas_tahunan_di_folder_1m_bukan_hari(tmp_path):
+    """Research menyimpan hari berjalan ke ``2024.parquet``; GMM hanya memakai berkas harian ``YYYY-MM-DD``."""
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    frames = [make_day(i, f"2024-01-0{i + 1}") for i in range(3)]
+    for i, frame in enumerate(frames):
+        frame.to_parquet(folder / f"2024-01-0{i + 1}.parquet")
+    pd.concat(frames).to_parquet(folder / "2024.parquet")                # salinan tahunan dari pemuat chart
+    days = list(gmm_store.build_features(tmp_path, 1000, 30, 70))[-1][2]
+    assert days["date"].tolist() == ["2024-01-01", "2024-01-02", "2024-01-03"]
+    assert pd.to_datetime(days["date"]).dt.year.eq(2024).all()           # dulu: time data "2024" doesn't match
+
+    cache = gmm_store._cache_path(tmp_path, "BTCUSDT", 1000, 30, 70, dt.DAY_MIN)
+    old = pd.read_parquet(cache)                                         # cache lama yang telanjur memuat "2024"
+    bad = old.iloc[[0]].assign(date="2024", file="2024", stamp="1:1")
+    pd.concat([old, bad], ignore_index=True).to_parquet(cache)
+    done, total, again = list(gmm_store.build_features(tmp_path, 1000, 30, 70))[-1]
+    assert total == 0 and again["date"].tolist() == ["2024-01-01", "2024-01-02", "2024-01-03"]
+    intraday = list(gmm_store.build_features(tmp_path, 100, 30, 70, tf=240))[-1][2]
+    assert len(intraday) == 18 and intraday["date"].str.len().eq(16).all()
+
+
 def test_hasil_terakhir_bisa_dimuat_ulang(tmp_path):
     assert gmm_store.load_result(tmp_path) is None
     result = dt.fit_day_types(two_blobs(), ["body", "log_range"], 2020, 2020, 2, 1)

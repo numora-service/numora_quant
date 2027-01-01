@@ -127,6 +127,22 @@ def test_build_days_dari_file_1_menit(tmp_path):
     assert done == 0                               # kedua kali dari cache
 
 
+def test_build_days_mengabaikan_berkas_tahunan(tmp_path):
+    """Pemuat chart Research menyimpan hari berjalan ke ``2024.parquet``; itu bukan satu session."""
+    folder = tmp_path / "BTCUSDT" / "futures" / "1m"
+    folder.mkdir(parents=True)
+    rng, frames = np.random.default_rng(3), []
+    for day in ("2024-01-01", "2024-01-02"):
+        close = 100 + np.cumsum(rng.normal(0, 0.05, 1440))
+        frames.append(pd.DataFrame({"datetime": pd.date_range(day, periods=1440, freq="1min", tz="UTC"), "open": close,
+                                    "high": close + 0.05, "low": close - 0.05, "close": close, "volume": 1.0}))
+        frames[-1].to_parquet(folder / f"{day}.parquet")
+    pd.concat(frames).to_parquet(folder / "2024.parquet")
+    *_, (done, _, days) = vol_store.build_days(tmp_path)
+    assert done == 2 and len(days) == 2
+    assert pd.to_datetime(days["date"]).dt.strftime("%Y-%m-%d").tolist() == ["2024-01-01", "2024-01-02"]
+
+
 def test_gmm_normalisasi_hari_hanya_masa_lalu():
     date = pd.date_range("2022-01-03", periods=400)
     rng = np.random.default_rng(0)
