@@ -741,7 +741,8 @@ def session_gap(
         "lanes": bool(params.get("vp")) or bool(params.get("delta")),
     }
     defaults = ci.get("session").defaults()
-    start, end = [], []
+    start: list[str] = []
+    end: list[str] = []
     for name, key in ci.GAP_POSITION.items():
         if on[name]:
             (end if params.get(key, defaults[key]) else start).append(name)

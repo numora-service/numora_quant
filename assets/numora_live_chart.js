@@ -785,6 +785,24 @@
     return out;
   }
 
+  // Berapa isi larik di depan yang dibuang supaya candle ASLI tinggal `maxBars` (0 = belum perlu; baru dibuang
+  // setelah lebih 50 candle). Slot kosong mode berjarak tidak dihitung sebagai candle: dulu ikut dihitung, sehingga
+  // candle asli terbuang lebih awal dan nomor candle di sumbu waktu tidak lagi cocok dengan garis indikator.
+  function trimCount(candles, maxBars) {
+    var limit = Math.floor(Number(maxBars) || 0);
+    if (limit <= 0) return 0;
+    var real = 0;
+    candles.forEach(function (bar) {
+      if (!bar.gap) real++;
+    });
+    if (real <= limit + 50) return 0;
+    var cut = 0;
+    for (var drop = real - limit; drop > 0 && cut < candles.length; cut++) {
+      if (!candles[cut].gap) drop--;
+    }
+    return cut;
+  }
+
   // Petak tiap bagian profil session di ruang kosong sesudah session itu, urut dari kiri. Tabel footprint mendapat
   // dua bagian (dua kolom berangka: Bear dan Bull), bagian lain satu bagian.
   // `left` = tepi kanan candle terakhir session. Mengembalikan {left, right, <bagian>: {left, width}}.
@@ -3489,8 +3507,9 @@
         reset = true;
       }
     }
-    if (payload.max_bars && held.candles.length > payload.max_bars + 50) {
-      held.candles.splice(0, held.candles.length - payload.max_bars).forEach(function (bar) {
+    var old = trimCount(held.candles, payload.max_bars);
+    if (old) {
+      held.candles.splice(0, old).forEach(function (bar) {
         delete held.byTime[bar.time];
       });
       reset = true;
@@ -3642,6 +3661,7 @@
         };
       }),
       tool: held.tool,
+      drag: held.drag ? { mode: held.drag.mode, a: held.drag.a, b: held.drag.b } : null, // seretan yang berjalan
       hover: held.hoverMode || "",
       paneHeight: held.chart.panes().length ? held.chart.panes()[0].getHeight() : null,
       paneHeights: held.chart.panes().map(function (pane) {
@@ -3679,6 +3699,7 @@
     withGaps: withGaps,
     fakeTimes: fakeTimes,
     gapSlots: gapSlots,
+    trimCount: trimCount,
     gapTick: gapTick,
     rightRoom: rightRoom,
     sessionOf: sessionOf,

@@ -3433,6 +3433,53 @@ terkirim. Tidak ada indikator baru.
 - Pantau pasar live hanya satu proses: memulai untuk coin lain menghentikan yang sedang berjalan.
 - Sesi strategi yang sudah ada tetap memakai simbol sesinya sendiri, bukan coin aktif.
 
+## Chart live: riwayat, profil rentang, posisi Berjarak (3 Jan 2027)
+
+Permintaan pemilik (3 Jan 2027, 01.51 sampai 01.59 WITA): melihat candle hari sebelumnya di chart live dengan
+panel hari seperti Research; menghapus Volume Profile bawaan chart live; profil rentang di chart live seperti
+Simulasi; mode Berjarak jangan "peot/menciut" dan posisi tiap bagian (awal atau akhir session) bisa dipilih untuk
+Volume Profile + Delta, Footprint, dan TPO, di Simulasi dan live, tanpa bertumpuk.
+
+### Yang selesai
+
+- **Berjarak**: "Lebar jarak" sekarang lebar TIAP bagian (dulu dibagi untuk semua bagian, itu sebab profil
+  terjepit). Tiga pilihan posisi muncul saat Berjarak dipilih: Volume Profile + Delta (bawaan Awal), TPO (bawaan
+  Akhir), Footprint session (bawaan Akhir). Param baru `gap_lanes_end`, `gap_tpo_end`, `gap_fp_end`. Berlaku di
+  dock Simulasi dan dock live. Bagian di Awal ditempel di tepi kiri bila awal session di luar layar.
+- **Profil harian bawaan chart live dihapus** (saklar, sub tab Harian, dan teks level di pojok chart).
+  Kartu Umum tinggal sub tab Level dan Simpan.
+- **Profil rentang di chart live**: tombol "Profil rentang", seret di chart, dihitung ulang tiap candle 1 menit
+  tutup, tidak ikut disimpan.
+- **Mode Riwayat**: navigator tanggal Research dipasang di halaman Execution. Memilih hari membuka candle tanggal
+  itu dari parquet 1 menit lewat `sim_view.build` (jalur yang sama dengan chart Bebas, jadi kunci holdout ikut).
+  Lencana "Riwayat: ..." dan tombol "Kembali ke live".
+- **Perbaikan bug** yang ditemukan saat uji browser: pemangkasan candle lama di `NumoraLive.update` menghitung
+  slot kosong mode Berjarak sebagai candle, sehingga candle asli terbuang (chart 316 candle padahal Python
+  mengirim 361) dan seretan profil rentang di session terakhir terbaca batal. Sekarang `trimCount` hanya
+  menghitung candle asli.
+
+### Status verifikasi
+
+- Tes: lihat angka suite di badan PR. Tes baru: `test_execution_history.py` (7), tes `trimCount` dan tata letak
+  ruang awal/akhir di `test_execution_dock.py`, tes posisi di tes Simulasi.
+- Uji browser di sandbox (sesi demo, Chromium): posisi Berjarak berganti lewat dock di chart live dan Simulasi;
+  profil rentang terbentuk di chart live dan di mode Riwayat; mode Riwayat menampilkan 6 Jan 2025 (96 candle
+  15 menit) lalu kembali ke live; timeframe 1 menit dengan Berjarak.
+- Belum teruji: di Mac pemilik dengan stream Binance asli; tanggal holdout di browser (hanya di tes unit).
+
+### Yang TIDAK dilakukan
+
+- Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order terkirim.
+- Rumus TPO, Volume Profile, Aggression, dan Footprint tidak diubah. `GLASS_STYLE` tidak diubah.
+
+### Batasan
+
+- Mode Riwayat tidak menampilkan ekuitas, penanda trade, garis posisi, dan footprint per candle.
+- Mode Riwayat butuh parquet 1 menit yang sudah diunduh; hari ini belum ada di parquet.
+- Profil rentang tidak disimpan. Rentang yang dibuat di mode lain tetap tercantum sebagai "di luar layar" sampai
+  dihapus.
+- Footprint di dalam profil session chart live tetap dari candle 1 menit, bukan dari transaksi.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3987,3 +4034,8 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
    mengubah aturan klasifikasi; (c) menyetujui, mengubah urutan, atau mencoret langkah di "Rencana perbaikan
    prioritas"; (d) memutuskan sesi `tn3` (+1 pengujian). Kode tidak diubah sebelum (c) dijawab.
    Pembaruan 1 Jan 2027, 21.19 WITA: (a) selesai, keduanya lulus. (b), (c), (d) masih menunggu.
+51. Chart live riwayat dan posisi Berjarak (3 Jan 2027): pemilik me-merge PR pemilih coin lalu PR ini, menarik
+   `main`, membuka Execution, dan mencoba: Indikator profil, Berjarak, ganti posisi; tombol Profil rentang;
+   navigator tanggal di bawah layar lalu "Kembali ke live". Pertanyaan: (a) apakah mode Riwayat perlu
+   menampilkan penanda trade sesi; (b) apakah profil rentang perlu ikut disimpan; (c) baris pecahan TPO/VP untuk
+   coin murah; (d) apakah tab Seasonal dan ML perlu ikut coin aktif.

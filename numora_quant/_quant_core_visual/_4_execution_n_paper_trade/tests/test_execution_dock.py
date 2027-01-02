@@ -466,3 +466,25 @@ def test_gaps_have_a_start_room_and_an_end_room_and_shrink_together_on_one_minut
     # Waktu palsu melewati kelipatan 60 detik, jadi sumbu waktu tidak memberi label pada slot kosong.
     assert out["fake"] == [[118, 119, 121, 122], [122, 121, 119, 118]]
     assert out["wideGaps"] == 3 * 130 and out["wideLabels"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node tidak terpasang")
+def test_old_candles_are_trimmed_by_real_candles_only_so_gap_slots_never_push_candles_out():
+    """Slot kosong mode Berjarak bukan candle. Dulu ikut dihitung: 361 candle + slot kosong melewati batas 550,
+    45 candle asli terbuang, dan seretan profil rentang di session terakhir terbaca nol lebar (uji browser 3 Jan)."""
+    script = (
+        "global.window = {}; global.document = {};"
+        f"require({json.dumps(str(CHART_JS))});"
+        "const N = window.NumoraLive;"
+        "const bars = (n, from) => Array.from({length: n}, (_, i) => ({time: from + i * 900}));"
+        "const gaps = (n, from) => Array.from({length: n}, (_, i) => ({time: from + i, gap: true, side: 'start'}));"
+        "const mixed = [...gaps(24, 1), ...bars(300, 900), ...gaps(168, 400001), ...bars(61, 500400)];"
+        "const long = [...gaps(24, 1), ...bars(40, 900), ...gaps(48, 40001), ...bars(520, 90000)];"
+        "console.log(JSON.stringify({mixed: N.trimCount(mixed, 500), plain: N.trimCount(bars(550, 900), 500), "
+        "over: N.trimCount(bars(551, 900), 500), long: N.trimCount(long, 500), none: N.trimCount(mixed, 0)}));"
+    )
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True)
+    out = json.loads(done.stdout)
+    assert out["mixed"] == 0  # 361 candle asli + 192 slot kosong: belum lewat 550 candle, tidak ada yang dibuang
+    assert out["plain"] == 0 and out["over"] == 51 and out["none"] == 0
+    assert out["long"] == 24 + 40 + 48 + 20  # 560 candle asli: 60 tertua dibuang beserta slot kosong di depannya

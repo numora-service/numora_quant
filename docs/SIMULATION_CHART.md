@@ -353,13 +353,18 @@ dinyalakan. Berlaku untuk profil session di chart Simulasi (Bebas dan Pengujian)
 
 - **Menyatu** (bawaan): profil digambar di atas candle, seperti sebelumnya. Tabel footprint session menempel di
   kanan session dan bisa menutup candle session berikutnya.
-- **Berjarak**: sesudah candle terakhir tiap session disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta
-  tabel footprint session digambar di ruang itu. Candle session berikutnya tidak tertutup.
-- **Lebar jarak (candle)**: lebar ruang kosong dalam jumlah candle, 2 sampai 50, bawaan 12. Karena satuannya
-  candle, lebarnya di layar ikut zoom.
-- Ruang dibagi untuk bagian yang menyala, urut dari kiri: Delta dan Volume Profile (satu bagian), TPO (satu
-  bagian), tabel footprint (dua bagian karena berisi angka). Bagian yang mati tidak mengambil ruang.
-- Session terakhir memakai ruang kosong di kanan chart, yang dilebarkan otomatis selebar jarak.
+- **Berjarak**: tiap bagian profil (Volume Profile + Delta, TPO, tabel footprint session) mendapat ruang kosong
+  sendiri, sehingga tidak bertumpuk dengan candle maupun dengan bagian lain.
+- **Lebar jarak (candle)**: lebar ruang TIAP bagian dalam jumlah candle, 2 sampai 50, bawaan 12 (tabel footprint
+  dua kali lebih lebar karena berisi angka). Dulu angka ini dibagi untuk semua bagian, sehingga profil terjepit
+  sempit; sejak 3 Jan 2027 tiap bagian mendapat lebar penuh. Karena satuannya candle, lebarnya di layar ikut zoom.
+- **Posisi di session** (muncul hanya saat Berjarak dipilih), satu pilihan Awal atau Akhir untuk tiap bagian:
+  Volume Profile + Delta (bawaan Awal), TPO (bawaan Akhir), Footprint session (bawaan Akhir). Awal = sebelum
+  candle pertama session, Akhir = sesudah candle terakhirnya. Bagian yang mati tidak mengambil ruang.
+- Bila awal session sudah tergulir keluar layar, bagian yang di Awal ditempel di tepi kiri layar di atas latar
+  gelap supaya tetap terbaca.
+- Session terakhir memakai ruang kosong di kanan chart untuk bagian yang di Akhir, dilebarkan otomatis.
+- Berlaku sama di chart Simulasi (Bebas dan Pengujian) dan chart live Execution.
 - Angka footprint ditulis bila selnya cukup lebar (34 piksel per kolom) dan barisnya cukup tinggi. Bila hanya
   lebarnya yang kurang, di bawah tabel tertulis "perlebar jarak": naikkan Lebar jarak atau zoom chart. Bila
   barisnya yang terlalu tipis, naikkan tick per baris session.
