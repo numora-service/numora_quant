@@ -32,7 +32,10 @@ cp -n .env.example .env
 
 Riset, grafik, dan sesi paper berjalan tanpa kunci API apa pun. Kunci hanya dipakai sesi testnet
 (`scripts/run_live.py --mode testnet`): kunci Binance Demo Trading yang terpisah dari akun asli, dibaca dari
-environment variable `BINANCE_TESTNET_API_KEY` dan `BINANCE_TESTNET_API_SECRET`. Tidak ada mode order sungguhan.
+environment variable `BINANCE_TESTNET_API_KEY` dan `BINANCE_TESTNET_API_SECRET`. Engine sesi tidak punya mode
+order sungguhan. Satu-satunya jalur uang asli adalah tiket order manual di halaman Execution, yang hanya aktif
+bila pemilik menyetel `NUMORA_REAL_MONEY=1`, `BINANCE_API_KEY`, dan `BINANCE_API_SECRET` di terminalnya
+(`docs/LIVE_UI.md`, bagian "Tiket order manual").
 Jangan pernah memasukkan `.env`, kunci API, atau token ke Git.
 
 ## Pemeriksaan dan cara menjalankan

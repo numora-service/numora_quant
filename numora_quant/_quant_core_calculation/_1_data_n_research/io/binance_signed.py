@@ -2,8 +2,9 @@
 io/binance_signed.py - Client REST bertanda tangan untuk TESTNET (Demo Trading) Binance USD-M Futures.
 
 Client ini HANYA bisa mengirim ke alamat testnet. Pasar produksi ditolak saat objek dibuat
-(`LiveTradingBlocked`), dan tidak ada argumen untuk melewatinya. Order sungguhan butuh izin eksplisit pemilik
-dan kode tersendiri.
+(`LiveTradingBlocked`), dan tidak ada argumen untuk melewatinya. Order sungguhan memakai kelas tersendiri di
+`io/binance_real.py` (`RealMoneyClient`), yang baru bisa dibuat setelah pemilik menyalakannya sendiri di mesinnya
+dan hanya dipakai tiket order manual halaman Execution. Engine sesi (`run_live.py`) tidak pernah memakainya.
 
 Kunci dibaca dari environment variable di mesin pemilik (`BINANCE_TESTNET_API_KEY`,
 `BINANCE_TESTNET_API_SECRET`). Namanya sengaja berbeda dari kunci akun asli supaya kunci asli tidak pernah
@@ -44,7 +45,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 from .base import DataSourceError, RateLimitError
@@ -68,6 +69,7 @@ ENV_SECRET = "BINANCE_TESTNET_API_SECRET"
 TESTNET_REST_BASE = "https://demo-fapi.binance.com"  # satu-satunya tujuan permintaan bertanda tangan
 TESTNET_HOSTS = frozenset({"demo-fapi.binance.com"})
 RECV_WINDOW_MAX = 60_000
+TIME_IN_FORCE = ("GTC", "IOC", "FOK", "GTX")  # yang dipakai order LIMIT di sini (GTX = post only)
 RETRY_AFTER_MAX = 60.0  # detik; permintaan tunggu yang lebih lama dari ini dilaporkan, bukan ditunggu
 
 _CODE_TIMESTAMP = -1021
@@ -253,6 +255,10 @@ class SignedClient:
         LiveTradingBlocked: `market` bukan testnet futures atau alamatnya bukan alamat testnet resmi.
     """
 
+    # Alamat tujuan ditulis tetap di kelas (bukan dibaca dari objek pasar) supaya tidak bisa dibelokkan.
+    REST_BASE: ClassVar[str] = TESTNET_REST_BASE
+    KEY_HINT: ClassVar[str] = _KEY_HINT
+
     def __init__(
         self,
         credentials: Credentials,
@@ -268,15 +274,7 @@ class SignedClient:
         now: Callable[[], float] = time.time,
     ) -> None:
         self.market = get_market(market)
-        if (
-            not self.market.is_testnet
-            or self.market.key != "futures_testnet"
-            or self.market.rest_base != TESTNET_REST_BASE
-        ):
-            raise LiveTradingBlocked(
-                f"Client bertanda tangan hanya untuk testnet futures ({TESTNET_REST_BASE}); "
-                f"'{self.market.key}' ditolak. Order sungguhan butuh izin eksplisit pemilik dan belum ada kodenya."
-            )
+        self._check_market()
         if not 1 <= recv_window <= RECV_WINDOW_MAX:
             raise ValueError(f"recv_window harus 1 sampai {RECV_WINDOW_MAX} milidetik")
         if max_retries < 0:
@@ -296,7 +294,20 @@ class SignedClient:
         self._now = now
 
     def __repr__(self) -> str:
-        return f"SignedClient(market={self.market.key!r})"
+        return f"{type(self).__name__}(market={self.market.key!r})"
+
+    def _check_market(self) -> None:
+        """Pagar pasar: kelas ini hanya menerima testnet futures. Kelas uang asli punya pagarnya sendiri."""
+        if (
+            type(self).REST_BASE != TESTNET_REST_BASE
+            or not self.market.is_testnet
+            or self.market.key != "futures_testnet"
+            or self.market.rest_base != TESTNET_REST_BASE
+        ):
+            raise LiveTradingBlocked(
+                f"Client bertanda tangan ini hanya untuk testnet futures ({TESTNET_REST_BASE}); "
+                f"'{self.market.key}' ditolak. Order sungguhan hanya lewat `RealMoneyClient` (tiket order manual)."
+            )
 
     # ------------------------------------------------------------------ dasar
     def _http(self) -> Any:
@@ -333,7 +344,7 @@ class SignedClient:
 
     def _url(self, path: str, params: Mapping[str, Any], signed: bool) -> str:
         if not path.startswith("/fapi/"):
-            raise LiveTradingBlocked(f"Jalur {path!r} bukan jalur futures testnet")
+            raise LiveTradingBlocked(f"Jalur {path!r} bukan jalur futures")
         query = dict(params)
         if signed:
             if self.time_offset_ms is None:
@@ -343,8 +354,8 @@ class SignedClient:
         text = urlencode(query)
         if signed:
             text += "&signature=" + sign(text, self._credentials.secret)
-        # Alamat ditulis tetap di sini (bukan dibaca dari objek pasar) supaya tidak bisa dibelokkan setelah dibuat.
-        return TESTNET_REST_BASE + path + ("?" + text if text else "")
+        # Alamat diambil dari kelas (bukan dari objek pasar atau atribut objek) supaya tidak bisa dibelokkan.
+        return type(self).REST_BASE + path + ("?" + text if text else "")
 
     def _call(
         self, method: str, path: str, params: Mapping[str, Any], *, signed: bool = True, order: bool = False
@@ -403,7 +414,9 @@ class SignedClient:
                 self.sync_time()
                 continue
             if code in _CODES_KEY:
-                raise error(f"Binance HTTP {status} untuk {path}: {body}. {_KEY_HINT}", code=code, status=status)
+                raise error(
+                    f"Binance HTTP {status} untuk {path}: {body}. {type(self).KEY_HINT}", code=code, status=status
+                )
             if order:
                 if code in _CODES_UNKNOWN:
                     raise OrderUnknown(f"Binance kode {code} untuk {path}: nasib permintaan tidak diketahui. {body}")
@@ -482,6 +495,17 @@ class SignedClient:
             raise DataSourceError("Jawaban order bersyarat terbuka Binance bukan daftar")
         return [str(row.get("clientAlgoId", "")) if isinstance(row, dict) else "" for row in algo]
 
+    def open_stops(self, symbol: str) -> list[dict[str, Any]]:
+        """Order bersyarat yang terbuka untuk satu simbol, baris mentah (`GET /fapi/v1/openAlgoOrders`, bobot 1).
+
+        Kolom yang dipakai pemanggil: `clientAlgoId`, `orderType`, `side`, `triggerPrice`, `closePosition`,
+        `quantity`, `algoStatus`, `createTime`.
+        """
+        algo = self._call("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+        if not isinstance(algo, list):
+            raise DataSourceError("Jawaban order bersyarat terbuka Binance bukan daftar")
+        return [row for row in algo if isinstance(row, dict)]
+
     def available_balance(self, asset: str = "USDT") -> Decimal | None:
         """Saldo yang bisa dipakai untuk satu aset (`GET /fapi/v3/balance`). None bila aset tidak ada."""
         data = self._call("GET", "/fapi/v3/balance", {})
@@ -537,6 +561,81 @@ class SignedClient:
         if reduce_only:
             params["reduceOnly"] = "true"
         return _order_result(self._call("POST", "/fapi/v1/order", params, order=True))
+
+    def limit_order(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: str,
+        price: str,
+        time_in_force: str,
+        reduce_only: bool,
+        client_id: str,
+    ) -> OrderResult:
+        """Kirim satu order LIMIT mode satu arah (`POST /fapi/v1/order`; `timeInForce`, `quantity`, `price` wajib).
+
+        `time_in_force`: GTC (menunggu sampai terisi atau dibatalkan), IOC, FOK, atau GTX (post only: ditolak bila
+        akan langsung terisi).
+
+        Raises:
+            OrderRejected: Bursa menyatakan order tidak dijalankan.
+            OrderUnknown: Tidak diketahui apakah order dijalankan. JANGAN kirim ulang; pakai `find_order`.
+        """
+        if side not in ("BUY", "SELL"):
+            raise ValueError("side harus BUY atau SELL")
+        if time_in_force not in TIME_IN_FORCE:
+            raise ValueError(f"time_in_force harus salah satu dari {', '.join(TIME_IN_FORCE)}")
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "side": side,
+            "type": "LIMIT",
+            "timeInForce": time_in_force,
+            "quantity": quantity,
+            "price": price,
+            "newClientOrderId": client_id,
+            "newOrderRespType": "RESULT",
+        }
+        if reduce_only:
+            params["reduceOnly"] = "true"
+        return _order_result(self._call("POST", "/fapi/v1/order", params, order=True))
+
+    def cancel_order(self, *, symbol: str, order_id: int) -> OrderResult:
+        """Batalkan satu order biasa yang masih terbuka (`DELETE /fapi/v1/order`).
+
+        Raises:
+            OrderRejected: Bursa menolak (mis. kode -2011: order sudah terisi atau sudah batal).
+            OrderUnknown: Tidak diketahui apakah pembatalan dijalankan; muat ulang daftar order.
+        """
+        data = self._call("DELETE", "/fapi/v1/order", {"symbol": symbol, "orderId": int(order_id)}, order=True)
+        return _order_result(data)
+
+    def open_orders(self, symbol: str) -> list[dict[str, Any]]:
+        """Order BIASA yang terbuka untuk satu simbol (`GET /fapi/v1/openOrders`, bobot 1), apa adanya dari bursa."""
+        data = self._call("GET", "/fapi/v1/openOrders", {"symbol": symbol})
+        if not isinstance(data, list):
+            raise DataSourceError("Jawaban order terbuka Binance bukan daftar")
+        return [row for row in data if isinstance(row, dict)]
+
+    def positions(self, symbol: str) -> list[dict[str, Any]]:
+        """Baris posisi satu simbol (`GET /fapi/v3/positionRisk`, bobot 5), apa adanya dari bursa.
+
+        Daftar kosong = tidak ada posisi maupun order terbuka. Mode satu arah memberi satu baris `positionSide=BOTH`.
+        """
+        data = self._call("GET", "/fapi/v3/positionRisk", {"symbol": symbol})
+        if not isinstance(data, list):
+            raise DataSourceError("Jawaban posisi Binance bukan daftar")
+        return [row for row in data if isinstance(row, dict) and row.get("symbol") == symbol]
+
+    def mark_price(self, symbol: str) -> Decimal:
+        """Mark price satu simbol (`GET /fapi/v1/premiumIndex`, publik, bobot 1)."""
+        data = self._call("GET", "/fapi/v1/premiumIndex", {"symbol": symbol}, signed=False)
+        if not isinstance(data, dict) or "markPrice" not in data:
+            raise DataSourceError("Jawaban mark price Binance tidak memuat markPrice")
+        price = _decimal(data["markPrice"], "markPrice")
+        if price <= 0:
+            raise DataSourceError("Mark price Binance tidak positif")
+        return price
 
     def place_stop(self, *, symbol: str, side: str, trigger_price: str, client_id: str) -> StopResult:
         """Pasang satu order stop pelindung (`POST /fapi/v1/algoOrder`, `STOP_MARKET`, `closePosition=true`).
@@ -609,6 +708,7 @@ __all__ = [
     "ENV_SECRET",
     "TESTNET_HOSTS",
     "TESTNET_REST_BASE",
+    "TIME_IN_FORCE",
     "Credentials",
     "CredentialsError",
     "LiveTradingBlocked",

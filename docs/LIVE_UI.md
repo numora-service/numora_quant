@@ -354,6 +354,92 @@ Tombol di kartu Risiko membuat atau menghapus file `KILL` di folder sesi, sama d
 runtime/live/<sesi>/KILL`. Selama file ada, engine menolak order pembuka posisi mulai candle berikutnya.
 Posisi yang sudah terbuka TIDAK ditutup; stop dan take profit tetap bekerja.
 
+## Tiket order manual
+
+Tombol "Tiket order manual" di bawah chart membuka tiga kartu: Tiket order, Posisi & saldo, dan Order.
+
+Kegunaan: mengirim order Long atau Short sendiri dari layar Numora ke Binance USD-M Futures, seperti panel order
+Binance. Ini alat kirim order, bukan saran masuk pasar: semua strategi Numora masih berstatus BELUM LAYAK.
+
+Cara pakai:
+
+1. Pilih akun tujuan: "Demo Trading (uang mainan)" atau "Akun asli (uang sungguhan)".
+2. Isi simbol, jenis (Market atau Limit), satuan ukuran (koin atau USDT), dan ukuran. Desimal memakai titik
+   (`0.002`); koma ditolak supaya tidak salah baca. Untuk Limit isi harga, dan nyalakan "Post only" bila order
+   tidak boleh langsung terisi.
+3. Klik "Tinjau Long" atau "Tinjau Short". Layar menampilkan ringkasan: arah, ukuran setelah dibulatkan ke
+   aturan bursa, taksiran nilai, dan nomor order.
+4. Klik "Kirim order ke Demo Trading" atau "Kirim order ke AKUN ASLI" (tombol merah). Tinjauan berlaku 60
+   detik dan batal bila isian diubah.
+5. Kartu Posisi & saldo dan kartu Order dibaca ulang setelah tiap aksi, atau lewat tombol "Muat ulang". Tidak
+   ada pembaruan otomatis tiap detik.
+
+Stop loss dan take profit:
+
+- Bersama order Market: isi "Stop loss (harga)" dan/atau "Take profit (harga)" di kartu Tiket order sebelum
+  klik Tinjau. Keduanya opsional. Layar tinjau menampilkan taksiran rugi dan untung. Begitu order market terisi,
+  Numora memasang keduanya di bursa.
+- Untuk posisi yang sudah ada (termasuk hasil order Limit): isi bagian "Stop loss & take profit posisi" di kartu
+  Posisi & saldo, lalu klik "Pasang / ganti SL & TP". Kolom kosong berarti tidak diubah. Mengganti = order lama
+  dibatalkan lalu order baru dipasang (bursa tidak mendukung ubah harga).
+- Long: stop loss di bawah harga sekarang, take profit di atas. Short kebalikannya. Pemicu di sisi yang salah
+  ditolak sebelum dikirim karena akan langsung terpicu.
+- Tab "SL / TP" di kartu Order memuat order bersyarat yang menunggu, dengan tombol "Batalkan" per baris dan
+  "Batalkan semua SL / TP".
+- Keduanya order bersyarat Binance (`STOP_MARKET` dan `TAKE_PROFIT_MARKET`, `closePosition=true`): tinggal di
+  bursa, jadi tetap bekerja walau Numora atau komputer mati. Saat harga terakhir (last price) menyentuh pemicu,
+  SELURUH posisi simbol itu ditutup dengan order market, jadi harga isi bisa meleset dari pemicu.
+- Bila pemasangan gagal, hasilnya ditampilkan merah dengan kalimat "posisi terbuka tanpa pelindung". Numora
+  tidak mengirim ulang; pasang lagi dari kartu Posisi setelah klik Muat ulang.
+- "Tutup posisi (market)" ikut membatalkan stop loss dan take profit yang tersisa. Bila posisi tertutup karena
+  salah satunya terpicu, pasangannya bisa masih tertinggal: kartu Posisi menampilkan peringatan, dan order itu
+  perlu dibatalkan di tab SL / TP supaya tidak menutup posisi berikutnya.
+
+Kunci API tidak pernah diketik di layar dan tidak disimpan di state halaman. Kunci dibaca dari environment
+variable di terminal yang menjalankan `reflex run`:
+
+| Akun | Variabel |
+| --- | --- |
+| Demo Trading | `BINANCE_TESTNET_API_KEY`, `BINANCE_TESTNET_API_SECRET` |
+| Akun asli | `NUMORA_REAL_MONEY=1`, `BINANCE_API_KEY`, `BINANCE_API_SECRET` |
+
+Tanpa `NUMORA_REAL_MONEY=1` pilihan akun asli tidak muncul dan client uang asli menolak dibuat. Buat kunci akun
+asli dengan izin Futures saja, tanpa izin penarikan, dan batasi ke alamat IP sendiri.
+
+Pengaman:
+
+- Dua langkah: tinjau dulu, baru kirim. Tidak ada tombol yang langsung mengirim.
+- Batas nilai per order, bawaan 500 USDT (bisa diubah di layar atau lewat `NUMORA_MAX_ORDER_USDT`). Ini pagar
+  salah ketik, bukan saran ukuran. Order reduce only dan tutup posisi tidak dibatasi.
+- Ukuran dibulatkan ke bawah ke kelipatan bursa; harga limit beli dibulatkan ke bawah dan jual ke atas. Order di
+  bawah ukuran atau nilai minimum bursa ditolak sebelum dikirim.
+- Tiap order ditulis dulu ke `runtime/manual/<akun>/orders.jsonl` (niat), baru dikirim satu kali. Bila jawaban
+  bursa tidak jelas (jaringan putus), Numora menanyakan nasib order itu satu kali lewat nomor order dan TIDAK
+  pernah mengirim ulang. Periksa Binance sebelum mengirim lagi.
+- Tombol KILL di kartu Posisi & saldo membuat `runtime/manual/KILL`. Selama file ada, order pembuka posisi
+  ditahan. Order reduce only, tutup posisi, batalkan order, serta pasang dan batalkan stop loss/take profit
+  tetap bisa. Posisi yang terbuka TIDAK ditutup
+  otomatis.
+- "Tutup posisi (market)" meminta konfirmasi kedua, lalu mengirim order market reduce only sebesar posisi.
+
+Batasan versi ini:
+
+- Hanya mode posisi One-way. Akun Hedge Mode ditolak dengan pesan.
+- Hanya Market dan Limit (GTC atau post only), ditambah stop loss dan take profit penutup seluruh posisi. Belum
+  ada stop loss sebagian posisi, trailing stop, atau pemicu mark price.
+- Stop loss dan take profit dari tiket hanya untuk order Market pembuka posisi. Untuk Limit, pasang dari kartu
+  Posisi setelah order terisi; sampai saat itu posisi tanpa pelindung.
+- Belum dipastikan dari dokumentasi Binance: apakah order `closePosition` batal sendiri saat posisi ditutup
+  dengan cara lain, dan apakah bursa menolak dua order `closePosition` sejenis. Numora membatalkan sendiri order
+  lama dan menampilkan sisa order di tab SL / TP.
+- Leverage dan jenis margin mengikuti setelan akun di Binance; Numora tidak mengubahnya.
+- Nilai order market hanya taksiran dari mark price; harga isian sebenarnya ditentukan pasar.
+- Tiket ini terpisah dari sesi `run_live`: risk engine sesi (batas rugi harian, drawdown) TIDAK memeriksa order
+  manual, dan order manual tidak masuk test tracker maupun halaman Evaluation.
+- Belum pernah dijalankan terhadap server Binance (sandbox pengembang diblokir HTTP 451). Yang sudah diuji:
+  tes unit dengan transport tiruan dan uji browser dengan bursa tiruan (2 Jan 2027). Coba Demo Trading dulu,
+  lalu order terkecil di akun asli.
+
 ## Cara kerja singkat
 
 ```
@@ -503,6 +589,13 @@ Catatan tampilan (uji browser 30 Des 2026): garis batas memakai cara gambar yang
 yang sedang tampil, garis itu tidak terlihat sampai chart digeser atau skala harga ditarik; angkanya tetap ada di
 baris "Batas atas gerak (90%)".
 
+- `_4_execution_n_paper_trade/tests/test_manual_orders.py`: pembulatan ukuran dan harga, batas nilai, koma
+  ditolak, niat ditulis sebelum kirim, satu kali kirim tanpa kirim ulang, nasib tak jelas, file KILL, Hedge Mode,
+  tutup posisi, batal order, dan kunci tidak pernah masuk jurnal.
+- `_1_data_n_research/tests/test_binance_real.py`: client uang asli menolak dibuat tanpa `NUMORA_REAL_MONEY=1`,
+  hanya pasar futures, alamat produksi, dan client testnet tetap menolak alamat lain.
+- `_quant_core_visual/_4_execution_n_paper_trade/tests/test_order_ticket.py`: state tiket (tinjau, kirim, batal,
+  tutup, KILL), akun asli tersembunyi tanpa saklar, dan pohon komponen halaman.
 - `_4_execution_n_paper_trade/tests/test_ml_view.py`: pembacaan `forecasts.parquet` (M5) dan `result.parquet`
   (tab ML), berkas tidak ada, perkiraan usang, berkas rusak, penolakan tanggal holdout, pergantian sesi tepat
   00.00 UTC (08.00 WITA), hitungan tangan "sudah X% dari tebakan", bukti tanpa look-ahead, serta uji impor
