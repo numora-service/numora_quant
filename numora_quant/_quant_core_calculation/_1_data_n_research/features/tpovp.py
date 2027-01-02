@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import string
+from numora_quant._quant_core_calculation._1_data_n_research.io.coin_store import base_tick as base_tick_of
 from numora_quant._quant_core_visual._1_data_n_research._components.data_cmp.data_cmp_helper.parquete_manager import resample_dataframe
 
 # ---------------------------------------------------------
@@ -20,7 +21,8 @@ def get_row_size(symbol: str, ticks_per_row: int = 100) -> float:
     }
     
     # Ambil base_tick koin, default ke 0.1 jika tidak ada di daftar
-    base_tick = base_ticks.get(symbol.upper(), 0.1)
+    # Coin di luar daftar: tick dari aturan bursa yang disimpan pemilih coin (`coin_store`)
+    base_tick = base_ticks.get(symbol.upper()) or base_tick_of(symbol, 0.1)
     
     # Row Size = Base Tick * Ticks Per Row (Contoh: 0.1 * 100 = 10.0)
     return base_tick * ticks_per_row

@@ -85,6 +85,10 @@
   var RANGE_VAL = "rgba(150,237,137,0.7)";
   var FP_SESSION_CELL = 54; // lebar satu sel footprint session (Bear atau Bull), piksel
   var GAP_SHARE = { fp: 2 }; // bagian ruang kosong tiap bagian profil session (bawaan 1)
+  var GAP_ZONE_MAX = 400; // slot kosong paling banyak untuk satu ruang (awal atau akhir session)
+  var GAP_PIN_PART = 110; // lebar paling kecil tiap bagian saat ruang awal ditempel di tepi kiri layar, piksel
+  var GAP_PIN_SHARE = 0.45; // ruang awal yang ditempel paling lebar segini dari lebar chart
+  var FP_SESSION_CELL_WIDE = 84; // lebar sel footprint session paling besar di mode berjarak, piksel
   var FP_SESSION_TEXT = 34; // lebar sel minimal supaya angka footprint session ditulis (mode berjarak bisa lebih sempit)
   var FP_DYNAMIC_POC = "rgba(255,255,255,0.92)"; // baris POC footprint dinamis, sama dengan tab Research
   var GAP_MAX = 59; // slot kosong antar session paling banyak; waktunya palsu (detik 1-59), jadi harus di bawah 60
@@ -507,15 +511,15 @@
     if (first === null || last === null) return null;
     var start = first - spacing / 2;
     var right = last + spacing / 2;
-    if (start > size.width) return null;
-    if (right < 0 && !(held.gapBars && range.show && range.show.gap)) return null;
+    var area = gapArea(held, range, spacing, size.width);
+    if (start > size.width && !(area && area.left <= size.width)) return null;
+    if (right < 0 && !area) return null;
     // Bila awal rentang sudah tergulir keluar layar, profil ditempel di tepi kiri layar supaya tetap terbaca.
     var left = Math.max(start, 0);
     var full = right - start;
     var show = range.show || {};
-    var area = gapArea(held, range, spacing);
     if (area) {
-      // Mode berjarak: jalur delta dan volume serta TPO pindah ke ruang kosong sesudah session.
+      // Mode berjarak: jalur delta dan volume serta TPO pindah ke ruang kosong di awal atau di akhir session.
       if (area.right < 0) return null;
       var lanesAt = area.lanes;
       var tpoAt = area.tpo;
@@ -533,7 +537,13 @@
         tpoLane: show.tpo && tpoAt ? tpoAt.width : 0,
         tpoStart: tpoAt ? tpoAt.left : area.left,
         gap: true,
-        lineEnd: area.right, // garis level diperpanjang sampai ujung ruang kosong
+        lineStart: area.left, // garis level diperpanjang dari awal ruang kosong di awal session ...
+        lineEnd: area.right, // ... sampai ujung ruang kosong di akhir session
+        pinned: area.pinned, // ruang awal sedang ditempel di tepi kiri layar (digambar di depan candle)
+        pinLeft: area.left,
+        pinRight: area.startRight,
+        lanesFront: !!area.front.lanes,
+        tpoFront: !!area.front.tpo,
       };
     }
     var lane = show.vp || show.delta ? Math.max(Math.min(full * 0.35, size.width * 0.3, right - left), 0) : 0;
@@ -559,11 +569,16 @@
 
   // `mode`: "all" = semuanya; "lanes" = hanya jalur delta dan volume, di kiri luar rentang di atas latar gelap
   // (dipakai saat footprint per candle tampil); "rest" = sisanya (TPO, garis level) tanpa jalur itu.
+  // "front" = bagian yang ruang awalnya sedang ditempel di tepi kiri layar (mode berjarak), di atas latar gelap
+  // dan di depan candle; bagian itu dilewati oleh mode lain supaya tidak tergambar dua kali.
   function drawRange(held, ctx, size, range, spacing, mode) {
-    var lanesOnly = mode === "lanes";
-    var lanes = mode !== "rest";
-    var at = rangeLanes(held, size, range, spacing, lanesOnly);
+    var front = mode === "front";
+    var lanesOnly = mode === "lanes" || front;
+    var at = rangeLanes(held, size, range, spacing, mode === "lanes");
     if (!at) return 0;
+    if (front && !at.pinned) return 0;
+    var lanes = front ? !!at.lanesFront : mode === "lanes" ? !at.lanesFront : mode !== "rest" && !at.lanesFront;
+    var tpoOn = front ? !!at.tpoFront : mode !== "lanes" && !at.tpoFront;
     var show = range.show || {};
     var count = range.prices.length;
     var maxTpo = 0;
@@ -581,6 +596,10 @@
     if (lanesOnly && !at.gap && first !== null && floor !== null && at.lane > 0) {
       ctx.fillStyle = "rgba(19,23,34,0.92)";
       ctx.fillRect(at.left, first - 2, at.lane + 2, floor - first + 4);
+    }
+    if (front && first !== null && floor !== null) {
+      ctx.fillStyle = "rgba(19,23,34,0.96)"; // latar gelap ruang awal yang ditempel: candle di belakangnya tertutup
+      ctx.fillRect(at.pinLeft, first - 18, at.pinRight - at.pinLeft, floor - first + 36);
     }
     var rows = 0;
     for (i = 0; i < count; i++) {
@@ -606,7 +625,7 @@
           if (!show.vp) rows++;
         }
       }
-      if (!lanesOnly && show.tpo && maxTpo > 0 && range.tpo[i] > 0) {
+      if (tpoOn && show.tpo && maxTpo > 0 && range.tpo[i] > 0) {
         var alpha = price === range.tpo_poc ? 0.85 : inArea(price, range.tpo_val, range.tpo_vah) ? 0.5 : 0.22;
         ctx.fillStyle = "rgba(" + TPO_RGB + "," + alpha + ")";
         ctx.fillRect(at.tpoStart, top + gap, Math.max((range.tpo[i] / maxTpo) * at.tpoLane, 1), height - gap);
@@ -617,7 +636,7 @@
       ctx.fillStyle = RANGE_AXIS;
       ctx.fillRect(Math.round(at.axis), first, 1, floor - first);
     }
-    if (lanesOnly) return rows;
+    if (lanesOnly && !front) return rows;
     if (show.levels) {
       var half = range.row_size / 2;
       var y = function (value) {
@@ -626,8 +645,16 @@
       // Mode berjarak: label tetap di ujung candle session, garisnya diteruskan tanpa label sampai ujung ruang.
       var level = function (value, color, dashed, label, inset) {
         var lineY = y(value);
+        if (front) {
+          // Ruang awal yang ditempel: garisnya diteruskan di atas latar gelap, tanpa label.
+          levelLine(ctx, lineY, Math.max(at.pinLeft, 0), at.pinRight, color, dashed, "", 0);
+          return;
+        }
         levelLine(ctx, lineY, at.left, Math.max(at.right, at.left), color, dashed, label, inset);
         if (at.gap) levelLine(ctx, lineY, Math.max(at.right, 0), at.lineEnd, color, dashed, "", 0);
+        if (at.gap && !at.pinned && at.lineStart < at.start) {
+          levelLine(ctx, lineY, Math.max(at.lineStart, 0), at.start, color, dashed, "", 0);
+        }
       };
       if (show.vp) {
         level(range.vp_poc, RANGE_POC_LINE, false, "VP POC");
@@ -642,6 +669,7 @@
         level(range.tpo_val, amber, true, "TPO VAL", inset);
       }
     }
+    if (front) return rows || 1;
     if (range.partial) {
       ctx.fillStyle = "rgba(255,255,255,0.55)";
       ctx.font = "10px sans-serif";
@@ -683,12 +711,14 @@
   }
 
   // ---------------------------------------------------------------- Jarak antar session
-  // Mode "Berjarak": sesudah candle terakhir tiap session disisipkan slot kosong (whitespace Lightweight Charts),
-  // tempat profil session digambar supaya tidak menutup candle session berikutnya. Slot itu masuk ke
-  // `held.candles` sebagai `{time, gap: true}` supaya nomor candle (logical index) = nomor di larik. Waktunya
-  // palsu: waktu candle terakhir session + 1, 2, ... detik (timeframe chart minimal 1 menit, jadi tidak bentrok).
-  // Session terakhir tidak diberi slot (seri hanya bisa diperbarui di ujungnya); profilnya memakai ruang kosong
-  // di kanan chart.
+  // Mode "Berjarak": di tiap pergantian session disisipkan slot kosong (whitespace Lightweight Charts): ruang
+  // AKHIR session lama lalu ruang AWAL session baru. Tiap bagian profil session (Volume Profile dan Delta, TPO,
+  // tabel footprint) digambar di salah satu ruang itu sesuai pilihan pemilik, supaya tidak menutup candle. Slot
+  // itu masuk ke `held.candles` sebagai `{time, gap: true, side}` supaya nomor candle (logical index) = nomor di
+  // larik. Waktunya palsu: beberapa detik sesudah candle terakhir session lama atau sebelum candle pertama
+  // session baru (timeframe chart minimal 1 menit, jadi tidak bentrok). Candle pertama chart juga diberi ruang
+  // awal. Session terakhir tidak diberi ruang akhir (seri hanya bisa diperbarui di ujungnya); bagiannya memakai
+  // ruang kosong di kanan chart.
   function sessionOf(time, offset) {
     return Math.floor((time - (offset || 0)) / 86400); // session = hari UTC = 08.00 WITA sampai 08.00 WITA
   }
@@ -698,22 +728,79 @@
     return Math.max(0, Math.min(GAP_MAX, count));
   }
 
-  // Larik candle dengan `bars` slot kosong di tiap pergantian session. Slot lama dibuang dulu, jadi aman dipanggil
-  // berulang. `bars` 0 = hanya candle asli.
-  function withGaps(candles, bars, offset) {
-    var count = gapCount(bars);
+  function zoneCount(value) {
+    var count = Math.floor(Number(value) || 0);
+    return Math.max(0, Math.min(GAP_ZONE_MAX, count));
+  }
+
+  // Jumlah slot kosong di awal dan di akhir tiap session. Angka saja = hanya ruang akhir (bentuk lama).
+  function gapPlan(gaps) {
+    if (!gaps || typeof gaps === "number") return { start: 0, end: gapCount(gaps) };
+    return { start: zoneCount(gaps.start), end: zoneCount(gaps.end) };
+  }
+
+  // Waktu palsu untuk `count` slot kosong, mulai `from` melangkah `step` (+1 atau -1) detik. Kelipatan 60 detik
+  // dilewati supaya sumbu waktu tidak memberinya label (lihat gapTick).
+  function fakeTimes(from, step, count) {
+    var out = [];
+    for (var time = from; out.length < count; time += step) {
+      if (time % 60 !== 0) out.push(time);
+    }
+    return out;
+  }
+
+  // Larik candle dengan slot kosong di tiap pergantian session: ruang AKHIR session lama (`side: "end"`) lalu
+  // ruang AWAL session baru (`side: "start"`). Candle pertama juga diberi ruang awal, dan session terakhir tidak
+  // diberi ruang akhir (lihat catatan di atas). Slot lama dibuang dulu, jadi aman dipanggil berulang. `gaps` 0 =
+  // hanya candle asli. Bila jarak waktu dua candle tidak cukup (timeframe 1 menit hanya muat 59 slot), kedua
+  // ruang dikecilkan sebanding.
+  function withGaps(candles, gaps, offset) {
+    var plan = gapPlan(gaps);
     var out = [];
     var before = null;
+    var push = function (side) {
+      return function (time) {
+        out.push({ time: time, gap: true, side: side });
+      };
+    };
     for (var i = 0; i < candles.length; i++) {
       var bar = candles[i];
       if (bar.gap) continue;
-      if (count && before && sessionOf(bar.time, offset) !== sessionOf(before.time, offset)) {
-        for (var k = 1; k <= count; k++) out.push({ time: before.time + k, gap: true });
+      if (!before) {
+        fakeTimes(bar.time - 1, -1, plan.start).reverse().forEach(push("start"));
+      } else if ((plan.start || plan.end) && sessionOf(bar.time, offset) !== sessionOf(before.time, offset)) {
+        var room = bar.time - before.time - 1 - (Math.floor((bar.time - 1) / 60) - Math.floor(before.time / 60));
+        var end = plan.end;
+        var start = plan.start;
+        if (start + end > room) {
+          end = Math.floor((plan.end * room) / (plan.start + plan.end));
+          start = Math.max(Math.min(plan.start, room - end), 0);
+        }
+        fakeTimes(before.time + 1, 1, end).forEach(push("end"));
+        fakeTimes(bar.time - 1, -1, start).reverse().forEach(push("start"));
       }
       out.push(bar);
       before = bar;
     }
     return out;
+  }
+
+  // Berapa isi larik di depan yang dibuang supaya candle ASLI tinggal `maxBars` (0 = belum perlu; baru dibuang
+  // setelah lebih 50 candle). Slot kosong mode berjarak tidak dihitung sebagai candle: dulu ikut dihitung, sehingga
+  // candle asli terbuang lebih awal dan nomor candle di sumbu waktu tidak lagi cocok dengan garis indikator.
+  function trimCount(candles, maxBars) {
+    var limit = Math.floor(Number(maxBars) || 0);
+    if (limit <= 0) return 0;
+    var real = 0;
+    candles.forEach(function (bar) {
+      if (!bar.gap) real++;
+    });
+    if (real <= limit + 50) return 0;
+    var cut = 0;
+    for (var drop = real - limit; drop > 0 && cut < candles.length; cut++) {
+      if (!candles[cut].gap) drop--;
+    }
+    return cut;
   }
 
   // Petak tiap bagian profil session di ruang kosong sesudah session itu, urut dari kiri. Tabel footprint mendapat
@@ -736,13 +823,81 @@
     return out;
   }
 
-  // Ruang kosong milik satu profil session, atau null bila chart tidak dalam mode berjarak.
-  function gapArea(held, range, spacing) {
+  // Ruang kosong milik satu profil session, atau null bila chart tidak dalam mode berjarak. Ruang awal = slot
+  // kosong sebelum candle pertama session, ruang akhir = slot kosong sesudah candle terakhirnya (session terakhir:
+  // ruang kosong di kanan chart). Mengembalikan {left, right, startRight, endLeft, pinned, front, <bagian>}.
+  // `pinned`: awal session sudah tergulir keluar layar, jadi ruang awal ditempel di tepi kiri layar (dan ikut
+  // keluar bersama candle terakhir session); bagian di ruang itu ditandai di `front` supaya digambar di depan.
+  function gapArea(held, range, spacing, width) {
     var show = range.show || {};
     if (!held.gapBars || !show.gap) return null;
-    var last = held.chart.timeScale().timeToCoordinate(range.to);
-    if (last === null) return null;
-    return gapSlots(last + spacing / 2, held.gapBars * spacing, show.gap_parts || []);
+    var scale = held.chart.timeScale();
+    var first = scale.timeToCoordinate(range.from);
+    var last = scale.timeToCoordinate(range.to);
+    if (first === null || last === null) return null;
+    var startParts = show.gap_start || [];
+    var endParts = show.gap_end || show.gap_parts || [];
+    var a = held.index[range.from];
+    var b = held.index[range.to];
+    var before = 0;
+    var after = 0;
+    var i;
+    if (a !== undefined) {
+      for (i = a - 1; i >= 0 && held.candles[i].gap && held.candles[i].side === "start"; i--) before++;
+    }
+    if (b !== undefined) {
+      if (realIndex(held, held.candles.length - 1) === b) after = held.gapEnd;
+      else {
+        for (i = b + 1; i < held.candles.length && held.candles[i].gap && held.candles[i].side !== "start"; i++) {
+          after++;
+        }
+      }
+    }
+    var sessionLeft = first - spacing / 2;
+    var sessionRight = last + spacing / 2;
+    var startWidth = startParts.length ? before * spacing : 0;
+    var startLeft = sessionLeft - startWidth;
+    var pinned = false;
+    if (startParts.length && startLeft < 0 && sessionRight > 0) {
+      var shares = 0;
+      startParts.forEach(function (name) {
+        shares += GAP_SHARE[name] || 1;
+      });
+      var chartWidth = width || held.el.clientWidth || 0;
+      startWidth = Math.max(startWidth, Math.min(chartWidth * GAP_PIN_SHARE, shares * GAP_PIN_PART));
+      startLeft = Math.min(startWidth, sessionRight) - startWidth;
+      pinned = true;
+    }
+    var out = {
+      left: startLeft,
+      right: sessionRight + (endParts.length ? after * spacing : 0),
+      startRight: startLeft + startWidth,
+      endLeft: sessionRight,
+      pinned: pinned,
+      front: {},
+    };
+    var slots = gapSlots(startLeft, startWidth, startParts);
+    startParts.forEach(function (name) {
+      out[name] = slots[name];
+      out.front[name] = pinned;
+    });
+    slots = gapSlots(sessionRight, after * spacing, endParts);
+    endParts.forEach(function (name) {
+      out[name] = slots[name];
+    });
+    return out;
+  }
+
+  // Slot kosong ruang awal ("start") atau akhir ("end") dari kiriman Python. Kiriman lama tanpa angka itu: semua
+  // bagian di ruang akhir selebar `session_gap`.
+  function gapZone(options, side) {
+    var value = options["session_gap_" + side];
+    if (value === undefined || value === null) return side === "end" ? gapCount(options.session_gap) : 0;
+    return zoneCount(value);
+  }
+
+  function gapsOf(held) {
+    return { start: held.gapStart, end: held.gapEnd };
   }
 
   // Ruang kosong di kanan candle terakhir (jumlah candle): 6 bawaan, atau selebar jarak antar session.
@@ -1330,9 +1485,10 @@
     if (!count) return null;
     var position = held.index[time];
     if (position === undefined) {
-      var first = held.candles[0].time;
+      var firstAt = held.firstReal || 0; // slot kosong di depan candle pertama (mode berjarak) bukan candle
+      var first = held.candles[firstAt].time;
       var last = held.candles[count - 1].time;
-      if (time < first) position = (time - first) / held.chartSeconds;
+      if (time < first) position = firstAt + (time - first) / held.chartSeconds;
       else if (time > last) position = count - 1 + (time - last) / held.chartSeconds;
       else {
         var low = 0;
@@ -1963,11 +2119,12 @@
     var x = Math.round(edge.right) + 4;
     var show = range.show || {};
     var dynamic = !!show.fp_dynamic;
-    var area = gapArea(held, range, held.chart.timeScale().options().barSpacing);
+    var area = gapArea(held, range, held.chart.timeScale().options().barSpacing, size.width);
     var spaced = !!(area && area.fp);
+    var pinned = spaced && !!area.front.fp; // ruang awal ditempel di tepi kiri layar: tabel di atas latar gelap
     if (spaced) {
-      // Mode berjarak: tabel menempati petaknya di ruang kosong; sel dipersempit bila petaknya sempit.
-      cell = Math.max(Math.min(FP_SESSION_CELL, Math.floor(area.fp.width / 2)), 3);
+      // Mode berjarak: tabel menempati petaknya di ruang kosong; sel mengikuti lebar petaknya.
+      cell = Math.max(Math.min(FP_SESSION_CELL_WIDE, Math.floor(area.fp.width / 2)), 3);
       x = Math.round(area.fp.left + (area.fp.width - cell * 2) / 2);
     }
     if (x > size.width || x + cell * 2 < 0) return;
@@ -1996,7 +2153,7 @@
     var roomy = cell >= FP_SESSION_TEXT; // sel cukup lebar untuk angka
     var writes = rowHeight >= FP_TEXT_HEIGHT && roomy;
     var font = Math.max(Math.min(Math.floor(rowHeight) - 2, 11), 8);
-    if (!spaced) {
+    if (!spaced || pinned) {
       ctx.fillStyle = "rgba(19,23,34,0.92)"; // latar gelap: tabel tetap terbaca di atas candle sesudah rentang
       ctx.fillRect(x - 2, top - 16, cell * 2 + 4, bottom - top + (writes ? 32 : 56));
     }
@@ -2119,6 +2276,7 @@
       }
       // Sel footprint menutup profil di belakangnya: jalur delta dan volume digambar ulang di depan.
       if (printsShown(range, spacing) && drawRange(held, ctx, size, range, spacing, "lanes")) stats.lanes++;
+      if (held.gapBars && drawRange(held, ctx, size, range, spacing, "front")) stats.pinned = (stats.pinned || 0) + 1;
       drawSessionPrint(held, ctx, size, range, stats);
     });
   }
@@ -2450,6 +2608,8 @@
   // Nomor candle asli terdekat: slot kosong antar session dipetakan ke candle terakhir session sebelumnya.
   function realIndex(held, index) {
     while (index > 0 && held.candles[index].gap) index--;
+    // Slot kosong di depan candle pertama (ruang awal session pertama): candle asli terdekat ada di kanannya.
+    while (index < held.candles.length - 1 && held.candles[index].gap) index++;
     return index;
   }
 
@@ -2881,7 +3041,7 @@
         secondsVisible: false,
         // Ruang kosong di kanan: tempat profil session terakhir di mode berjarak. Dipakai juga oleh tombol
         // "Tampilkan semua" dan "Ke candle terakhir", jadi profilnya tidak terpotong sesudah tombol itu ditekan.
-        rightOffset: rightRoom(gapCount(options.session_gap)),
+        rightOffset: rightRoom(gapCount(options.session_gap) ? gapZone(options, "end") : 0),
         shiftVisibleRangeOnNewBar: true,
         tickMarkFormatter: gapTick, // slot kosong antar session tidak diberi label waktu
       },
@@ -2942,7 +3102,9 @@
       key: payload.key,
       viewKey: payload.view_key,
       options: options,
-      gapBars: gapCount(options.session_gap), // slot kosong sesudah tiap session (0 = profil menyatu dengan candle)
+      gapBars: gapCount(options.session_gap), // lebar tiap bagian profil di mode berjarak (0 = profil menyatu)
+      gapStart: gapCount(options.session_gap) ? gapZone(options, "start") : 0, // slot kosong sebelum tiap session
+      gapEnd: gapCount(options.session_gap) ? gapZone(options, "end") : 0, // slot kosong sesudah tiap session
     };
     if (options.volume) {
       held.volume = chart.addSeries(L.HistogramSeries, {
@@ -3114,9 +3276,13 @@
   // Waktu candle -> nomornya di `held.candles` (= nomor candle di sumbu waktu). Slot kosong tidak ikut.
   function reindex(held) {
     held.index = {};
+    held.firstReal = -1;
     held.candles.forEach(function (bar, position) {
-      if (!bar.gap) held.index[bar.time] = position;
+      if (bar.gap) return;
+      held.index[bar.time] = position;
+      if (held.firstReal < 0) held.firstReal = position;
     });
+    if (held.firstReal < 0) held.firstReal = 0;
   }
 
   function pushAll(held) {
@@ -3237,7 +3403,7 @@
     var real = (payload.candles || []).map(function (row) {
       return toBar(row, payload);
     });
-    held.candles = withGaps(real, held.gapBars, held.tzOffset);
+    held.candles = withGaps(real, gapsOf(held), held.tzOffset);
     held.byTime = {};
     real.forEach(function (bar) {
       held.byTime[bar.time] = bar;
@@ -3245,7 +3411,9 @@
     reindex(held);
     // Jarak antar session dinyalakan, dimatikan, atau diubah lebarnya: nomor candle bergeser, jadi layar yang
     // dipertahankan dihitung ulang dari waktu candle di kedua tepinya.
-    if (range && before.gapBars !== held.gapBars) range = anchor ? anchoredRange(held, anchor) : null;
+    if (range && (before.gapStart !== held.gapStart || before.gapEnd !== held.gapEnd)) {
+      range = anchor ? anchoredRange(held, anchor) : null;
+    }
     held.profiles = toProfiles(payload);
     held.ranges = toRanges(payload);
     held.strikes = toStrikes(payload);
@@ -3265,7 +3433,7 @@
       if (total) {
         // Tepi kiri = candle asli ke-`show` dari ujung; ruang kanan cukup untuk profil session terakhir.
         var from = show ? held.index[real[real.length - show].time] : 0;
-        scale.setVisibleLogicalRange({ from: from - 0.5, to: total - 0.5 + rightRoom(held.gapBars) });
+        scale.setVisibleLogicalRange({ from: from - 0.5, to: total - 0.5 + rightRoom(held.gapEnd) });
       }
     }
     if (held.countdownTick) held.countdownTick();
@@ -3290,7 +3458,7 @@
     var to = held.index[anchor.to.time];
     if (from === undefined || to === undefined) return null;
     var right = to + anchor.to.rest;
-    if (anchor.edge) right = Math.max(right, held.candles.length + held.gapBars + 0.5);
+    if (anchor.edge) right = Math.max(right, held.candles.length + held.gapEnd + 0.5);
     return { from: from + Math.min(anchor.from.rest, 0.5), to: right };
   }
 
@@ -3339,14 +3507,15 @@
         reset = true;
       }
     }
-    if (payload.max_bars && held.candles.length > payload.max_bars + 50) {
-      held.candles.splice(0, held.candles.length - payload.max_bars).forEach(function (bar) {
+    var old = trimCount(held.candles, payload.max_bars);
+    if (old) {
+      held.candles.splice(0, old).forEach(function (bar) {
         delete held.byTime[bar.time];
       });
       reset = true;
     }
     if (reset) {
-      held.candles = withGaps(held.candles, held.gapBars, held.tzOffset); // slot kosong disusun ulang
+      held.candles = withGaps(held.candles, gapsOf(held), held.tzOffset); // slot kosong disusun ulang
       pushAll(held);
     } else {
       touched.forEach(function (bar) {
@@ -3432,9 +3601,11 @@
     return {
       key: held.key,
       bars: count,
-      gapBars: held.gapBars, // slot kosong sesudah tiap session (0 = profil menyatu)
+      gapBars: held.gapBars, // lebar tiap bagian profil di mode berjarak (0 = profil menyatu)
+      gapStart: held.gapStart,
+      gapEnd: held.gapEnd,
       gapSlots: held.candles.length - count,
-      first: count ? held.candles[0].time : null,
+      first: count ? real[0].time : null,
       holes: holes, // pasangan candle bersebelahan yang jaraknya bukan satu timeframe chart
       chartSeconds: held.chartSeconds,
       last: count ? real[count - 1] : null,
@@ -3486,10 +3657,11 @@
           devPoints: range.dev ? range.dev.times.length : 0,
           left: at ? at.left : null,
           right: at ? at.right : null,
-          gap: gapArea(held, range, held.chart.timeScale().options().barSpacing), // petak di ruang kosong, atau null
+          gap: gapArea(held, range, held.chart.timeScale().options().barSpacing, 0), // petak ruang kosong, atau null
         };
       }),
       tool: held.tool,
+      drag: held.drag ? { mode: held.drag.mode, a: held.drag.a, b: held.drag.b } : null, // seretan yang berjalan
       hover: held.hoverMode || "",
       paneHeight: held.chart.panes().length ? held.chart.panes()[0].getHeight() : null,
       paneHeights: held.chart.panes().map(function (pane) {
@@ -3525,7 +3697,9 @@
     openLineColor: openLineColor,
     lastCandleBefore: lastCandleBefore,
     withGaps: withGaps,
+    fakeTimes: fakeTimes,
     gapSlots: gapSlots,
+    trimCount: trimCount,
     gapTick: gapTick,
     rightRoom: rightRoom,
     sessionOf: sessionOf,

@@ -81,6 +81,7 @@ def Tab_Research()->rx.Component:
     route="/terminal/data_n_research", 
     title="Numora | Data & Research",
     on_load=[
+        Chart_State.sync_coin,  # coin aktif dari pemilih coin di kepala halaman
         Chart_State.resume_figures,  # Simulasi menjeda chart Research saat memakai navigator tanggal yang sama
         CalendarViewState.restore_view,  # bulan terakhir di navigator; belum disentuh = Research_State.set_date()
         Chart_State.set_session_selection,

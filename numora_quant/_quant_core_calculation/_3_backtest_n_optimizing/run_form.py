@@ -25,6 +25,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from .._1_data_n_research.io import coin_store
 from .._2_strategy.risk import RiskConfig
 from .._2_strategy.strategies import STRATEGY_REGISTRY
 from . import cli
@@ -161,8 +162,10 @@ def default_form(records: Sequence[Mapping[str, Any]] = (), strategy: str = "") 
     """Isian awal. Aturan risiko dan biaya = bawaan `RiskConfig`; aturan bursa = catatan terakhir yang punya."""
     names = strategy_names()
     risk = RiskConfig()
-    symbol = "BTCUSDT"
-    filters = _stored_filters(records, symbol)
+    symbol = coin_store.active()
+    filters, source = _stored_filters(records, symbol), "catatan pengujian terakhir"
+    if not filters:
+        filters, source = coin_store.filters(symbol), "aturan bursa dari pemilih coin"
     return {
         "strategy": strategy if strategy in names else (names[0] if names else ""),
         "hypothesis": "",
@@ -186,7 +189,7 @@ def default_form(records: Sequence[Mapping[str, Any]] = (), strategy: str = "") 
         "step": str(filters.get("step_size") or ""),
         "min_qty": str(filters.get("min_qty") or ""),
         "min_notional": str(filters.get("min_notional") or ""),
-        "filters_source": "catatan pengujian terakhir" if filters else "",
+        "filters_source": source if filters else "",
         "train_days": "365",
         "test_days": "90",
         "step_days": "",

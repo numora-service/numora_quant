@@ -37,7 +37,7 @@ import pandas as pd
 from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
-from .._1_data_n_research.io import metrics_store, option_store
+from .._1_data_n_research.io import coin_store, metrics_store, option_store
 from .._1_data_n_research.io.kline_store import kline_folder, read_klines
 from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
@@ -71,7 +71,7 @@ NOT_A_TEST = (
 
 # Chart bebas: tidak terikat catatan pengujian. Hanya candle, indikator, skrip, dan profil; tidak ada trade.
 FREE_ID = "BEBAS"
-FREE_SYMBOL = "BTCUSDT"
+FREE_SYMBOL = "BTCUSDT"  # bawaan lama; chart Bebas sekarang memakai coin aktif (`coin_store.active`)
 FREE_MARKET = "futures"
 FREE_TIMEFRAME = 60
 TRADE_HEAD = ("trade", "trade_entry", "trade_exit", "trade_stop", "trade_result", "trade_cost", "trade_fold")
@@ -724,26 +724,36 @@ def _day_profiles(
 _SEGMENT_HINT = "(perbesar chart sampai selnya terlihat)"
 
 
-def session_gap(params: Mapping[str, Any], spans: Sequence[tuple[int, int]] | None = None) -> tuple[int, list[str]]:
-    """Mode Berjarak profil session: lebar ruang kosong sesudah tiap session (candle) dan bagian yang menempatinya.
+def session_gap(
+    params: Mapping[str, Any], spans: Sequence[tuple[int, int]] | None = None
+) -> tuple[int, list[str], list[str]]:
+    """Mode Berjarak profil session: lebar tiap bagian (candle) dan bagian yang menempati ruang awal dan akhir.
 
-    Ruang kosong dibagi untuk bagian yang menyala, urut dari kiri: `lanes` (Volume Profile dan Delta), `tpo`,
-    `fp` (tabel footprint session, dua kali lebih lebar; pembagiannya dikerjakan chart). Lebar 0 = profil menyatu
-    dengan candle (tampilan lama): saklarnya mati, tidak ada bagian yang menempati ruang itu, atau chartnya panel
-    per jam atau per menit (`spans`; satu rentangnya bukan satu session).
+    Mengembalikan `(lebar, bagian di awal session, bagian di akhir session)`. Bagiannya: `fp` (tabel footprint
+    session), `tpo`, `lanes` (Volume Profile dan Delta), urut dari kiri. Posisinya dipilih pemilik lewat saklar
+    `gap_fp_end`, `gap_tpo_end`, `gap_lanes_end` (nyala = akhir). Lebar 0 = profil menyatu dengan candle (tampilan
+    lama): saklarnya mati, tidak ada bagian yang menyala, atau chartnya panel per jam atau per menit (`spans`;
+    satu rentangnya bukan satu session).
     """
-    parts = [
-        name
-        for name, on in (
-            ("lanes", bool(params.get("vp")) or bool(params.get("delta"))),
-            ("tpo", bool(params.get("tpo"))),
-            ("fp", bool(params.get("fp_session"))),
-        )
-        if on
-    ]
-    if not params.get("gap") or spans is not None or not parts:
-        return 0, parts
-    return max(0, min(int(params.get("gap_bars", 0)), ci.MAX_GAP_BARS)), parts
+    on = {
+        "fp": bool(params.get("fp_session")),
+        "tpo": bool(params.get("tpo")),
+        "lanes": bool(params.get("vp")) or bool(params.get("delta")),
+    }
+    defaults = ci.get("session").defaults()
+    start: list[str] = []
+    end: list[str] = []
+    for name, key in ci.GAP_POSITION.items():
+        if on[name]:
+            (end if params.get(key, defaults[key]) else start).append(name)
+    if not params.get("gap") or spans is not None or not (start or end):
+        return 0, start, end
+    return max(0, min(int(params.get("gap_bars", 0)), ci.MAX_GAP_BARS)), start, end
+
+
+def gap_slots(gap: int, parts: Sequence[str]) -> int:
+    """Jumlah slot kosong (candle) untuk satu ruang berisi `parts`, tiap bagian selebar `gap` kali bagiannya."""
+    return gap * sum(ci.GAP_SHARE[name] for name in parts)
 
 
 _DEV_LINES = (
@@ -1073,7 +1083,7 @@ def _session_profiles(
                 days[first], stops[first] = held, last
     unit = "session" if spans is None else "rentang blok"
     # Daftar bagian sama untuk isi utama dan isi TPO (tick TPO berbeda), supaya keduanya memakai petak yang sama.
-    gap, gap_parts = session_gap(params, spans)
+    gap, gap_start, gap_end = session_gap(params, spans)
     remarks: list[str] = []
     picked = sorted(days)
     if len(picked) > lp.MAX_DAYS:
@@ -1096,7 +1106,7 @@ def _session_profiles(
             if entry is not None:
                 drawn = True
                 if gap:  # hanya ditulis bila menyala, supaya isi lama tidak berubah
-                    entry["show"].update(gap=gap, gap_parts=gap_parts)
+                    entry["show"].update(gap=gap, gap_start=gap_start, gap_end=gap_end)
                 entries.append(entry)
                 for origin in entry["sources"]:
                     used[origin] = used.get(origin, 0) + 1
@@ -1116,7 +1126,7 @@ def _session_profiles(
                 drawn = True
                 entry["show"]["both"] = bool(params["vp"])  # label level TPO digeser agar tidak menimpa label VP
                 if gap:  # hanya ditulis bila menyala, supaya isi lama tidak berubah
-                    entry["show"].update(gap=gap, gap_parts=gap_parts)
+                    entry["show"].update(gap=gap, gap_start=gap_start, gap_end=gap_end)
                 entries.append(entry)
                 for note in notes:
                     if f"TPO: {note}" not in remarks:
@@ -1359,7 +1369,8 @@ def draw_items(
     ranges: list[Row] = []
     strikes: Row | None = None
     opens: list[Row] = []
-    gap = 0  # slot kosong sesudah tiap session (mode Berjarak profil session); 0 = menyatu
+    gap = 0  # lebar tiap bagian profil session di mode Berjarak (candle); 0 = menyatu
+    gap_start = gap_end = 0  # slot kosong sebelum candle pertama dan sesudah candle terakhir tiap session
     profile_settings: dict[str, Mapping[str, Any]] = {}
     switches: dict[str, bool] = {}
     pane = first_pane
@@ -1427,7 +1438,8 @@ def draw_items(
                     entry["problem"] = True
                 ranges.extend(bodies)
                 if bodies:
-                    gap = session_gap(params, spans)[0]
+                    gap, parts_start, parts_end = session_gap(params, spans)
+                    gap_start, gap_end = gap_slots(gap, parts_start), gap_slots(gap, parts_end)
             continue
         if indicator.kind == ci.KIND_STRIKES:
             entry["color"] = UP
@@ -1562,6 +1574,8 @@ def draw_items(
         "series": switches,
         "opens": opens,
         "session_gap": gap,
+        "session_gap_start": gap_start,
+        "session_gap_end": gap_end,
         "notes": notes,
     }
 
@@ -1579,6 +1593,7 @@ def build(
     spans: Sequence[tuple[int, int]] | None = None,
     runs_root: str | Path | None = None,
     data_dir: str | Path | None = None,
+    free_symbol: str | None = None,
 ) -> Row:
     """Semua yang dibutuhkan layar untuk satu jendela simulasi.
 
@@ -1597,6 +1612,7 @@ def build(
         spans: Untuk panel per jam dan per menit (`block_spans`): hanya candle di dalam rentang-rentang ini yang
             digambar (rentang boleh tidak berurutan), profil session dihitung per rentang, dan `window` diabaikan.
             Indikator tetap dihitung dari riwayat penuh sebelum candle itu, sama seperti chart utama.
+        free_symbol: Coin chart Bebas. None = coin aktif dari pemilih coin (`coin_store.active`).
 
     Mengembalikan dict: `payload` (kiriman ke `NumoraLive.setData`), `head` (ringkasan teks), `legend` (baris
     indikator di chart), `rows` (tabel trade di layar), `notes`, `trade_no`, `total`, `bars`.
@@ -1609,7 +1625,8 @@ def build(
     own: Any
     if free:
         own = FREE_TIMEFRAME if timeframe is None else timeframe  # tidak ada catatan: timeframe chart yang berlaku
-        record = {"id": FREE_ID, "symbol": FREE_SYMBOL, "market": FREE_MARKET, "strategy": ""}
+        coin = (free_symbol or coin_store.active()).upper()
+        record = {"id": FREE_ID, "symbol": coin, "market": FREE_MARKET, "strategy": ""}
     else:
         records = list(records)
         record = _record(records, run_id)
@@ -1643,7 +1660,7 @@ def build(
                 raise SimError("Belum ada blok yang dipilih.")
             start_ms, end_ms, cuts = _free_window((spans[0][0], spans[-1][1]), tf_ms, MAX_BARS)
         elif window is None:
-            newest = _newest_ms(FREE_SYMBOL, FREE_MARKET, data_dir) // tf_ms * tf_ms
+            newest = _newest_ms(symbol, FREE_MARKET, data_dir) // tf_ms * tf_ms
             start_ms, end_ms, cuts = _free_window((newest - bars * tf_ms, newest), tf_ms, limit)
         else:
             start_ms, end_ms, cuts = _free_window(window, tf_ms, limit)
@@ -1820,6 +1837,8 @@ def build(
     options.update(drawn["series"])
     if drawn["session_gap"]:  # hanya ditulis bila menyala, supaya kunci chart lama tidak berubah
         options["session_gap"] = drawn["session_gap"]
+        options["session_gap_start"] = drawn["session_gap_start"]
+        options["session_gap_end"] = drawn["session_gap_end"]
     notes.extend(drawn["notes"])
 
     try:

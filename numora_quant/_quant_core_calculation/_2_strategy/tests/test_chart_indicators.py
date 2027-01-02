@@ -57,8 +57,14 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
     # Tambahan 2 Jan 2027 (developing Bull dan Bear, footprint dinamis, jarak antar session): semuanya bawaan mati,
     # jadi chart yang sudah terpasang tidak berubah tampilannya.
     lines.update(dict.fromkeys(("dev_vp_bull", "dev_vp_bear", "fp_dynamic", "gap"), False), gap_bars=12)
+    # Tambahan 3 Jan 2027 (posisi tiap bagian di mode Berjarak): Volume Profile dan Delta di awal session, TPO dan
+    # footprint session di akhir. Tidak berpengaruh selama "gap" mati.
+    lines.update(gap_lanes_end=False, gap_tpo_end=True, gap_fp_end=True)
     assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"], **lines}
-    assert set(ci.SESSION_CHOICES) == {"fp_dynamic", "gap"} and 2 <= session.defaults()["gap_bars"] <= ci.MAX_GAP_BARS
+    assert set(ci.SESSION_CHOICES) == {"fp_dynamic", "gap", *ci.GAP_POSITION.values()}
+    assert 2 <= session.defaults()["gap_bars"] <= ci.MAX_GAP_BARS
+    assert set(ci.GAP_POSITION) == set(ci.GAP_SHARE) == {"fp", "tpo", "lanes"} and ci.GAP_SHARE["fp"] == 2
+    assert all(ci.SESSION_CHOICES[key] == ("Awal", "Akhir") for key in ci.GAP_POSITION.values())
     assert ci.MAX_GAP_BARS < 60  # slot kosong memakai detik 1-59 sesudah candle terakhir session (chart JS)
     with pytest.raises(ci.IndicatorError):
         session.clean({"gap_bars": ci.MAX_GAP_BARS + 1})

@@ -23,13 +23,25 @@ Halaman ini PENAMPIL. Ia tidak memulai atau menghentikan sesi strategi (paper, t
 order. Yang bisa dilakukannya hanya dua: menulis file `KILL` (tombol darurat), dan memulai atau menghentikan
 proses "Pantau pasar live" (di bawah), yang hanya menampilkan pasar.
 
+## Pemilih coin
+
+Di kanan atas setiap halaman ada pilihan **Coin** dan tombol **Kelola coin**.
+
+| | |
+|---|---|
+| Apa itu | Satu coin aktif untuk seluruh aplikasi, disimpan di `runtime/app/coins.json` |
+| Gunanya | Chart Research, chart Bebas Simulasi, form Backtest, tombol Pantau pasar live, dan tiket order manual (bila tidak ada sesi yang dibuka) memakai coin itu |
+| Cara pakai | Kelola coin, ketik simbol seperti di Binance (misalnya ETHUSDT), Tambah, lalu Pakai. Candle 1 menit futures coin itu diunduh ke parquet sejak bulan di isian "Unduh sejak", halaman dimuat ulang, dan kemajuan unduhan tampil di bawah pemilih. Sesudah tertulis "Selesai", tekan "Muat ulang halaman" |
+| Cara baca | Baris tiap coin menampilkan rentang tanggal candle lokal, jumlah hari, ukuran berkas, dan tick dasar. "perkiraan dari candle" berarti tick belum diperiksa ke Binance |
+| Batasan | Transaksi (aggTrades) untuk Footprint dan Delta VP tidak diunduh otomatis, unduh dari tab Data. Tab Seasonal dan Machine Learning masih BTCUSDT. TPO dan VP memakai baris minimal 1 satuan harga, jadi coin berharga kecil profilnya kasar. Menguji strategi di coin baru menambah hitungan pengujian; tanggal holdout terkunci untuk semua coin. Sesi strategi yang sudah ada tetap memakai simbolnya sendiri |
+
 ## Pantau pasar live (tombol)
 
 Tombol hijau **Pantau pasar live** di sebelah pilihan sesi. Satu klik, tanpa terminal.
 
 | | |
 |---|---|
-| Apa itu | Proses kecil yang menyambung ke data publik Binance (BTCUSDT futures, tanpa API key) dan menulis sesi bernama `pasar`. Halaman langsung memilih sesi itu begitu candle pertamanya masuk |
+| Apa itu | Proses kecil yang menyambung ke data publik Binance (coin aktif dari pemilih coin di kanan atas halaman, pasar futures, tanpa API key; tombolnya menyebut nama coin itu) dan menulis sesi bernama `pasar`. Halaman langsung memilih sesi itu begitu candle pertamanya masuk |
 | Gunanya | Melihat pasar SAAT INI di chart Execution: candle 1 menit yang sedang berjalan, Volume Profile, TPO, volume delta, dan Footprint. Timeframe chart bebas diatur dalam menit di setting chart |
 | Cara baca | Lencana "Berjalan" = data masih masuk. Lencana "Pantau pasar: tanpa strategi, tanpa order" = ini bukan sesi strategi. Kartu akun menampilkan akun tiruan yang tidak pernah dipakai (ekuitas tetap, tanpa posisi); abaikan |
 | Batasan | Tidak ada strategi, posisi, atau order, dan BUKAN pengujian: tidak dicatat di test tracker proyek (catatannya di `runtime/live/pasar/watch_tracker.jsonl`). Riwayat hanya 3 hari terakhir dan diunduh ulang tiap tombol ditekan (beberapa detik). Footprint baru terisi sejak tombol ditekan. Butuh internet ke Binance; bila ditolak atau putus sebelum mulai, alasannya tampil di bawah tombol. Proses berhenti bila tombol **Hentikan pantau** ditekan atau komputer mati; menutup tab browser atau menghentikan `reflex run` TIDAK menghentikannya |
@@ -74,13 +86,14 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Bagian | Isi |
 |---|---|
 | Baris atas | Pilihan sesi, tombol muat ulang daftar, lencana keadaan (Berjalan, Diam, Berhenti, Tidak diketahui), lencana DEMO, lencana KILL |
-| Chart | Candle, volume, Volume Profile dan TPO per hari, Footprint per candle, penanda trade, garis posisi dan kotak posisi (area stop merah, area take profit hijau, label PnL), panel ekuitas dan panel delta di bawahnya |
+| Chart | Candle, volume, Footprint per candle, penanda trade, garis posisi dan kotak posisi (area stop merah, area take profit hijau, label PnL), panel ekuitas dan panel delta di bawahnya |
 | Kartu Sesi & koneksi | Strategi, simbol, timeframe, sumber candle, catatan tracker, keadaan stream |
 | Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, order stop di bursa (terpasang di harga berapa dan kapan terakhir dipastikan), selisih harga (lihat `docs/TESTNET.md`) |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
-| Bar tombol di atas chart | Tombol Indikator, tombol **Indikator profil** (membuka dock enam kartu), tombol **Indikator ML** (membuka panel prediksi volatilitas), tombol zoom. Lencana hijau di samping tombol = bagian yang sedang tampil |
+| Bar tombol di atas chart | Tombol Indikator, tombol **Profil rentang** (seret di chart), tombol **Indikator profil** (membuka dock enam kartu), tombol **Indikator ML** (membuka panel prediksi volatilitas), tombol zoom. Lencana hijau di samping tombol = bagian yang sedang tampil |
 | Baris Setting chart (di atas chart, selalu terlihat) | Timeframe chart, jumlah candle, saklar Volume, Ekuitas, Penanda trade, Garis posisi, Hitung mundur candle, Zoom roda mouse |
-| Dock Indikator profil | Enam kartu dengan tata letak dock Simulasi dan Research: Footprint, TPO, Volume Profile, Volume Delta, CVD, Umum (sub tab Level, Harian, Simpan) |
+| Dock Indikator profil | Enam kartu dengan tata letak dock Simulasi dan Research: Footprint, TPO, Volume Profile, Volume Delta, CVD, Umum (sub tab Level, Simpan) |
+| Navigator tanggal (pemicu di bawah layar) | Sama dengan tab Research: pilih tahun, bulan, lalu satu atau beberapa hari untuk membuka mode Riwayat |
 | Panel Indikator ML | Perkiraan range sesi berjalan dari keluaran M5/tab ML, batas gerak, rezim HMM bila tersimpan, saklar garis batas gerak |
 | Tabel | Sub tab Trade, Order ditolak, Jurnal; tiap tabel punya panduan baca di atasnya |
 | Tentang halaman ini | Ringkasan kegunaan, cara baca, batasan, perintah terminal |
@@ -101,29 +114,21 @@ untuk pewaktu satu detik. Butuh internet sekali.
 
 ## Indikator: Volume Profile, TPO, volume delta
 
-Ketiganya dihitung dari candle dasar (bawaan 1 menit) yang disimpan sesi di `base.jsonl`. Rumus Volume Profile
-dan TPO adalah rumus tab Research (`Segmented_TPO` di `_tpo_compute.py`), dipanggil apa adanya untuk tiap hari;
-tidak ada rumus yang ditulis ulang. Satu hari = 08.00 WITA sampai 08.00 WITA berikutnya (00.00 UTC).
+Profil harian ringkas bawaan (Volume Profile dan TPO per hari yang menempel di tepi hari) dihapus 3 Jan 2027 atas
+permintaan pemilik, karena fungsinya sudah ada di dock Indikator profil. Chart live baru tampil tanpa profil sampai
+sebuah saklar di dock itu dinyalakan. Rumus `Segmented_TPO` di `_tpo_compute.py` tidak disentuh. Modul hitung
+`live_profile.py` dan tesnya tetap ada: halaman ini masih memakainya untuk memeriksa tick footprint, dan chart
+lain (Simulasi, snapshot Trade Evaluation) masih memakainya.
 
-| Indikator | Apa itu | Gunanya | Batasan |
-|---|---|---|---|
-| Volume Profile | Batang mendatar hijau dan merah: volume yang terjadi di tiap baris harga pada hari itu. Hijau = volume dari candle 1 menit yang naik, merah = yang turun | Melihat harga yang paling ramai diperdagangkan (POC) dan rentang tempat sebagian besar volume terjadi (value area) | Volume tiap candle 1 menit dibagi rata ke baris harga yang dilewatinya. Ini perkiraan, bukan data tiap transaksi |
-| TPO | Batang mendatar oranye: berapa blok 30 menit yang menyentuh tiap baris harga | Melihat harga yang paling lama dikunjungi, terlepas dari besar volumenya | Blok 30 menit mengikuti jam, bukan awal sesi. Satu warna; huruf per blok tidak digambar |
-| Volume delta | Batang di panel sendiri: volume beli agresif dikurangi volume jual agresif per candle chart | Melihat sisi mana yang lebih agresif pada candle itu | Dihitung dari kline Binance (`2 x taker buy - volume`), bukan dari tiap transaksi. Tidak ada garis delta kumulatif |
+| Indikator | Di mana | Batasan |
+|---|---|---|
+| Volume Profile, Delta, TPO per session | Dock Indikator profil (profil session tata letak Research) | Dihitung dari candle 1 menit sesi (`base.jsonl`); volume tiap candle 1 menit dibagi rata ke baris harga yang dilewatinya |
+| Volume Profile, Delta, TPO rentang bebas | Tombol Profil rentang, lalu seret di chart | Sama, hanya dari candle 1 menit di rentang yang diseret |
+| Volume delta per candle | Saklar panel Volume delta | Dihitung dari kline Binance (`2 x taker buy - volume`), bukan dari tiap transaksi |
 
-Cara membaca profil di chart:
-
-- Satu profil per hari, menempel di tepi kiri harinya. Bila keduanya aktif, TPO di kiri dan Volume Profile di
-  kanannya; keduanya memakai paling banyak 60% lebar hari.
-- Warna tidak dipakai untuk besar kecilnya nilai. Yang dipakai adalah kepekatan: baris POC paling pekat,
-  baris di dalam value area agak pekat, sisanya tipis.
-- Garis utuh = POC, garis putus-putus = VAH dan VAL. Angka levelnya tampil di pojok kiri atas chart untuk hari
-  yang sedang di bawah kursor (tanpa kursor: hari terakhir).
-- Garis digambar di tengah baris harga. Angka level yang ditulis adalah batas atas baris, sama dengan tab
-  Research.
-- Hari terakhir masih berjalan, jadi profilnya berubah tiap candle dasar tutup.
-- Tulisan "sebagian" berarti candle dasar hari itu tidak lengkap (sesi mulai di tengah hari atau sempat mati),
-  jadi profilnya hanya dari candle yang tersimpan.
+Pembaruan otomatis: garis indikator ringan digambar ulang tiap detik; profil session, profil rentang, dan skrip
+dihitung ulang tiap candle dasar 1 menit tutup, bukan tiap detik. Session yang masih berjalan profilnya berubah
+tiap menit.
 
 Profil dan delta adalah alat baca. Tidak ada yang diuji sebagai sinyal, dan engine tidak memakainya untuk
 mengambil keputusan.
@@ -164,8 +169,9 @@ Batasan:
   menulis alasannya dan profil tidak digambar. Footprint di dalam profil session butuh arsip transaksi yang
   tidak ada di sesi live; pakai saklar Footprint halaman ini.
 - Tidak disertakan: open interest, perubahan OI, rasio long/short, gamma exposure (butuh arsip unduhan), garis
-  strategi (butuh catatan pengujian), dan profil rentang yang ditarik dengan mouse. Volume, volume delta, Volume
-  Profile harian, dan TPO harian sudah ada sebagai saklar di dock Indikator profil (kartu Umum, sub tab Harian).
+  strategi (butuh catatan pengujian). Profil rentang yang ditarik dengan mouse tersedia sejak 3 Jan 2027 (bagian
+  "Profil rentang di chart live"). Profil harian ringkas bawaan sudah dihapus; Volume Profile, Delta, dan TPO
+  dipasang lewat dock Indikator profil.
 - Paling banyak 20 indikator.
 - Ini tampilan saja: tidak ada order, bukan pengujian, dan tidak mengubah keputusan engine.
 
@@ -270,16 +276,15 @@ angka berlaku saat kotaknya ditinggalkan. Angka di luar batas ditolak dengan pes
 | Volume Profile | Show Session, Developing, Developing Bull, Developing Bear, tick per baris |
 | Volume Delta | Show Session (batang ke kiri) dan saklar panel Volume delta di bawah chart |
 | CVD | Tampilkan CVD (candle di panel bawah), Reset per session, dengan kegunaan, cara baca, dan batasannya |
-| Umum | Sub tab Level (tata letak profil Menyatu atau Berjarak, garis POC/VAH/VAL, garis open session, value area, data transaksi), Harian (profil harian ringkas yang lama), Simpan |
+| Umum | Sub tab Level (tata letak profil Menyatu atau Berjarak, garis POC/VAH/VAL, garis open session, value area, data transaksi), Simpan |
 
 Catatan isi:
 
 - Profil session (TPO, Volume Profile, Volume Delta, footprint session) adalah indikator "Profil session (tata
   letak Research)" yang sama dengan chart Simulasi. Di chart live semua bagiannya mulai dari mati; saklar pertama
   yang dinyalakan memasang indikatornya. Profil butuh candle 1 menit sesi (`base.jsonl`).
-- Sub tab Harian: saklar Volume Profile, TPO, dan garis POC/VAH/VAL profil harian ringkas (ditempel di kanan tiap
-  hari), tick per baris (bawaan 200; BTCUSDT minimal 10), dan value area (1 sampai 100 persen, bawaan 70). Angka
-  tick yang membuat satu hari lebih dari 800 baris harga: profil tidak digambar dan pesannya tampil di atas chart.
+- Profil harian ringkas bawaan (sub tab Harian) dihapus 3 Jan 2027 atas permintaan pemilik, karena sudah ada
+  di Indikator profil. Chart live baru tampil tanpa profil sampai sebuah saklar di dock ini dinyalakan.
 - Footprint per candle: tick per baris bawaan 100, terpisah dari tick profil; banding imbalance 1 sampai 100,
   boleh desimal (2,5), bawaan 3. Candle yang menjadi lebih dari 400 baris harga dilewati dan jumlahnya disebut di
   catatan kartu. Dihitung untuk paling banyak 300 candle chart terakhir.
@@ -318,9 +323,11 @@ Ketiganya sama dengan dock Simulasi (penjelasan lengkap di `docs/SIMULATION_CHAR
 sama) dan bawaannya mati:
 
 - **Tata letak profil** (kartu Umum, sub tab Level): Menyatu atau Berjarak, dan Lebar jarak (2 sampai 50 candle,
-  bawaan 12). Berjarak = ruang kosong sesudah tiap session, tempat Volume Profile, Delta, TPO, dan tabel footprint
-  session digambar, sehingga candle session berikutnya tidak tertutup. Session yang sedang berjalan memakai ruang
-  kosong di kanan chart; tombol "Tampilkan semua" dan "Ke candle terakhir" mempertahankan ruang itu. Saat candle
+  bawaan 12, berlaku per bagian). Berjarak = tiap bagian profil mendapat ruang kosong sendiri, jadi tidak ada yang
+  bertumpuk dengan candle atau dengan bagian lain. Saat Berjarak dipilih muncul tiga pilihan posisi: Volume
+  Profile + Delta (bawaan Awal), TPO (bawaan Akhir), Footprint session (bawaan Akhir). Awal = sebelum candle
+  pertama session, Akhir = sesudah candle terakhirnya. Session yang sedang berjalan memakai ruang
+  kosong di kanan chart untuk bagian yang di Akhir; tombol "Tampilkan semua" dan "Ke candle terakhir" mempertahankan ruang itu. Saat candle
   pertama session baru masuk, ruang kosong untuk session yang baru selesai disisipkan tanpa memuat ulang chart.
 - **Show Session** di kartu Footprint: tabel footprint session (Bear dan Bull per baris harga) kini tersedia di
   chart live, dengan tick per baris session dan threshold imbalance sendiri.
@@ -329,8 +336,33 @@ sama) dan bawaannya mati:
 
 Batasan di chart live: tabel footprint session dan garis developing Bull dan Bear dihitung dari candle 1 menit
 sesi, jadi Bull dan Bear adalah arah candle 1 menit, bukan pembeli dan penjual agresif. Footprint segment dari
-candle 1 menit dan zona imbalance belum ada di chart live. Profil harian ringkas (sub tab Harian) tidak ikut mode
-berjarak.
+candle 1 menit dan zona imbalance belum ada di chart live.
+
+### Profil rentang di chart live
+
+Sama dengan chart Simulasi: tekan tombol **Profil rentang** di atas chart (tombol berubah menjadi "Seret di chart
+(klik untuk batal)"), lalu seret dari candle awal sampai candle akhir. Volume Profile, Delta, TPO, dan garis
+POC/VAH/VAL dihitung hanya dari candle 1 menit di rentang itu. Setelannya lewat ikon roda gigi di legenda.
+
+- Ikut pembaruan live: dihitung ulang tiap candle 1 menit tutup, bukan tiap detik.
+- Tidak ikut disimpan di browser maupun di simpanan bernama, karena terikat pada tanggal yang diseret.
+- Rentang yang tanggalnya tidak ada di layar tetap tercantum di legenda dengan catatan "di luar layar".
+
+### Mode Riwayat (melihat hari sebelumnya)
+
+Chart live sendiri menampilkan N candle terakhir sesi (isian "Jumlah candle", bawaan 500, paling banyak 5.000).
+Untuk tanggal yang lebih lama, klik pemicu navigator tanggal di bawah layar (sama dengan tab Research), pilih
+tahun, bulan, lalu satu atau beberapa hari.
+
+- Chart berganti ke candle tanggal itu dari parquet 1 menit yang sudah diunduh untuk simbol sesi (atau coin
+  aktif bila tidak ada sesi). Lencana "Riwayat: ..." muncul di atas chart dan chart berhenti mengikuti candle
+  live. Tombol **Kembali ke live** mengembalikannya.
+- Indikator, profil session, mode Berjarak, timeframe chart, dan alat Profil rentang tetap berlaku.
+- Tidak ditampilkan di mode Riwayat: ekuitas, penanda trade, garis posisi, dan footprint per candle.
+- Tanggal holdout ditolak dengan pesan, sama seperti chart Bebas di Simulasi. Tanggal yang parquet-nya belum
+  diunduh juga ditolak dengan pesan. Hari ini belum ada di parquet; untuk hari ini pakai chart live.
+- Di timeframe 1 menit paling banyak 2.000 candle per tampilan.
+- Ini tampilan saja: tidak ada strategi yang dijalankan, bukan pengujian, hitungan pengujian tidak bertambah.
 
 ### Simpan
 

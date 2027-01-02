@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._1_data_n_research.io import metrics_store as ms
 from numora_quant._quant_core_calculation._1_data_n_research.io import option_store as ops
 from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
@@ -1280,6 +1281,20 @@ def free(store, **kwargs):
     return sv.build([], sv.FREE_ID, data_dir=store, **kwargs)
 
 
+def test_free_chart_follows_the_active_coin(store, minute_bars, tmp_path):
+    other = tmp_path / "store"
+    write_klines(other, rows_to_frame(raw_klines(minute_bars)), "ETHUSDT", "1m")
+    assert free(other, free_symbol="ETHUSDT")["head"]["symbol"] == "ETHUSDT (futures)"
+    with pytest.raises(sv.SimError):  # coin aktif bawaan (BTCUSDT) tidak punya candle di folder ini
+        free(other)
+    coin_store.add("ETHUSDT")
+    coin_store.set_active("ETHUSDT")
+    shown = free(other)  # tanpa `free_symbol`: coin aktif dari pemilih coin
+    assert shown["head"]["symbol"] == "ETHUSDT (futures)" and len(shown["payload"]["candles"]) == 60
+    with pytest.raises(sv.SimError):
+        free(store)  # folder yang hanya berisi BTCUSDT
+
+
 def test_free_chart_needs_no_record_and_opens_on_the_newest_candles(store, minute_bars):
     shown = free(store)
     end = T0 + DAYS * DAY
@@ -1513,27 +1528,37 @@ def test_session_developing_bull_and_bear_lines_use_one_side_and_never_look_ahea
 
 
 def test_session_gap_is_off_by_default_and_only_adds_layout_hints_when_switched_on(runs, store):
-    assert sv.session_gap({}) == (0, []) and sv.session_gap({"gap": True, "gap_bars": 9}) == (0, [])
+    assert sv.session_gap({}) == (0, [], []) and sv.session_gap({"gap": True, "gap_bars": 9}) == (0, [], [])
     on = {"gap": True, "gap_bars": 9, "vp": True, "tpo": True, "fp_session": True}
-    assert sv.session_gap(on) == (9, ["lanes", "tpo", "fp"])
-    assert sv.session_gap({**on, "vp": False, "delta": True, "tpo": False}) == (9, ["lanes", "fp"])
-    assert sv.session_gap({**on, "gap": False}) == (0, ["lanes", "tpo", "fp"])
+    # Bawaan: Volume Profile dan Delta di awal session; footprint session dan TPO di akhir (footprint paling dekat).
+    assert sv.session_gap(on) == (9, ["lanes"], ["fp", "tpo"])
+    assert sv.session_gap({**on, "vp": False, "delta": True, "tpo": False}) == (9, ["lanes"], ["fp"])
+    assert sv.session_gap({**on, "gap": False}) == (0, ["lanes"], ["fp", "tpo"])
+    # Posisi tiap bagian dipilih pemilik (nyala = akhir session).
+    moved = {**on, "gap_lanes_end": True, "gap_tpo_end": False, "gap_fp_end": False}
+    assert sv.session_gap(moved) == (9, ["fp", "tpo"], ["lanes"])
+    assert sv.session_gap({**on, "gap_lanes_end": True}) == (9, [], ["fp", "tpo", "lanes"])
+    assert sv.gap_slots(9, ["fp", "tpo"]) == 27 and sv.gap_slots(9, ["lanes"]) == 9 and sv.gap_slots(9, []) == 0
     assert sv.session_gap(on, spans=[(0, 1)])[0] == 0  # panel per jam dan per menit: tidak diberi jarak
     assert sv.session_gap({**on, "gap_bars": 10_000})[0] == ci.MAX_GAP_BARS
 
     parts = {"tpo": "1", "fp_session": "1"}
     plain = view(runs, store, trade_no=3, active=[sv.new_item("session", [], parts)])["payload"]
     assert "session_gap" not in plain["options"]
-    assert all(not {"gap", "gap_parts", "fp_dynamic"} & set(entry["show"]) for entry in plain["ranges"])
+    assert not {"session_gap_start", "session_gap_end"} & set(plain["options"])
+    assert all(not {"gap", "gap_start", "gap_end", "fp_dynamic"} & set(entry["show"]) for entry in plain["ranges"])
 
     spaced_items = [sv.new_item("session", [], {**parts, "gap": "1", "gap_bars": "9", "fp_dynamic": "1"})]
     spaced = view(runs, store, trade_no=3, active=spaced_items)["payload"]
     assert spaced["options"]["session_gap"] == 9 and spaced["key"] != plain["key"]  # chart dibangun ulang
+    # Slot kosong: awal = Volume Profile dan Delta (1 bagian), akhir = footprint (2 bagian) + TPO (1 bagian).
+    assert (spaced["options"]["session_gap_start"], spaced["options"]["session_gap_end"]) == (9, 27)
     assert spaced["view_key"] == plain["view_key"] and spaced["keep_view"] is True  # layar dipertahankan
     assert spaced["candles"] == plain["candles"]  # jarak hanya tampilan: tidak ada candle yang ditambahkan
     assert len(spaced["ranges"]) == len(plain["ranges"]) >= 3
     for before, after in zip(plain["ranges"], spaced["ranges"], strict=True):
-        assert after["show"] == {**before["show"], "gap": 9, "gap_parts": ["lanes", "tpo", "fp"], "fp_dynamic": True}
+        layout = {"gap": 9, "gap_start": ["lanes"], "gap_end": ["fp", "tpo"], "fp_dynamic": True}
+        assert after["show"] == {**before["show"], **layout}
         assert {key: value for key, value in after.items() if key != "show"} == {
             key: value for key, value in before.items() if key != "show"
         }  # angkanya sama persis; hanya petunjuk tata letak yang bertambah
@@ -1541,8 +1566,18 @@ def test_session_gap_is_off_by_default_and_only_adds_layout_hints_when_switched_
     # Tick TPO sendiri (dua isi per session): keduanya membawa daftar bagian yang sama, jadi petaknya sama.
     own = [sv.new_item("session", [], {**parts, "tpo_ticks": "50", "gap": "1"})]
     bodies = view(runs, store, trade_no=3, active=own)["payload"]["ranges"]
-    assert {tuple(entry["show"]["gap_parts"]) for entry in bodies} == {("lanes", "tpo", "fp")}
+    assert {tuple(entry["show"]["gap_end"]) for entry in bodies} == {("fp", "tpo")}
+    assert {tuple(entry["show"]["gap_start"]) for entry in bodies} == {("lanes",)}
     assert {entry["show"]["gap"] for entry in bodies} == {12} and any(entry["show"]["tpo"] for entry in bodies)
+
+    # Semua bagian dipindah ke awal session: tidak ada slot di akhir, dan kunci chart ikut berubah.
+    front_items = [
+        sv.new_item("session", [], {**parts, "gap": "1", "gap_bars": "9", "gap_tpo_end": "0", "gap_fp_end": "0"})
+    ]
+    front = view(runs, store, trade_no=3, active=front_items)["payload"]
+    assert (front["options"]["session_gap_start"], front["options"]["session_gap_end"]) == (36, 0)
+    assert all(entry["show"]["gap_start"] == ["fp", "tpo", "lanes"] for entry in front["ranges"])
+    assert front["key"] != spaced["key"]
 
     # Hanya garis (tanpa bagian yang menempati ruang): tidak ada jarak.
     lines = [sv.new_item("session", [], {"vp": "0", "delta": "0", "dev_vp": "1", "gap": "1"})]

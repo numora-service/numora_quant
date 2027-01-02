@@ -8,15 +8,17 @@ yang hanya menampilkan pasar saat ini (tanpa strategi, tanpa order). Sesi paper 
 
 import reflex as rx
 
+from numora_quant._components.coin.coin_picker import Coin_State
 from numora_quant._components.template.terminal_template import terminal_template
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
-from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import (
     _DOCK_STYLE,
 )
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.date_navigator import date_navigator
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State
 from numora_quant._quant_core_visual._2_strategy._sim_tab import indicator_legend, indicator_picker, indicator_settings
 
 from ._order_ticket import order_ticket
@@ -25,7 +27,9 @@ from ._states import (
     FOOTPRINT_VISIBLE_BARS,
     GENERAL_TABS,
     INDICATOR_NOTE,
+    RANGE_EVENT_ID,
     TABLE_TABS,
+    TOOL_RANGE,
     WATCH_SESSION,
     Execution_State,
 )
@@ -123,11 +127,13 @@ def _watch_button() -> rx.Component:
         ),
         rx.button(
             rx.icon("radio", size=13),
-            "Pantau pasar live",
+            "Pantau pasar live ",
+            Coin_State.Active,
             size="1",
             variant="solid",
             color_scheme="green",
-            title="Tampilkan candle dan transaksi BTCUSDT futures yang sedang berjalan. Data publik Binance; tanpa "
+            title="Tampilkan candle dan transaksi futures coin aktif (pilih di kanan atas) yang sedang berjalan. Data "
+            "publik Binance; tanpa "
             "strategi, tanpa posisi, tanpa order, dan tidak dihitung sebagai pengujian.",
             on_click=S.start_watch,
         ),
@@ -239,6 +245,16 @@ def _chart_toolbar() -> rx.Component:
             title="Pasang indikator di chart live (daftar yang sama dengan chart Simulasi)",
             on_click=S.set_picker(True),
             custom_attrs={"data-numora-live-indicators": "1"},
+        ),
+        rx.button(
+            rx.icon("square-dashed-mouse-pointer", size=13),
+            rx.cond(S.Tool == TOOL_RANGE, "Seret di chart (klik untuk batal)", "Profil rentang"),
+            size="1",
+            variant=rx.cond(S.Tool == TOOL_RANGE, "solid", "soft"),
+            color_scheme=rx.cond(S.Tool == TOOL_RANGE, "amber", "gray"),
+            title="Volume Profile dan TPO untuk rentang yang kamu seret sendiri di chart",
+            on_click=S.toggle_range,
+            custom_attrs={"data-numora-live-range": "1"},
         ),
         settings_bar(),
         rx.flex(
@@ -388,7 +404,58 @@ def _ml_panel() -> rx.Component:
 def _chart() -> rx.Component:
     """Bar setting di atas, lalu kotak chart. Zoom lewat roda mouse (saklarnya di bar) atau tombol zoom di bar."""
     return rx.vstack(
-        _chart_toolbar(), _chart_settings(), _ml_panel(), _chart_box(), spacing="2", width="100%", align="stretch"
+        _chart_toolbar(),
+        _chart_settings(),
+        _ml_panel(),
+        _history_bar(),
+        _chart_box(),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+
+
+def _history_bar() -> rx.Component:
+    """Mode Riwayat: keterangan tanggal yang sedang dilihat dan tombol kembali ke candle live."""
+    return rx.vstack(
+        rx.cond(
+            S.History != "",
+            rx.flex(
+                rx.badge(
+                    rx.icon("history", size=12),
+                    "Riwayat: ",
+                    S.History,
+                    color_scheme="amber",
+                    variant="soft",
+                    size="2",
+                ),
+                rx.text("Chart tidak mengikuti candle live.", size="1", color_scheme="gray"),
+                rx.button(
+                    rx.icon("radio", size=13),
+                    "Kembali ke live",
+                    size="1",
+                    color_scheme="green",
+                    on_click=S.back_to_live,
+                    custom_attrs={"data-numora-live-back": "1"},
+                ),
+                align="center",
+                wrap="wrap",
+                spacing="3",
+                width="100%",
+                custom_attrs={"data-numora-live-history": "1"},
+            ),
+        ),
+        rx.cond(
+            S.History_Error != "",
+            rx.callout(S.History_Error, icon="triangle-alert", color_scheme="orange", size="1", width="100%"),
+        ),
+        rx.cond(
+            S.History != "",
+            rx.foreach(S.History_Notes, lambda note: rx.text(note, size="1", color_scheme="gray")),
+        ),
+        spacing="1",
+        width="100%",
+        align="stretch",
     )
 
 
@@ -408,7 +475,7 @@ def _chart_box() -> rx.Component:
             style={"font_variant_numeric": "tabular-nums"},
         ),
         rx.text(
-            id=f"{CHART_ID}-profile",
+            id=f"{CHART_ID}-footprint",
             size="1",
             color_scheme="gray",
             position="absolute",
@@ -418,23 +485,12 @@ def _chart_box() -> rx.Component:
             pointer_events="none",
             style={"font_variant_numeric": "tabular-nums"},
         ),
-        rx.text(
-            id=f"{CHART_ID}-footprint",
-            size="1",
-            color_scheme="gray",
-            position="absolute",
-            top="40px",
-            left="10px",
-            z_index="3",
-            pointer_events="none",
-            style={"font_variant_numeric": "tabular-nums"},
-        ),
-        # Legenda indikator terpasang, di bawah keterangan profil dan footprint.
+        # Legenda indikator terpasang, di bawah keterangan footprint.
         rx.vstack(
             indicator_legend(S, CHART_ID),
             rx.cond(S.Indicator_Error != "", rx.text(S.Indicator_Error, size="1", color_scheme="orange")),
             position="absolute",
-            top="58px",
+            top="42px",
             left="10px",
             max_width="calc(100% - 90px)",
             z_index="3",
@@ -443,6 +499,8 @@ def _chart_box() -> rx.Component:
         ),
         indicator_settings(S, CHART_ID, INDICATOR_NOTE),
         indicator_picker(S),
+        # Diklik oleh chart (JavaScript) saat profil rentang selesai diseret; tidak terlihat.
+        rx.el.button(id=RANGE_EVENT_ID, on_click=S.range_event, style={"display": "none"}, aria_hidden="true"),
         position="relative",
         width="100%",
         # Footprint butuh ruang tegak, dan tiap indikator berpanel sendiri menambah tinggi (dihitung di state).
@@ -947,7 +1005,19 @@ def _general_card() -> rx.Component:
     level_tab = rx.vstack(
         _section("Tata letak profil"),
         _session_choice("Profil", "gap", "Di atas candle atau di ruang sendiri"),
-        _session_number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        rx.cond(
+            S.Profile["gap"] == "1",
+            rx.vstack(
+                _session_number("Lebar jarak (candle)", "gap_bars", "Per bagian; bebas 2-50, bawaan 12"),
+                _session_choice("Volume Profile + Delta", "gap_lanes_end", "Posisi di session"),
+                _session_choice("TPO", "gap_tpo_end", "Posisi di session"),
+                _session_choice("Footprint session", "gap_fp_end", "Posisi di session"),
+                spacing="2",
+                width="100%",
+                align="stretch",
+                custom_attrs={"data-numora-gap-positions": "1"},
+            ),
+        ),
         _note(ci.LAYOUT_NOTE),
         _section("Open session"),
         _session_switch("Garis open session", "open_line", "Putus-putus di harga buka session"),
@@ -966,35 +1036,6 @@ def _general_card() -> rx.Component:
         width="100%",
         align="stretch",
     )
-    daily_tab = rx.vstack(
-        _section("Profil harian (ringkas)"),
-        _switch(
-            "Volume Profile",
-            "Show_VP",
-            "Batang mendatar: volume yang terjadi di tiap baris harga, per hari.",
-            "Menempel di kiri hari",
-        ),
-        _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga.", "Oranye"),
-        _switch("Garis POC, VAH, VAL", "Show_Levels", "Garis level profil yang sedang ditampilkan."),
-        _number(
-            "Tick per baris",
-            "Profile_Ticks",
-            str(lp.DEFAULT_TICKS_PER_ROW),
-            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 200 = 20 USDT).",
-        ),
-        _number("Value area (%)", "VA_Percent", str(lp.DEFAULT_VA_PERCENT), "Angka bebas 1 sampai 100. Bawaan 70."),
-        _section("Cara baca"),
-        _note(
-            "Profil bawaan halaman ini: satu profil = satu hari (mulai 08.00 WITA), menempel di tepi kiri harinya. "
-            "Oranye = TPO, hijau dan merah = Volume Profile (candle naik dan turun). Baris paling pekat = POC, agak "
-            "pekat = value area. Profil dengan tata letak tab Research diatur di kartu TPO, Volume Profile, dan "
-            "Volume Delta; matikan profil harian ini bila keduanya bertumpuk."
-        ),
-        rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
-        spacing="2",
-        width="100%",
-        align="stretch",
-    )
     return _dock_card(
         "Umum",
         "sliders-horizontal",
@@ -1007,8 +1048,7 @@ def _general_card() -> rx.Component:
         ),
         rx.match(
             S.General_Tab,
-            (GENERAL_TABS[1], daily_tab),
-            (GENERAL_TABS[2], _save_tab()),
+            (GENERAL_TABS[1], _save_tab()),
             level_tab,
         ),
     )
@@ -1288,7 +1328,7 @@ def _usage() -> rx.Component:
             line(
                 "Pantau pasar live",
                 _note(
-                    "Apa: tombol di baris atas yang menampilkan candle dan transaksi BTCUSDT futures yang sedang "
+                    "Apa: tombol di baris atas yang menampilkan candle dan transaksi futures coin aktif yang sedang "
                     "berjalan (sesi bernama 'pasar'). Guna: melihat pasar saat ini dengan Volume Profile, TPO, "
                     "volume delta, dan Footprint tanpa mengetik perintah. Cara baca: sama dengan sesi lain; kartu "
                     "Akun tidak berubah karena tidak ada posisi. Batasan: tanpa strategi, tanpa posisi, tanpa order, "
@@ -1396,7 +1436,13 @@ def _usage() -> rx.Component:
     )
 
 
-@rx.page(route="/terminal/execution", title="Numora | Paper Trading & Execution", on_load=Execution_State.on_load)
+@rx.page(
+    route="/terminal/execution",
+    title="Numora | Paper Trading & Execution",
+    # Navigator tanggal memakai pilihan tanggal milik Research: ikuti coin aktif, dan chart Research dijeda supaya
+    # klik tanggal di sini tidak menunggu hitungannya.
+    on_load=[Chart_State.sync_coin, Chart_State.pause_figures, Execution_State.on_load],
+)
 @terminal_template
 def index() -> rx.Component:
     return rx.vstack(
@@ -1431,6 +1477,9 @@ def index() -> rx.Component:
         ),
         _usage(),
         settings_dock(),
+        # Navigator tanggal kaca milik Research (tahun, bulan, chart bulanan, tanggal). Memilih tanggal membuka
+        # chart ini di tanggal itu (mode Riwayat); tombol "Kembali ke live" mengembalikannya.
+        date_navigator(on_pick=S.open_days),
         spacing="3",
         width="100%",
         padding="4px 16px 32px 0",

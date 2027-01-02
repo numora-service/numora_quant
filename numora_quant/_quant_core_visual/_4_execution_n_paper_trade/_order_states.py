@@ -17,6 +17,7 @@ from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._1_data_n_research.io.base import DataSourceError
 from numora_quant._quant_core_calculation._1_data_n_research.io.binance_signed import (
     CredentialsError,
@@ -264,6 +265,8 @@ class Order_Ticket_State(rx.State):
         symbol = str(page.Head.get("symbol", "")).strip().upper()
         if symbol and symbol != "-":
             self.Symbol = symbol
+        else:  # tidak ada sesi yang dibuka: pakai coin aktif dari pemilih coin
+            self.Symbol = coin_store.active()
         self._set_account(self.Account if self.Account in view["choices"] else mo.ACCOUNT_DEMO)
 
     @rx.event

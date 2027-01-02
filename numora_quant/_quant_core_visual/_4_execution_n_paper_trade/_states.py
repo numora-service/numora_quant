@@ -19,6 +19,7 @@ from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_indicators as li
@@ -30,9 +31,14 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trad
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import watch as wt
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import WATCH_SESSION
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.research_chart_opt import Chart_State
+from numora_quant._quant_core_visual._2_strategy._sim_states import chart_script
 
 CHART_ID = "numora-live-chart"
-GENERAL_TABS = ["Level", "Harian", "Simpan"]  # sub-tab kartu Umum di dock Setting
+RANGE_EVENT_ID = f"{CHART_ID}-range-event"  # tombol tersembunyi yang diklik chart saat profil rentang selesai diseret
+RANGE_KEY = "range"
+TOOL_RANGE = "range"
+GENERAL_TABS = ["Level", "Simpan"]  # sub-tab kartu Umum di dock Setting
 SESSION_KEY = "session"
 CVD_KEY = "cvd"
 # Lencana di samping tombol Setting: (teks, saklar profil session yang menyalakannya).
@@ -53,9 +59,6 @@ FLAGS = (
     "Show_Equity",
     "Show_Markers",
     "Show_Lines",
-    "Show_VP",
-    "Show_TPO",
-    "Show_Levels",
     "Show_Delta",
     "Show_Footprint",
     "Show_ML_Bounds",
@@ -72,7 +75,13 @@ INDICATOR_NOTE = (
     "Indikator dihitung dari candle yang dimuat chart (Jumlah candle) dan ikut bergerak bersama candle berjalan. "
     "Ini hanya tampilan: tidak ada order dan bukan pengujian."
 )
-VALUES = ("Chart_Minutes", "Max_Bars", "Profile_Ticks", "VA_Percent", "FP_Ticks", "FP_Ratio")
+# Profil harian bawaan halaman ini (saklar Volume Profile, TPO, garis level, tick per baris, value area) dihapus
+# 3 Jan 2027 atas permintaan pemilik: profil sekarang hanya dari Indikator profil. Simpanan lama yang masih memuat
+# kunci itu tetap terbaca; kuncinya diabaikan.
+VALUES = ("Chart_Minutes", "Max_Bars", "FP_Ticks", "FP_Ratio")
+# Mode Riwayat: saklar halaman Volume dan Volume Delta dipasang sebagai indikator chart bebas dengan id ini, dan
+# tidak ikut ditulis di legenda (saklarnya tetap di bar Setting chart).
+HISTORY_OWN = "live-"
 
 
 class Execution_State(rx.State):
@@ -86,9 +95,6 @@ class Execution_State(rx.State):
     Show_Equity: bool = True
     Show_Markers: bool = True
     Show_Lines: bool = True
-    Show_VP: bool = True  # Volume Profile harian
-    Show_TPO: bool = True  # TPO harian
-    Show_Levels: bool = True  # garis POC, VAH, VAL
     Show_Delta: bool = True  # panel volume delta
     Show_Footprint: bool = False  # footprint per candle (mengubah tampilan candle, jadi bawaan mati)
     Show_ML_Bounds: bool = False  # garis batas besar gerak ML (bawaan mati; bukan target harga)
@@ -110,8 +116,6 @@ class Execution_State(rx.State):
     Cvd_Reset: bool = True
     FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
     FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
-    Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
-    VA_Percent: str = str(lp.DEFAULT_VA_PERCENT)
     Table_Tab: str = TABLE_TABS[0]
 
     # Indikator chart (tombol Indikator): katalog dan mesin yang sama dengan chart Simulasi, lihat `live_indicators`.
@@ -149,7 +153,11 @@ class Execution_State(rx.State):
     Synthetic: bool = False
     Kill_File: bool = False
     Chart_Note: str = ""
-    Profile_Note: str = ""
+    # Profil rentang (alat seret di chart) dan mode Riwayat (tanggal pilihan navigator, bukan candle live).
+    Tool: str = ""
+    History: str = ""  # keterangan tanggal yang sedang dilihat; kosong = chart mengikuti live
+    History_Error: str = ""
+    History_Notes: list[str] = []
     Footprint_Note: str = ""
     Head: dict[str, str] = {}
     Account: dict[str, str] = {}
@@ -162,9 +170,9 @@ class Execution_State(rx.State):
     _chart_key: str = ""  # kunci data yang terakhir dikirim penuh ke chart
     _minutes: int = 0  # timeframe chart yang terakhir sah
     _bars: int = sv.DEFAULT_MAX_BARS
-    _ticks: int = lp.DEFAULT_TICKS_PER_ROW  # tick per baris yang terakhir sah
-    _va: int = lp.DEFAULT_VA_PERCENT
-    _profile_key: str = ""  # sidik profil yang terakhir dikirim ke chart
+    _history: list[int] = []  # jendela mode Riwayat [awal, akhir) milidetik; kosong = chart mengikuti live
+    _history_sig: str = ""  # sidik pilihan saat chart Riwayat terakhir digambar
+    _symbol: str = ""  # simbol sesi yang sedang tampil (untuk mode Riwayat)
     _fp_ticks: int = tf.DEFAULT_TICKS_PER_ROW  # tick per baris footprint yang terakhir sah
     _fp_ratio: float = tf.DEFAULT_RATIO
     _fp_setting: str = ""  # pengaturan footprint yang terakhir dikirim (ganti = kirim semua footprint)
@@ -221,13 +229,13 @@ class Execution_State(rx.State):
         self.Head, self.Account, self.Risk, self.ML = {}, {}, {}, {}
         self.Trade_Rows, self.Rejection_Rows, self.Journal_Rows = [], [], []
         self._chart_key = ""
-        self.Profile_Note = ""
         self.Footprint_Note = ""
 
     def _indicators(self, view: dict, first_pane: int, *, light_only: bool) -> dict[str, Any]:
         """Hitung indikator terpasang. Kegagalan apa pun ditulis sebagai pesan; chart candle tetap jalan."""
         empty: dict[str, Any] = {
             "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+            "session_gap_start": 0, "session_gap_end": 0,
         }  # fmt: skip
         if not self._active:
             self.Indicator_Error = ""
@@ -343,9 +351,13 @@ class Execution_State(rx.State):
         """Dock disamakan dengan indikator terpasang; disimpan di browser bila Simpan otomatis menyala atau `force`."""
         self._sync_dock()
         if force or self.Auto_Save == "True":
-            self.Saved_Indicators = json.dumps(presets.pack_items(self._active))
+            self.Saved_Indicators = json.dumps(presets.pack_items(self._kept()))
         if not self._active:
             self.Legend = []
+
+    def _kept(self) -> list[dict[str, Any]]:
+        """Indikator yang ikut disimpan. Profil rentang tidak: letaknya terikat tanggal yang sedang tampil."""
+        return [item for item in self._active if item["key"] != RANGE_KEY]
 
     def _changed(self):
         """Daftar indikator berubah: simpan di browser lalu gambar ulang (posisi gulir dipertahankan)."""
@@ -417,19 +429,6 @@ class Execution_State(rx.State):
             self._bars = number
         else:
             problems.append(f"Jumlah candle harus angka 10 sampai {sv.MAX_BARS_LIMIT}.")
-        number = sv.whole_number(self.Profile_Ticks)
-        try:
-            if number is None:
-                raise lp.ProfileError("Tick per baris harus angka bulat (paling banyak 9 digit).")
-            lp.row_size(symbol, number)
-            self._ticks = number
-        except lp.ProfileError as exc:
-            problems.append(str(exc))
-        number = sv.whole_number(self.VA_Percent)
-        if number is not None and 1 <= number <= 100:
-            self._va = number
-        else:
-            problems.append("Value area harus angka 1 sampai 100 (persen).")
         number = sv.whole_number(self.FP_Ticks)
         try:
             if number is None:
@@ -455,18 +454,17 @@ class Execution_State(rx.State):
                 "Belum ada sesi di runtime/live. Jalankan `python scripts/run_live.py --mode demo ...` atau "
                 "`--mode paper ...` di terminal; perintah lengkapnya ada di kartu penjelasan di bawah."
             )
-            return None
+            self._symbol = ""
+            return self._history_event(full)  # mode Riwayat tetap bisa dipakai tanpa sesi
         try:
             folder = sv.session_dir(DEFAULT_RUNTIME_DIR, self.Session)  # nama sesi datang dari browser
             head = sv.load_view(folder, max_bars=10)
             problems = self._numbers(head["identity"], head["has_base"])
-            want_profile = self.Show_VP or self.Show_TPO
             view = sv.load_view(
                 folder,
                 chart_minutes=self._minutes,
                 max_bars=self._bars,
-                profile_ticks=self._ticks if want_profile else None,
-                va_percent=self._va,
+                profile_ticks=None,  # profil harian bawaan dihapus: profil hanya dari Indikator profil
                 footprint_ticks=self._fp_ticks if self.Show_Footprint else None,
                 footprint_ratio=self._fp_ratio,
             )
@@ -484,9 +482,11 @@ class Execution_State(rx.State):
         self.Health, self.Synthetic, self.Kill_File = view["health"], view["synthetic"], view["kill_file"]
         errors = (problems, view["profile_error"], view["footprint_error"])
         self.Has_View, self.Error = True, " ".join(part for part in errors if part)
-        self.Profile_Note = view["profile_note"]
         self.Footprint_Note = view["footprint_note"]
         self.Chart_Note = view["chart_note"]
+        self._symbol = str(view["identity"]["symbol"])
+        if self._history:  # mode Riwayat: kartu status tetap diperbarui, chart tidak mengikuti candle live
+            return self._history_event(full)
         dropped = view["dropped_candles"]
 
         flags = "".join("1" if getattr(self, name) else "0" for name in FLAGS)
@@ -499,7 +499,8 @@ class Execution_State(rx.State):
         drawn = self._indicators(view, first_pane, light_only=not (full or heavy_due))
         scripts = any(ci.get(item["key"]).kind == ci.KIND_SCRIPT and item.get("visible", True) for item in self._active)
         profiles_on = any(
-            ci.get(item["key"]).kind == ci.KIND_SESSION and item.get("visible", True) for item in self._active
+            ci.get(item["key"]).kind in (ci.KIND_SESSION, ci.KIND_RANGE) and item.get("visible", True)
+            for item in self._active
         )
         settings = json.dumps(self._active, sort_keys=True)
         # Susunan garis dari hitungan ringan tidak memuat skrip, jadi kunci memakai daftar terpasang + panel awal.
@@ -512,7 +513,6 @@ class Execution_State(rx.State):
             and ((last_time - self._ind_full_time) // (self._minutes * 60) >= INDICATOR_REBUILD_BARS)
         )
         rebuild = key == self._chart_key and not full and (grown or (scripts and heavy_due))
-        profile_key = f"{self._ticks}|{self._va}|{sv.profile_key(view)}"
         fp_setting = f"{self._fp_ticks}|{self._fp_ratio}"
         fp_marks = sv.footprint_marks(view)
         base_lines = list(view["lines"]) if self.Show_Lines else []
@@ -547,11 +547,10 @@ class Execution_State(rx.State):
             if height != self.Chart_Height:
                 self.Chart_Height = height
             self._chart_key = key
-            self._profile_key = profile_key
             self._fp_setting, self._fp_marks = fp_setting, fp_marks
             payload.update(
                 candles=rows,
-                profiles=sv.chart_profiles(view),
+                profiles=[],
                 footprints=sv.chart_footprints(view),
                 chart_seconds=self._minutes * 60,
                 overlays=drawn["overlays"],
@@ -565,16 +564,20 @@ class Execution_State(rx.State):
                     "equity": self.Show_Equity,
                     "markers": self.Show_Markers,
                     "lines": self.Show_Lines or self.Show_ML_Bounds,
-                    "vp": self.Show_VP,
-                    "tpo": self.Show_TPO,
-                    "levels": self.Show_Levels,
+                    "vp": False,
+                    "tpo": False,
+                    "levels": False,
                     "delta": self.Show_Delta,
                     "footprint": self.Show_Footprint,
                     "footprint_ticks": self._fp_ticks,
                     "wheel": self.Wheel_Zoom,
-                    "ranges": profiles_on,  # profil session (indikator) digambar lapis profil rentang
+                    # Lapis profil rentang selalu terpasang (seperti chart Simulasi): profil session digambar di
+                    # sana, dan alat seret "Profil rentang" butuh lapis ini sebelum rentang pertama dibuat.
+                    "ranges": True,
                     # Mode Berjarak profil session: slot kosong sesudah tiap session (0 = menyatu dengan candle).
                     "session_gap": int(drawn.get("session_gap", 0)),
+                    "session_gap_start": int(drawn.get("session_gap_start", 0)),
+                    "session_gap_end": int(drawn.get("session_gap_end", 0)),
                     # Gaya footprint (Statis atau Dinamis) satu saklar untuk footprint per candle dan session.
                     "footprint_dynamic": bool(self._session_params().get("fp_dynamic")),
                 },
@@ -582,9 +585,6 @@ class Execution_State(rx.State):
             call = "setData"
         else:
             payload.update(candles=rows[-(TAIL_BARS + 1) :], last_time=rows[-1]["time"] if rows else None)
-            if profile_key != self._profile_key:  # profil hanya berubah sekali per candle dasar
-                self._profile_key = profile_key
-                payload.update(profiles=sv.chart_profiles(view))
             if fp_setting != self._fp_setting:  # tinggi baris atau perbandingan berganti: semua footprint berubah
                 payload.update(footprints=sv.chart_footprints(view), footprint_ticks=self._fp_ticks)
             else:  # biasanya hanya candle yang sedang berjalan; tambalan dan penghapusan ikut terkirim
@@ -608,12 +608,83 @@ class Execution_State(rx.State):
         )
         return rx.call_script(script, callback=Execution_State.chart_ack)
 
+    # ------------------------------------------------------------------ mode Riwayat (tanggal pilihan navigator)
+    def _history_items(self) -> list[dict[str, Any]]:
+        """Indikator untuk chart Riwayat: yang terpasang, ditambah saklar halaman Volume dan Volume Delta."""
+        items = [dict(item) for item in self._active]
+        for key, on in (("volume", self.Show_Volume), ("delta", self.Show_Delta)):
+            if on:
+                items.append(
+                    {"id": f"{HISTORY_OWN}{key}", "key": key, "params": ci.get(key).clean(None), "visible": True}
+                )
+        return items
+
+    def _history_event(self, full: bool):
+        """Gambar chart Riwayat bila diminta penuh atau pilihannya berubah; selain itu chart dibiarkan."""
+        if not self._history:
+            return None
+        if not full and self._history_signature() == self._history_sig:
+            return None
+        return self._draw_history()
+
+    def _history_signature(self) -> str:
+        flags = [getattr(self, name) for name in ("Show_Volume", "Show_Delta", "Wheel_Zoom")]
+        return json.dumps([self._history, self._minutes, self._symbol, flags, self._active], sort_keys=True)
+
+    def _draw_history(self):
+        """Chart tanggal pilihan dari candle 1 menit unduhan, digambar mesin chart Bebas Simulasi (`sim.build`).
+
+        Hanya tampilan: bukan pengujian dan tidak ada order. Tanggal di rentang holdout ditolak oleh `sim.build`.
+        """
+        symbol = self._symbol or coin_store.active()
+        self._history_sig = self._history_signature()  # gagal pun tidak dicoba lagi tiap detik
+        try:
+            view = sim.build(
+                [],
+                sim.FREE_ID,
+                bars=sim.MIN_BARS,
+                active=self._history_items(),
+                wheel=self.Wheel_Zoom,
+                window=(self._history[0], self._history[1]),
+                timeframe=self._minutes or None,
+                free_symbol=symbol,
+            )
+            payload = view["payload"]
+            script = chart_script(payload, self.Tool, CHART_ID)
+        except (sim.SimError, ci.IndicatorError) as exc:
+            self.History_Error = str(exc)
+            return None
+        except Exception as exc:
+            self.History_Error = f"Chart tanggal itu tidak bisa disusun ({type(exc).__name__})."
+            return None
+        self.History_Error = ""
+        self.History_Notes = [str(note) for note in view["notes"]]
+        last_day = self._history[1] - sim.DAY_MS
+        days = sim.day_text(self._history[0])[:10]
+        if last_day > self._history[0]:
+            days = f"{days} s.d. {sim.day_text(last_day)[:10]}"
+        self.History = f"{symbol} {days}, timeframe {view['timeframe']} menit"
+        self._set_legend([row for row in view["legend"] if not str(row["id"]).startswith(HISTORY_OWN)])
+        panes = max((int(row["pane"]) for row in payload["overlays"]), default=0)
+        height = f"{CHART_HEIGHT + INDICATOR_PANE_HEIGHT * max(panes - int(self.Show_Delta), 0)}px"
+        if height != self.Chart_Height:
+            self.Chart_Height = height
+        self._chart_key = ""  # saat kembali ke live, chart dikirimi data penuh
+        return rx.call_script(script)
+
+    def _leave_history(self) -> None:
+        self._history, self._history_sig = [], ""
+        self.History, self.History_Error, self.History_Notes = "", "", []
+        self._chart_key = ""
+
     # ------------------------------------------------------------------ kejadian
     @rx.event
     def on_load(self):
         """Halaman dibuka: cari sesi dan kirim data penuh."""
         self._scan()
         self._watch_poll()
+        self._leave_history()  # halaman dibuka ulang: chart kembali mengikuti live
+        self.Tool = ""
         self._restored = False
         self._restore()
         self._sync_dock()
@@ -631,8 +702,12 @@ class Execution_State(rx.State):
         """Tombol "Pantau pasar live": mulai proses yang hanya menampilkan pasar saat ini (tanpa order)."""
         self.Watch_Note = ""
         self._watch_since = time.time()
+        symbol = coin_store.active()
         try:
-            state = wt.start(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+            watched = str(wt.status(DEFAULT_RUNTIME_DIR, WATCH_SESSION).get("symbol") or "")
+            if watched and watched != symbol:  # coin diganti: pantauan coin lama dihentikan dulu
+                wt.stop(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+            state = wt.start(DEFAULT_RUNTIME_DIR, WATCH_SESSION, symbol=symbol)
         except wt.WatchError as exc:
             self.Watch_Note = str(exc)
             return None
@@ -678,7 +753,79 @@ class Execution_State(rx.State):
         self.Session = name
         self.Chart_Minutes = ""
         self._minutes = 0
+        self._leave_history()
         return self._refresh(full=True)
+
+    # ------------------------------------------------------------------ kejadian: mode Riwayat
+    @rx.event
+    async def open_days(self):
+        """Navigator tanggal (drawer kaca dari Research): chart menampilkan tanggal yang dipilih, bukan candle live.
+
+        Pilihan tanggalnya milik `Chart_State` halaman Research, jadi tanggal yang sama juga terpilih di sana.
+        """
+        chart = await self.get_state(Chart_State)
+        days = list(chart.Selected_Days)
+        if not days:  # semua tanggal dilepas: chart yang sedang tampil dibiarkan
+            return None
+        try:
+            window = sim.days_window(days)
+        except sim.SimError as exc:
+            self.History_Error = str(exc)
+            return None
+        before, label = list(self._history), self.History
+        self._history = [int(window[0]), int(window[1])]
+        event = self._draw_history()
+        if self.History_Error:  # tanggal ditolak (belum diunduh atau holdout): chart yang sedang tampil dibiarkan
+            self._history, self.History = before, label
+            self._history_sig = self._history_signature() if before else ""
+            return None
+        return event
+
+    @rx.event
+    def back_to_live(self):
+        """Tombol "Kembali ke live": chart mengikuti candle sesi lagi."""
+        self._leave_history()
+        return self._refresh(full=True)
+
+    # ------------------------------------------------------------------ kejadian: profil rentang
+    def _tool(self, name: str):
+        self.Tool = name
+        script = f"window.NumoraLive && window.NumoraLive.setTool({json.dumps(CHART_ID)}, {json.dumps(name)})"
+        return rx.call_script(script)
+
+    @rx.event
+    def toggle_range(self):
+        """Tombol Profil rentang: nyalakan alat seret, atau batalkan bila sedang menyala."""
+        return self._tool("" if self.Tool == TOOL_RANGE else TOOL_RANGE)
+
+    @rx.event
+    def range_event(self):
+        """Chart selesai menyeret (tombol tersembunyi diklik): ambil rentangnya."""
+        script = f"(window.NumoraLive ? window.NumoraLive.takeRange({json.dumps(CHART_ID)}) : '')"
+        return rx.call_script(script, callback=Execution_State.range_taken)
+
+    @rx.event
+    def range_taken(self, text: str = ""):
+        """Rentang dari chart (teks JSON, waktu UTC dalam detik). Isinya diperiksa karena datang dari browser."""
+        self.Tool = ""
+        try:
+            data = json.loads(text) if text else {}
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict) or data.get("cancel") or "from" not in data or "to" not in data:
+            return self._refresh(full=True, keep_view=True)  # alat dibatalkan: kotak sementara dihapus
+        try:
+            start, end = int(data["from"]) * 1000, int(data["to"]) * 1000
+            item_id = data.get("id")
+            self._active = sim.place_range(self._active, item_id if isinstance(item_id, str) else None, start, end)
+        except (ci.IndicatorError, TypeError, ValueError) as exc:
+            event = self._refresh(full=True, keep_view=True)
+            self.Indicator_Error = (
+                str(exc) if isinstance(exc, ci.IndicatorError) else "Rentang dari chart tidak terbaca."
+            )
+            return event
+        self._list()
+        return self._changed()
 
     @rx.event
     def set_value(self, name: str, value: str):
@@ -746,7 +893,7 @@ class Execution_State(rx.State):
         """Tombol Simpan: seluruh isi dock dan indikator terpasang disimpan dengan nama yang diketik."""
         self.Set_Notice = ""
         try:
-            self.Sets = presets.save_set(self.Set_Name, self._snapshot(), self._active)
+            self.Sets = presets.save_set(self.Set_Name, self._snapshot(), self._kept())
         except presets.PresetError as exc:
             self.Set_Error = str(exc)
             return
@@ -854,6 +1001,8 @@ class Execution_State(rx.State):
     def add(self, key: str):
         """Pilih satu indikator dari daftar: langsung terpasang dengan angka bawaan."""
         self.Picker_Open = False
+        if key == RANGE_KEY:  # profil rentang dipasang dengan menyeret di chart
+            return self._tool(TOOL_RANGE)
         if not li.available(key):
             self.Indicator_Error = "Indikator itu tidak tersedia di chart live."
             return None

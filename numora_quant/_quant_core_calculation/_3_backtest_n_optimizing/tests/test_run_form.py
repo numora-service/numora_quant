@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._1_data_n_research.io.kline_store import rows_to_frame, write_klines
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import risk_view as rv
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import run_form as rf
@@ -61,6 +62,21 @@ def run(store, tmp_path, form_, params=None, grid=None, mode=rf.MODE_BACKTEST):
 
 
 # ---------------------------------------------------------------------- isian awal
+def test_default_form_follows_the_active_coin_and_its_stored_exchange_rules():
+    assert rf.default_form()["symbol"] == "BTCUSDT"
+    coin_store.add("ETHUSDT")
+    coin_store.set_active("ETHUSDT")
+    assert rf.default_form()["symbol"] == "ETHUSDT" and rf.default_form()["tick"] == ""
+    rules = {"tick_size": "0.01", "step_size": "0.001", "min_qty": "0.001", "min_notional": "20"}
+    coin_store.set_filters("ETHUSDT", rules)
+    form = rf.default_form()
+    assert (form["tick"], form["step"], form["min_qty"], form["min_notional"]) == ("0.01", "0.001", "0.001", "20")
+    assert form["filters_source"] == "aturan bursa dari pemilih coin"
+    record = {"id": "T000009", "filters": {"symbol": "ETHUSDT", "tick_size": "0.05", "step_size": "0.01"}}
+    assert rf.default_form([record])["tick"] == "0.05"  # catatan pengujian tetap didahulukan
+    assert rf.default_form([record])["filters_source"] == "catatan pengujian terakhir"
+
+
 def test_default_form_takes_exchange_rules_from_last_record_not_from_code():
     assert rf.default_form()["step"] == "" and rf.default_form()["filters_source"] == ""
     records = [

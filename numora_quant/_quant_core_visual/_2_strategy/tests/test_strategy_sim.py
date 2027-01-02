@@ -820,5 +820,7 @@ def test_dock_cards_explain_the_new_profile_controls():
     assert "Statis" in footprint and "Dinamis" in footprint and "lebar sel mengikuti volumenya" in footprint
     assert "Developing Bull" in volume and "Developing Bear" in volume and "bukan sinyal yang teruji" in volume
     assert "Menyatu" in general and "Berjarak" in general and "Lebar jarak (candle)" in general
-    assert "tidak menutup candle session berikutnya" in general
+    assert "tidak ada yang bertumpuk dengan candle" in general and "tepi kiri layar" in general
+    for needle in ("Volume Profile + Delta", "Footprint session", "Awal", "Akhir"):  # posisi tiap bagian
+        assert needle in general, needle
     assert "Bull dan Bear" not in dock.NOT_YET  # developing sisi Bull dan Bear sudah tersedia

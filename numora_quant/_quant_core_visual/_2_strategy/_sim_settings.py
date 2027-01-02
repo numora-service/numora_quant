@@ -287,7 +287,21 @@ def _general() -> rx.Component:
         "sliders-horizontal",
         _section("Tata letak profil"),
         _choice("Profil", "gap", ci.SESSION_CHOICES["gap"], "Di atas candle atau di ruang sendiri"),
-        _number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        rx.cond(
+            S.Profile["gap"] == "1",
+            rx.vstack(
+                _number("Lebar jarak (candle)", "gap_bars", "Per bagian; bebas 2-50, bawaan 12"),
+                _choice(
+                    "Volume Profile + Delta", "gap_lanes_end", ci.SESSION_CHOICES["gap_lanes_end"], "Posisi di session"
+                ),
+                _choice("TPO", "gap_tpo_end", ci.SESSION_CHOICES["gap_tpo_end"], "Posisi di session"),
+                _choice("Footprint session", "gap_fp_end", ci.SESSION_CHOICES["gap_fp_end"], "Posisi di session"),
+                spacing="2",
+                width="100%",
+                align="stretch",
+                custom_attrs={"data-numora-gap-positions": "1"},
+            ),
+        ),
         _note(ci.LAYOUT_NOTE),
         _section("Level"),
         _switch("Garis POC, VAH, VAL", "levels", "Untuk VP dan TPO"),
