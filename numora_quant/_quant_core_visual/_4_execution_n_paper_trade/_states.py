@@ -19,6 +19,7 @@ from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_indicators as li
@@ -631,8 +632,12 @@ class Execution_State(rx.State):
         """Tombol "Pantau pasar live": mulai proses yang hanya menampilkan pasar saat ini (tanpa order)."""
         self.Watch_Note = ""
         self._watch_since = time.time()
+        symbol = coin_store.active()
         try:
-            state = wt.start(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+            watched = str(wt.status(DEFAULT_RUNTIME_DIR, WATCH_SESSION).get("symbol") or "")
+            if watched and watched != symbol:  # coin diganti: pantauan coin lama dihentikan dulu
+                wt.stop(DEFAULT_RUNTIME_DIR, WATCH_SESSION)
+            state = wt.start(DEFAULT_RUNTIME_DIR, WATCH_SESSION, symbol=symbol)
         except wt.WatchError as exc:
             self.Watch_Note = str(exc)
             return None

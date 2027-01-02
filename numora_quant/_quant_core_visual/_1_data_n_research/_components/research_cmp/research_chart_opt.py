@@ -31,6 +31,7 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
     )
 
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
 from numora_quant._quant_core_visual._1_data_n_research.figures.candle_style import rgba
 from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import (
@@ -161,11 +162,11 @@ def read_aggtrades(path) -> pd.DataFrame:
     return _read_aggtrades_cached(str(path), os.stat(path).st_mtime_ns)
 
 
-def month_data_key(target_date: str, timeframe: str) -> str:
-    """Penanda data satu bulan: berubah bila bulan, timeframe, atau file datanya berubah."""
+def month_data_key(target_date: str, timeframe: str, symbol: str = "BTCUSDT") -> str:
+    """Penanda data satu bulan: berubah bila coin, bulan, timeframe, atau file datanya berubah."""
     start, end = month_window(target_date)
-    stamps = [file_stamp(DATA_DIR_BASE, "BTCUSDT", tf, start, end) for tf in ("1d", "1m")]
-    return f"{target_date[:7]}|{timeframe}|{stamps}"
+    stamps = [file_stamp(DATA_DIR_BASE, symbol, tf, start, end) for tf in ("1d", "1m")]
+    return f"{symbol}|{target_date[:7]}|{timeframe}|{stamps}"
 
 
 def drill_block_minutes(hr_tf_min: int) -> int:
@@ -544,7 +545,7 @@ class Chart_State(rx.State):
         target_date                 = research_state.Research_Date_View
 
         # Ganti hari di bulan yang sama tidak perlu memuat ulang (kecuali file datanya berubah)
-        month_key                   = month_data_key(target_date, self.Monthly_Timeframe)
+        month_key                   = month_data_key(target_date, self.Monthly_Timeframe, self.SYMBOL)
         if month_key == self.Monthly_Key and not self.Monthly_Dataframe.empty:
             return
 
@@ -555,7 +556,7 @@ class Chart_State(rx.State):
         try: 
             # Chart bulanan cukup candle harian (futures/1d); 1m dimuat per tanggal yang dipilih.
             # di thread terpisah agar websocket tetap hidup saat membaca / mengunduh data
-            df = await asyncio.to_thread(load_month_daily, DATA_DIR_BASE, target_date)
+            df = await asyncio.to_thread(load_month_daily, DATA_DIR_BASE, target_date, self.SYMBOL)
             
             if df.empty:
                 print(f"⚠️ Data Kosong untuk {target_date}. Periksa path folder Anda!")
@@ -569,7 +570,7 @@ class Chart_State(rx.State):
                 self.Selected_Days = self._month_days()[:1]
             self._sync_highlight()
             # dihitung ulang: data yang baru diunduh mengubah daftar file
-            self.Monthly_Key        = month_data_key(target_date, self.Monthly_Timeframe)
+            self.Monthly_Key        = month_data_key(target_date, self.Monthly_Timeframe, self.SYMBOL)
             
             
         except Exception as e:
@@ -596,6 +597,18 @@ class Chart_State(rx.State):
     def pause_figures(self):
         """Dipanggil sub-tab Simulasi: pilih tanggal di navigator tanpa menghitung chart Research."""
         self.Figures_Paused = True
+
+    @rx.event
+    def sync_coin(self):
+        """Ikuti coin aktif dari pemilih coin. Ganti coin = data bulan dan session dimuat ulang untuk coin itu."""
+        symbol = coin_store.active()
+        if symbol != self.SYMBOL:
+            self.SYMBOL = symbol
+            self.Monthly_Key = ""
+            # tanggal dan data bulan milik coin lama tidak dipakai lagi: chart mulai dari hari pertama bulan yang tampil
+            self.Monthly_Dataframe = pd.DataFrame()
+            self.Selected_Days = []
+            self.Session_PointIndex = []
 
     @rx.event
     def resume_figures(self):
@@ -780,7 +793,7 @@ class Chart_State(rx.State):
                 end_time    = start_time + pd.Timedelta(hours=24)
                 
                 # 1. Data 1m 24 jam hari ini saja (Untuk Candlestick Chart Klines)
-                df_session_24h  = load_day_1m(DATA_DIR_BASE, start_time)
+                df_session_24h  = load_day_1m(DATA_DIR_BASE, start_time, self.SYMBOL)
                 
                 if df_session_24h.empty:
                     continue
@@ -794,7 +807,7 @@ class Chart_State(rx.State):
                 day_str = start_time.strftime("%Y-%m-%d")
                 
                 # Rute menuju file aggTrades harian tersebut
-                agg_path = DATA_DIR_BASE / "BTCUSDT" / "futures" / "aggtrades" / f"{day_str}.parquet"
+                agg_path = DATA_DIR_BASE / self.SYMBOL / "futures" / "aggtrades" / f"{day_str}.parquet"
                 
                 if agg_path.exists():
                     # Load secepat kilat menggunakan pandas parquet
@@ -841,7 +854,7 @@ class Chart_State(rx.State):
                 Show_Aggression     =   True,
                 TPO_Settings        =   dict(
                                             Show            =   True,
-                                            Symbol          =   "BTCUSDT",
+                                            Symbol          =   self.SYMBOL,
                                             Block_Size      =   TPO_BLOCK_SIZE,
                                             **indicator_settings(self._opts_Day()),
                                             Imbalance_Pct   =   self.Day_Imb_Pct,
@@ -906,7 +919,7 @@ class Chart_State(rx.State):
             start_time = day_start + pd.Timedelta(minutes=hours_sel[0] * block)
             end_time   = day_start + pd.Timedelta(minutes=min((hours_sel[-1] + 1) * block, 1440))
 
-        df_full = load_day_1m(DATA_DIR_BASE, day_start)
+        df_full = load_day_1m(DATA_DIR_BASE, day_start, self.SYMBOL)
         if df_full.empty:
             return None, None
         klines  = df_full.loc[(df_full['datetime'] >= start_time) & (df_full['datetime'] < end_time)].copy()
@@ -918,7 +931,7 @@ class Chart_State(rx.State):
 
         agg_df = pd.DataFrame()
         day_str  = day_start.strftime("%Y-%m-%d")
-        agg_path = DATA_DIR_BASE / "BTCUSDT" / "futures" / "aggtrades" / f"{day_str}.parquet"
+        agg_path = DATA_DIR_BASE / self.SYMBOL / "futures" / "aggtrades" / f"{day_str}.parquet"
         if agg_path.exists():
             df_agg = read_aggtrades(agg_path)
             agg_df = df_agg.loc[(df_agg['datetime'] >= start_time) & (df_agg['datetime'] < end_time)].copy()

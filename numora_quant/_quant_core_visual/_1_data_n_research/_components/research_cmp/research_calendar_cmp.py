@@ -7,6 +7,7 @@ from typing import Any, List, Dict
 # ==========================================
 # 1. IMPORT GLOBAL STATE
 # ==========================================
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_visual._1_data_n_research._research_states import Research_State
 from .research_chart_opt import Chart_State 
 
@@ -15,6 +16,7 @@ from .research_chart_opt import Chart_State
 # 2. STATE KHUSUS KALENDER (Tanpa rx.Base)
 # ==========================================
 class CalendarViewState(rx.State):
+    coin: str = "BTCUSDT"  # coin aktif (pemilih coin); dibaca ulang tiap halaman Research dibuka
     view_date: datetime.date = datetime.date.today()
     
     view_today: datetime.date = datetime.date.today()
@@ -76,6 +78,7 @@ class CalendarViewState(rx.State):
         Navigator belum disentuh = perilaku lama (bulan dari empat minggu lalu). Tanpa ini label navigator dan
         chart bulanannya bisa menunjuk bulan yang berbeda sesudah pindah halaman.
         """
+        self.coin = coin_store.active()
         if self.view_date == self.view_today:
             return Research_State.set_date()
         return Research_State.set_date(self.date_str)
@@ -213,7 +216,7 @@ class CalendarViewState(rx.State):
 
     @rx.var
     def view_symbol(self) -> str:
-        return f"BTCUSDT - {self.view_date.day} {self.months_list[self.view_date.month - 1]} {self.view_date.year}"
+        return f"{self.coin} - {self.view_date.day} {self.months_list[self.view_date.month - 1]} {self.view_date.year}"
     
     
 

@@ -23,13 +23,25 @@ Halaman ini PENAMPIL. Ia tidak memulai atau menghentikan sesi strategi (paper, t
 order. Yang bisa dilakukannya hanya dua: menulis file `KILL` (tombol darurat), dan memulai atau menghentikan
 proses "Pantau pasar live" (di bawah), yang hanya menampilkan pasar.
 
+## Pemilih coin
+
+Di kanan atas setiap halaman ada pilihan **Coin** dan tombol **Kelola coin**.
+
+| | |
+|---|---|
+| Apa itu | Satu coin aktif untuk seluruh aplikasi, disimpan di `runtime/app/coins.json` |
+| Gunanya | Chart Research, chart Bebas Simulasi, form Backtest, tombol Pantau pasar live, dan tiket order manual (bila tidak ada sesi yang dibuka) memakai coin itu |
+| Cara pakai | Kelola coin, ketik simbol seperti di Binance (misalnya ETHUSDT), Tambah, lalu Pakai. Candle 1 menit futures coin itu diunduh ke parquet sejak bulan di isian "Unduh sejak", halaman dimuat ulang, dan kemajuan unduhan tampil di bawah pemilih. Sesudah tertulis "Selesai", tekan "Muat ulang halaman" |
+| Cara baca | Baris tiap coin menampilkan rentang tanggal candle lokal, jumlah hari, ukuran berkas, dan tick dasar. "perkiraan dari candle" berarti tick belum diperiksa ke Binance |
+| Batasan | Transaksi (aggTrades) untuk Footprint dan Delta VP tidak diunduh otomatis, unduh dari tab Data. Tab Seasonal dan Machine Learning masih BTCUSDT. TPO dan VP memakai baris minimal 1 satuan harga, jadi coin berharga kecil profilnya kasar. Menguji strategi di coin baru menambah hitungan pengujian; tanggal holdout terkunci untuk semua coin. Sesi strategi yang sudah ada tetap memakai simbolnya sendiri |
+
 ## Pantau pasar live (tombol)
 
 Tombol hijau **Pantau pasar live** di sebelah pilihan sesi. Satu klik, tanpa terminal.
 
 | | |
 |---|---|
-| Apa itu | Proses kecil yang menyambung ke data publik Binance (BTCUSDT futures, tanpa API key) dan menulis sesi bernama `pasar`. Halaman langsung memilih sesi itu begitu candle pertamanya masuk |
+| Apa itu | Proses kecil yang menyambung ke data publik Binance (coin aktif dari pemilih coin di kanan atas halaman, pasar futures, tanpa API key; tombolnya menyebut nama coin itu) dan menulis sesi bernama `pasar`. Halaman langsung memilih sesi itu begitu candle pertamanya masuk |
 | Gunanya | Melihat pasar SAAT INI di chart Execution: candle 1 menit yang sedang berjalan, Volume Profile, TPO, volume delta, dan Footprint. Timeframe chart bebas diatur dalam menit di setting chart |
 | Cara baca | Lencana "Berjalan" = data masih masuk. Lencana "Pantau pasar: tanpa strategi, tanpa order" = ini bukan sesi strategi. Kartu akun menampilkan akun tiruan yang tidak pernah dipakai (ekuitas tetap, tanpa posisi); abaikan |
 | Batasan | Tidak ada strategi, posisi, atau order, dan BUKAN pengujian: tidak dicatat di test tracker proyek (catatannya di `runtime/live/pasar/watch_tracker.jsonl`). Riwayat hanya 3 hari terakhir dan diunduh ulang tiap tombol ditekan (beberapa detik). Footprint baru terisi sejak tombol ditekan. Butuh internet ke Binance; bila ditolak atau putus sebelum mulai, alasannya tampil di bawah tombol. Proses berhenti bila tombol **Hentikan pantau** ditekan atau komputer mati; menutup tab browser atau menghentikan `reflex run` TIDAK menghentikannya |

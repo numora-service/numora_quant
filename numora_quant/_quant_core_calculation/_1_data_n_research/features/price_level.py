@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 
+from numora_quant._quant_core_calculation._1_data_n_research.io.coin_store import base_tick as base_tick_of
+
 
 def get_row_size(symbol: str, ticks_per_row: int) -> float:
     base_ticks = {
@@ -10,7 +12,8 @@ def get_row_size(symbol: str, ticks_per_row: int) -> float:
         "SOLUSDT": 0.01
     }
     
-    return base_ticks.get(symbol.upper(), 0.1) * ticks_per_row
+    # Coin di luar daftar: tick dari aturan bursa yang disimpan pemilih coin (`coin_store`)
+    return (base_ticks.get(symbol.upper()) or base_tick_of(symbol, 0.1)) * ticks_per_row
 
 def create_price_bins(df: pd.DataFrame, row_size: float) -> np.ndarray:
     if df.empty: return np.array([])

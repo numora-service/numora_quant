@@ -23,7 +23,7 @@ Saklar **Bebas | Pengujian** ada di atas kendali chart.
 |---|---|---|
 | Isi | Trade arsip satu catatan backtest atau walk-forward di atas candle | Candle saja, tanpa trade |
 | Tanggal | Hanya rentang data yang dipakai catatan itu | Tanggal mana pun yang candlenya sudah diunduh |
-| Simbol | Milik catatan | BTCUSDT futures |
+| Simbol | Milik catatan | Coin aktif dari pemilih coin (kanan atas halaman), pasar futures |
 | Timeframe bawaan | Timeframe catatan | 60 menit |
 | Panah `‹` `›` | Trade sebelumnya dan berikutnya | Geser satu layar ke kiri atau kanan |
 | Tombol Cari | Trade pertama sejak tanggal itu | Layar dimulai dari tanggal itu |

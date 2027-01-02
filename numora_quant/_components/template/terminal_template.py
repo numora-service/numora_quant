@@ -3,6 +3,7 @@ from typing import Callable
 from numora_quant._components.navigation.SideNav_cmp import SideNav_Menu
 from numora_quant._components.navigation.TabNav_cmp import Terminal_Tab
 from ._state import terminal_template_state
+from numora_quant._components.coin.coin_picker import coin_picker
 
 SideMenu        = SideNav_Menu.create 
 
@@ -62,6 +63,8 @@ def terminal_template( page: Callable[[], rx.Component] ) -> rx.components:
                         
                         
                     ),
+                    coin_picker(),  # satu pilihan coin untuk Research, Simulasi, Backtest, dan Execution
+                    grid_template_columns="1fr auto",
                     # rx.text(terminal_template_state.segment_params, color="white"),
                     # height="75px",
                     align="center",
