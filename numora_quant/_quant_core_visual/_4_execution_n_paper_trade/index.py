@@ -7,17 +7,21 @@ strategi, tanpa order). Sesi paper dan testnet dijalankan `scripts/run_live.py` 
 import reflex as rx
 
 from numora_quant._components.template.terminal_template import terminal_template
+from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import trade_flow as tf
+from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp.chart_settings_panel import (
+    _DOCK_STYLE,
+)
 from numora_quant._quant_core_visual._2_strategy._sim_tab import indicator_legend, indicator_picker, indicator_settings
 
 from ._states import (
     CHART_ID,
     FOOTPRINT_VISIBLE_BARS,
+    GENERAL_TABS,
     INDICATOR_NOTE,
-    INDICATOR_TABS,
     TABLE_TABS,
     WATCH_SESSION,
     Execution_State,
@@ -26,6 +30,12 @@ from ._states import (
 S = Execution_State
 BG = "#131722"
 BORDER = "1px solid rgba(255,255,255,0.12)"
+_SPECS = {spec.key: spec for spec in ci.get("session").params}
+_SESSION_LIMIT = (
+    "Profil session dihitung dari candle dasar 1 menit yang disimpan sesi, jadi hanya untuk session yang candle 1 "
+    "menitnya ada; volume tiap candle dibagi rata ke baris harga yang dilewatinya. Session berjalan masih berubah "
+    "sampai tutup. Diperbarui tiap candle 1 menit tutup, bukan tiap detik."
+)
 DEMO_COMMAND = "python scripts/run_live.py --mode demo --strategy random_entry --tf 5 --session demo"
 PAPER_COMMAND = (
     "python scripts/run_live.py --mode paper --strategy donchian_breakout --tf 15 --session coba1 "
@@ -193,9 +203,194 @@ def _zoom_button(icon: str, title: str, script: str) -> rx.Component:
     )
 
 
-def _chart() -> rx.Component:
-    """Kotak chart. Zoom lewat roda mouse (bisa dimatikan di Setting chart) atau tombol di pojok kanan atas."""
+def _toolbar_number(text: str, name: str, placeholder: str, hint: str) -> rx.Component:
+    """Angka bebas di bar atas chart (nilai yang sama dengan kotak di kartu Umum)."""
+    return rx.flex(
+        rx.text(text, size="1", color_scheme="gray"),
+        rx.input(
+            value=getattr(S, name),
+            placeholder=placeholder,
+            aria_label=f"{text} (bar chart)",
+            size="1",
+            width="78px",
+            on_change=lambda v: Execution_State.set_value(name, v),
+        ),
+        align="center",
+        spacing="2",
+        title=hint,
+    )
+
+
+def _chart_toolbar() -> rx.Component:
+    """Bar setting di ATAS chart (permintaan pemilik 2 Jan 2027), susunannya seperti bar di atas chart Simulasi.
+
+    Isinya: tombol Indikator, tombol Indikator profil dengan lencana bagian yang tampil, dan tombol zoom. Baris
+    Setting chart ada tepat di bawahnya (`_chart_settings`). Chart jadi bersih dari tombol.
+    """
     call = f"window.NumoraLive && window.NumoraLive.{{}}('{CHART_ID}'{{}})"
+    return rx.flex(
+        rx.button(
+            rx.icon("chart-line", size=13),
+            "Indikator",
+            size="1",
+            title="Pasang indikator di chart live (daftar yang sama dengan chart Simulasi)",
+            on_click=S.set_picker(True),
+            custom_attrs={"data-numora-live-indicators": "1"},
+        ),
+        settings_bar(),
+        rx.flex(
+            rx.button(
+                rx.icon("brain-circuit", size=13),
+                "Indikator ML",
+                size="1",
+                variant=rx.cond(S.ML_Open, "solid", "soft"),
+                color_scheme=rx.cond(S.ML_Open, "green", "gray"),
+                title="Indikator ML: hasil penelitian ML (perkiraan besar gerak sesi) dan garis batasnya di chart",
+                on_click=S.toggle_ml,
+                custom_attrs={"data-numora-live-ml": "1"},
+            ),
+            rx.cond(S.Show_ML_Bounds, rx.badge("Batas gerak", color_scheme="green", variant="soft", size="1")),
+            align="center",
+            spacing="1",
+        ),
+        rx.flex(
+            _zoom_button("zoom-in", "Perbesar", call.format("zoom", ", 0.7")),
+            _zoom_button("zoom-out", "Perkecil", call.format("zoom", ", 1.4")),
+            _zoom_button("chevrons-right", "Ke candle terakhir", call.format("latest", "")),
+            _zoom_button("maximize-2", "Tampilkan semua", call.format("fit", "")),
+            spacing="1",
+        ),
+        align="center",
+        wrap="wrap",
+        spacing="3",
+        width="100%",
+        custom_attrs={"data-numora-live-toolbar": "1"},
+    )
+
+
+def _bar_switch(text: str, name: str, hint: str) -> rx.Component:
+    """Saklar ringkas di baris Setting chart (`Execution_State.set_flag`). `hint` muncul saat kursor di atasnya."""
+    return rx.flex(
+        rx.switch(
+            checked=getattr(S, name),
+            size="1",
+            aria_label=text,
+            on_change=lambda v: Execution_State.set_flag(name, v),
+        ),
+        rx.text(text, size="1"),
+        align="center",
+        spacing="2",
+        title=hint,
+    )
+
+
+def _chart_settings() -> rx.Component:
+    """Setting chart di ATAS chart (permintaan pemilik 2 Jan 2027): isi kartu "Setting chart" yang dulu di bawah.
+
+    Satu baris yang selalu terlihat: waktu (timeframe bebas dalam menit, jumlah candle), yang ditampilkan, dan
+    zoom roda mouse. Profil, footprint, delta, dan CVD ada di tombol Indikator profil.
+    """
+    return rx.vstack(
+        rx.flex(
+            rx.flex(
+                rx.icon("sliders-horizontal", size=13),
+                rx.text("Setting chart", size="1", weight="bold"),
+                align="center",
+                spacing="2",
+            ),
+            _toolbar_number(
+                "Timeframe (menit)",
+                "Chart_Minutes",
+                "ikut sesi",
+                "Angka bebas mulai 1 menit, mis. 1, 5, 20, 45. Kosong = timeframe sesi.",
+            ),
+            _toolbar_number(
+                "Jumlah candle",
+                "Max_Bars",
+                "500",
+                f"Candle terakhir yang dimuat ke chart, 10 sampai {sv.MAX_BARS_LIMIT}.",
+            ),
+            _bar_switch("Volume", "Show_Volume", "Batang volume di bawah candle."),
+            _bar_switch("Ekuitas", "Show_Equity", "Garis ekuitas akun tiruan di panel bawah."),
+            _bar_switch("Penanda trade", "Show_Markers", "Panah masuk, titik keluar, kotak order ditolak."),
+            _bar_switch(
+                "Garis posisi",
+                "Show_Lines",
+                "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label "
+                "PnL.",
+            ),
+            _bar_switch(
+                "Hitung mundur candle",
+                "Show_Countdown",
+                "Sisa waktu sampai candle berjalan tutup, di bawah label harga terakhir. Mengikuti timeframe chart.",
+            ),
+            _bar_switch(
+                "Zoom roda mouse",
+                "Wheel_Zoom",
+                "Menyala: roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView. Dimatikan: "
+                "roda mouse menggulir halaman. Geser chart dengan menyeret. Waktu di chart WITA.",
+            ),
+            align="center",
+            wrap="wrap",
+            spacing="4",
+            width="100%",
+        ),
+        rx.cond(S.Chart_Note != "", _note(S.Chart_Note)),
+        spacing="1",
+        width="100%",
+        padding="6px 10px",
+        background=BG,
+        border=BORDER,
+        border_radius="10px",
+        custom_attrs={"data-numora-live-chart-settings": "1"},
+    )
+
+
+def _ml_panel() -> rx.Component:
+    """Panel Indikator ML (tombol di bar atas chart): hasil penelitian ML untuk sesi berjalan dan saklar garisnya.
+
+    Terpisah dari Indikator profil (permintaan pemilik 2 Jan 2027). Hanya dirender saat terbuka.
+    """
+    return rx.cond(
+        S.ML_Open,
+        rx.vstack(
+            rx.flex(
+                rx.icon("brain-circuit", size=14),
+                rx.text("Indikator ML", size="2", weight="bold"),
+                rx.text(
+                    "hasil penelitian ML: perkiraan BESAR gerak sesi, bukan arah harga dan bukan sinyal",
+                    size="1",
+                    color_scheme="gray",
+                ),
+                rx.spacer(),
+                rx.icon_button(
+                    rx.icon("x", size=14), size="1", variant="ghost", title="Tutup Indikator ML", on_click=S.toggle_ml
+                ),
+                align="center",
+                spacing="2",
+                width="100%",
+            ),
+            rx.box(_ml_tab(), width="100%", max_width="560px"),
+            spacing="2",
+            width="100%",
+            padding="8px 10px",
+            background=BG,
+            border=BORDER,
+            border_radius="10px",
+            id="numora-live-ml-panel",
+        ),
+    )
+
+
+def _chart() -> rx.Component:
+    """Bar setting di atas, lalu kotak chart. Zoom lewat roda mouse (saklarnya di bar) atau tombol zoom di bar."""
+    return rx.vstack(
+        _chart_toolbar(), _chart_settings(), _ml_panel(), _chart_box(), spacing="2", width="100%", align="stretch"
+    )
+
+
+def _chart_box() -> rx.Component:
+    """Kotak chart: hanya candle, keterangan, dan legenda indikator; semua tombol ada di bar di atasnya."""
     return rx.box(
         rx.box(id=CHART_ID, width="100%", height="100%"),
         rx.text(
@@ -214,7 +409,7 @@ def _chart() -> rx.Component:
             size="1",
             color_scheme="gray",
             position="absolute",
-            top="50px",
+            top="24px",
             left="10px",
             z_index="3",
             pointer_events="none",
@@ -225,39 +420,18 @@ def _chart() -> rx.Component:
             size="1",
             color_scheme="gray",
             position="absolute",
-            top="66px",
+            top="40px",
             left="10px",
             z_index="3",
             pointer_events="none",
             style={"font_variant_numeric": "tabular-nums"},
-        ),
-        rx.flex(
-            _zoom_button("zoom-in", "Perbesar", call.format("zoom", ", 0.7")),
-            _zoom_button("zoom-out", "Perkecil", call.format("zoom", ", 1.4")),
-            _zoom_button("chevrons-right", "Ke candle terakhir", call.format("latest", "")),
-            _zoom_button("maximize-2", "Tampilkan semua", call.format("fit", "")),
-            rx.button(
-                rx.icon("chart-line", size=13),
-                "Indikator",
-                size="1",
-                variant="soft",
-                color_scheme="gray",
-                title="Pasang indikator di chart live (daftar yang sama dengan chart Simulasi)",
-                on_click=S.set_picker(True),
-                custom_attrs={"data-numora-live-indicators": "1"},
-            ),
-            spacing="1",
-            position="absolute",
-            top="26px",
-            left="10px",
-            z_index="3",
         ),
         # Legenda indikator terpasang, di bawah keterangan profil dan footprint.
         rx.vstack(
             indicator_legend(S, CHART_ID),
             rx.cond(S.Indicator_Error != "", rx.text(S.Indicator_Error, size="1", color_scheme="orange")),
             position="absolute",
-            top="84px",
+            top="58px",
             left="10px",
             max_width="calc(100% - 90px)",
             z_index="3",
@@ -396,73 +570,305 @@ def _risk_card() -> rx.Component:
     )
 
 
-def _switch(text: str, name: str, hint: str) -> rx.Component:
+def _line(text: str, control: rx.Component, hint: str = "", title: str = "") -> rx.Component:
+    """Satu baris dock: nama dan keterangan pendek di kiri, saklar atau kotak angka di kanan."""
     return rx.flex(
-        rx.text(text, size="1", title=hint),
-        rx.switch(checked=getattr(S, name), size="1", on_change=lambda v: Execution_State.set_flag(name, v)),
+        rx.vstack(
+            rx.text(text, size="2", weight="medium"),
+            rx.text(hint, size="1", color_scheme="gray") if hint else rx.fragment(),
+            spacing="0",
+            min_width="0",
+        ),
+        control,
         justify="between",
         align="center",
         width="100%",
+        spacing="3",
+        title=title,
     )
 
 
-def _number(text: str, name: str, placeholder: str, hint: str) -> rx.Component:
-    return rx.flex(
-        rx.text(text, size="1", title=hint),
+def _switch(text: str, name: str, hint: str, short: str = "") -> rx.Component:
+    """Saklar tampilan halaman (`Execution_State.set_flag`). `hint` muncul saat kursor di atas baris."""
+    return _line(
+        text,
+        rx.switch(
+            checked=getattr(S, name),
+            size="1",
+            aria_label=text,
+            on_change=lambda v: Execution_State.set_flag(name, v),
+        ),
+        short,
+        hint,
+    )
+
+
+def _number(text: str, name: str, placeholder: str, hint: str, short: str = "") -> rx.Component:
+    """Angka bebas halaman (`Execution_State.set_value`)."""
+    return _line(
+        text,
         rx.input(
             value=getattr(S, name),
             placeholder=placeholder,
+            aria_label=text,
             size="1",
-            width="88px",
+            width="84px",
             on_change=lambda v: Execution_State.set_value(name, v),
         ),
-        justify="between",
-        align="center",
-        width="100%",
+        short,
+        hint,
     )
 
 
-def _settings_card() -> rx.Component:
-    return _card(
-        "Setting chart",
-        "settings-2",
-        _section("Waktu"),
+def _session_switch(text: str, key: str, hint: str = "") -> rx.Component:
+    """Saklar satu pilihan profil session (indikator `session`). Berlaku seketika."""
+    return _line(
+        text,
+        rx.switch(
+            checked=S.Profile[key] == "1",
+            size="1",
+            aria_label=f"{text} ({_SPECS[key].label})",
+            on_change=lambda v: Execution_State.set_profile_switch(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
+def _session_choice(text: str, key: str, hint: str = "") -> rx.Component:
+    """Pilihan dua keadaan untuk satu saklar profil session (teks dan artinya sama dengan dock chart Simulasi)."""
+    labels = ci.SESSION_CHOICES[key]
+    return _line(
+        text,
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in labels],
+            value=rx.cond(S.Profile[key] == "1", labels[1], labels[0]),
+            size="1",
+            on_change=lambda v: Execution_State.set_profile_choice(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
+def _session_number(text: str, key: str, hint: str = "") -> rx.Component:
+    """Angka profil session, diterapkan saat kotaknya ditinggalkan. `key` kotak memuat nilainya supaya ikut berganti."""
+    return _line(
+        text,
+        rx.input(
+            default_value=S.Profile[key],
+            key=key + "_" + S.Profile[key] + "_" + S.Profile_Rev.to_string(),
+            aria_label=_SPECS[key].label,
+            size="1",
+            width="84px",
+            on_blur=lambda v: Execution_State.set_profile_number(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
+def _dock_card(title: str, icon: str, *children: rx.Component) -> rx.Component:
+    """Satu kartu dock; isinya menggulir sendiri (ukuran dan warna sama dengan kartu Setting chart Simulasi)."""
+    return rx.box(
+        rx.flex(
+            rx.icon(icon, size=14),
+            rx.text(title, size="2", weight="bold"),
+            align="center",
+            spacing="2",
+            padding="8px 10px",
+            border_bottom=BORDER,
+            flex_shrink="0",
+        ),
+        rx.box(
+            rx.vstack(*children, spacing="2", width="100%", align="stretch"),
+            flex="1",
+            min_height="0",
+            overflow_y="auto",
+            padding="8px 12px 12px 10px",
+            overscroll_behavior="contain",
+        ),
+        display="flex",
+        flex_direction="column",
+        height="100%",
+        flex="1 0 214px",
+        max_width="340px",
+        background="rgba(19, 23, 34, 0.82)",
+        border=BORDER,
+        border_radius="10px",
+    )
+
+
+def settings_bar() -> rx.Component:
+    """Tombol pembuka dock dan lencana bagian yang sedang tampil (seperti tombol Setting chart Simulasi)."""
+    return rx.flex(
+        rx.button(
+            rx.icon("settings-2", size=13),
+            "Indikator profil",
+            size="1",
+            variant=rx.cond(S.Dock_Open, "solid", "soft"),
+            color_scheme=rx.cond(S.Dock_Open, "green", "gray"),
+            title="Indikator profil chart live: Footprint, TPO, Volume Profile, Volume Delta, CVD, umum, dan simpan",
+            on_click=S.toggle_dock,
+            custom_attrs={"data-numora-live-settings": "1"},
+        ),
+        rx.foreach(S.Badges, lambda text: rx.badge(text, color_scheme="green", variant="soft", size="1")),
+        align="center",
+        spacing="1",
+    )
+
+
+def _footprint_card() -> rx.Component:
+    return _dock_card(
+        "Footprint",
+        "columns-2",
+        _section("Tampil"),
+        _switch(
+            "Show Segment",
+            "Show_Footprint",
+            "Isi tiap candle per baris harga: jual agresif di kiri, beli agresif di kanan. Dari tiap transaksi.",
+            "Di tiap candle",
+        ),
+        _session_switch("Show Session", "fp_session", "Tabel di kanan session"),
+        _section("Visual"),
+        _session_choice("Gaya", "fp_dynamic", "Segment dan session"),
+        _note(ci.FP_STYLE_NOTE),
+        _section("Tick per baris"),
         _number(
-            "Timeframe chart (menit)",
-            "Chart_Minutes",
-            "ikut sesi",
-            "Angka bebas mulai 1 menit, mis. 1, 5, 20, 45. Kosong = timeframe sesi.",
+            "Segment",
+            "FP_Ticks",
+            str(tf.DEFAULT_TICKS_PER_ROW),
+            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 100 = 10 USDT, minimal 10).",
+            "Baris tiap candle",
         ),
+        _session_number("Session", "fp_session_ticks", "Baris tabel session"),
+        _section("Imbalance"),
         _number(
-            "Jumlah candle", "Max_Bars", "500", f"Candle terakhir yang dimuat ke chart, 10 sampai {sv.MAX_BARS_LIMIT}."
+            "Banding",
+            "FP_Ratio",
+            f"{tf.DEFAULT_RATIO:g}",
+            "Angka bebas minimal 1. 3 = satu sisi minimal 3 kali sisi lawannya di baris sebelah (diagonal).",
+            "Segment; 3 = tiga kali lipat",
         ),
-        _section("Yang ditampilkan"),
-        _switch("Volume", "Show_Volume", "Batang volume di bawah candle."),
-        _switch("Ekuitas", "Show_Equity", "Garis ekuitas akun tiruan di panel bawah."),
-        _switch("Penanda trade", "Show_Markers", "Panah masuk, titik keluar, kotak order ditolak."),
-        _switch(
-            "Garis posisi",
-            "Show_Lines",
-            "Garis harga masuk, stop, dan take profit posisi terbuka, berikut area merah dan hijau serta label PnL.",
-        ),
-        _switch(
-            "Hitung mundur candle",
-            "Show_Countdown",
-            "Sisa waktu sampai candle berjalan tutup, di bawah label harga terakhir. Mengikuti timeframe chart.",
-        ),
-        _section("Cara pakai"),
-        _switch(
-            "Zoom roda mouse",
-            "Wheel_Zoom",
-            "Roda mouse di atas chart melebarkan dan menyempitkan candle. Dimatikan: roda mouse menggulir halaman.",
-        ),
+        _session_number("Threshold session (%)", "imb_pct", "300 = tiga kali lipat"),
+        _section("Cara baca"),
         _note(
-            "Zoom roda mouse menyala: gulir roda mouse di atas chart untuk melebarkan atau menyempitkan candle, "
-            "seperti TradingView; halaman tetap bisa digulir saat kursor di luar chart. Dimatikan: roda mouse "
-            "selalu menggulir halaman. Geser chart dengan menyeret; zoom juga bisa dengan tombol + dan - di "
-            "pojok chart atau dengan menyeret sumbu waktu. Waktu di chart WITA."
+            "Kiri merah = jual agresif, kanan hijau = beli agresif; makin pekat makin besar volumenya dibanding sel "
+            "terbesar di candle itu. Kotak kuning = baris bervolume terbesar (POC candle). Garis terang di tepi sel "
+            "dan angka tebal = imbalance. Saat Footprint dinyalakan chart ditinggikan dan menampilkan "
+            f"{FOOTPRINT_VISIBLE_BARS} candle terakhir supaya selnya terbaca. Angka muncul bila selnya cukup besar; "
+            "bila belum, baris Footprint di pojok kiri atas chart menyebut angka Tick per baris yang perlu diisi."
         ),
-        rx.cond(S.Chart_Note != "", _note(S.Chart_Note)),
+        _section("Batasan"),
+        _note(
+            "Show Segment dihitung dari stream transaksi, jadi hanya terisi selama proses sesi hidup. Show Session "
+            "(tabel Bear | Bull seluruh session, sama dengan chart Simulasi) di chart live dihitung dari candle 1 "
+            "menit: Bear dan Bull = arah candle 1 menit, jadi angkanya perkiraan, bukan jual dan beli agresif dari "
+            "tiap transaksi. Footprint segment dari candle 1 menit dan zona imbalance hanya ada di chart Simulasi."
+        ),
+        rx.cond(S.Show_Footprint & (S.Footprint_Note != ""), _note(S.Footprint_Note)),
+    )
+
+
+def _tpo_card() -> rx.Component:
+    return _dock_card(
+        "TPO",
+        "layers",
+        _section("Tampil"),
+        _session_switch("Show Session", "tpo", "Di sisi kanan session"),
+        _session_switch("Developing", "dev_tpo", "POC, VAH, VAL berjalan"),
+        _session_switch("Median", "median", "(High - Low) / 2 + Low"),
+        _session_switch("Developing Median", "dev_median", "Median berjalan"),
+        _section("Tick per baris"),
+        _session_number("Session", "tpo_ticks", "Boleh beda dari VP"),
+        _section("Cara baca"),
+        _note(
+            "Berapa blok 30 menit yang menyentuh tiap baris harga. Batang terpanjang = POC (harga paling lama "
+            "dikunjungi); yang lebih pekat = value area. Garis developing = garis berundak berisi nilai yang sudah "
+            "terbentuk sampai tiap candle ditutup: lama datar = level bertahan, melompat = nilai pindah."
+        ),
+        _section("Batasan"),
+        _note(_SESSION_LIMIT),
+    )
+
+
+def _volume_card() -> rx.Component:
+    return _dock_card(
+        "Volume Profile",
+        "bar-chart-horizontal",
+        _section("Tampil"),
+        _session_switch("Show Session", "vp", "Batang ke kanan"),
+        _session_switch("Developing", "dev_vp", "POC, VAH, VAL berjalan"),
+        _session_switch("Developing Bull", "dev_vp_bull", "Dari volume sisi Bull saja"),
+        _session_switch("Developing Bear", "dev_vp_bear", "Dari volume sisi Bear saja"),
+        _section("Tick per baris"),
+        _session_number("Session", "ticks_per_row", "Dipakai juga oleh Delta"),
+        _section("Cara baca"),
+        _note(
+            "Volume di tiap baris harga selama satu session. Kuning = POC (harga paling ramai), hijau tua = value "
+            "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda."
+        ),
+        _note(ci.DEV_SIDE_NOTE + " Di chart live sisi Bull dan Bear = arah candle 1 menit."),
+        _section("Batasan"),
+        _note(_SESSION_LIMIT),
+    )
+
+
+def _delta_card() -> rx.Component:
+    return _dock_card(
+        "Volume Delta",
+        "diff",
+        _section("Tampil"),
+        _session_switch("Show Session", "delta", "Batang ke kiri"),
+        _switch(
+            "Panel per candle",
+            "Show_Delta",
+            "Beli agresif dikurangi jual agresif per candle, di panel sendiri.",
+            "Batang di panel bawah",
+        ),
+        _section("Tick per baris"),
+        _note("Delta session mengikuti tick Volume Profile, supaya batang delta dan volume sebaris."),
+        _section("Cara baca"),
+        _note(
+            "Show Session: volume sisi Bull dikurangi sisi Bear di tiap baris harga; hijau = Bull lebih besar, merah "
+            "= Bear lebih besar. Di chart live sisi Bull dan Bear mengikuti arah candle 1 menit. Panel per candle: "
+            "batang di atas nol = pembeli lebih agresif di candle itu, dari angka taker buy candle Binance."
+        ),
+    )
+
+
+def _cvd_card() -> rx.Component:
+    about = ci.get("cvd")
+    return _dock_card(
+        "CVD",
+        "activity",
+        _section("Tampil"),
+        _line(
+            "Tampilkan CVD",
+            rx.switch(
+                checked=S.Cvd_On,
+                size="1",
+                aria_label="Tampilkan CVD",
+                on_change=lambda v: Execution_State.set_cvd(v),
+            ),
+            "Candle di panel bawah",
+        ),
+        _line(
+            "Reset per session",
+            rx.switch(
+                checked=S.Cvd_Reset,
+                size="1",
+                aria_label="Reset per session",
+                on_change=lambda v: Execution_State.set_cvd_reset(v),
+            ),
+            "Nol tiap 08.00 WITA",
+        ),
+        _section("Kegunaan"),
+        _note(about.use),
+        _section("Cara baca"),
+        _note(about.read),
+        _section("Batasan"),
+        _note(about.limits),
     )
 
 
@@ -478,31 +884,8 @@ def _ml_status_badge() -> rx.Component:
     )
 
 
-def _indicator_card() -> rx.Component:
-    profiles_tab = rx.vstack(
-        _section("Profil harian"),
-        _switch("Volume Profile", "Show_VP", "Batang mendatar: volume yang terjadi di tiap baris harga, per hari."),
-        _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga."),
-        _switch("Garis POC, VAH, VAL", "Show_Levels", "Garis level profil yang sedang ditampilkan."),
-        _number(
-            "Tick per baris",
-            "Profile_Ticks",
-            str(lp.DEFAULT_TICKS_PER_ROW),
-            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 200 = 20 USDT).",
-        ),
-        _number("Value area (%)", "VA_Percent", str(lp.DEFAULT_VA_PERCENT), "Angka bebas 1 sampai 100. Bawaan 70."),
-        _section("Cara baca singkat"),
-        _note(
-            "Satu profil = satu hari (mulai 08.00 WITA), menempel di tepi kiri harinya. Oranye = TPO, hijau dan "
-            "merah = Volume Profile (candle naik dan turun). Baris paling pekat = POC, agak pekat = value area. "
-            "Penjelasan lengkap ada di kartu paling bawah."
-        ),
-        rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
-        spacing="2",
-        width="100%",
-        align="stretch",
-    )
-    ml_tab = rx.vstack(
+def _ml_tab() -> rx.Component:
+    return rx.vstack(
         rx.flex(
             rx.text("Prediksi volatilitas sesi ini", size="1", weight="bold", color_scheme="green"),
             _ml_status_badge(),
@@ -555,53 +938,218 @@ def _indicator_card() -> rx.Component:
         width="100%",
         align="stretch",
     )
-    return _card(
-        "Indikator chart",
-        "chart-bar-big",
-        rx.segmented_control.root(
-            *[rx.segmented_control.item(name, value=name) for name in INDICATOR_TABS],
-            value=S.Indicator_Tab,
-            size="1",
-            on_change=lambda v: Execution_State.set_indicator_tab(v),
+
+
+def _general_card() -> rx.Component:
+    level_tab = rx.vstack(
+        _section("Tata letak profil"),
+        _session_choice("Profil", "gap", "Di atas candle atau di ruang sendiri"),
+        _session_number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        _note(ci.LAYOUT_NOTE),
+        _section("Open session"),
+        _session_switch("Garis open session", "open_line", "Putus-putus di harga buka session"),
+        _note(
+            "Kegunaan: melihat sekilas apakah harga sekarang di atas atau di bawah harga buka session (08.00 WITA). "
+            "Cara baca: hijau = harga penutupan session itu (session berjalan: harga saat ini) di atas atau sama "
+            "dengan harga bukanya, merah = di bawahnya; warnanya ikut berganti saat harga melewati garis. Batasan: "
+            "session yang awalnya tidak ada di data chart tidak digambar. Hanya penanda, bukan sinyal yang teruji."
         ),
-        rx.match(S.Indicator_Tab, (INDICATOR_TABS[1], ml_tab), profiles_tab),
+        _section("Level profil session"),
+        _session_switch("Garis POC, VAH, VAL", "levels", "Untuk VP dan TPO session"),
+        _session_number("Value area (%)", "va_percent", "Bawaan 70"),
+        _section("Catatan"),
+        _note("Angka diterapkan saat kotaknya ditinggalkan (Tab atau klik di luar)."),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+    daily_tab = rx.vstack(
+        _section("Profil harian (ringkas)"),
+        _switch(
+            "Volume Profile",
+            "Show_VP",
+            "Batang mendatar: volume yang terjadi di tiap baris harga, per hari.",
+            "Menempel di kiri hari",
+        ),
+        _switch("TPO", "Show_TPO", "Batang mendatar: berapa blok 30 menit yang menyentuh tiap baris harga.", "Oranye"),
+        _switch("Garis POC, VAH, VAL", "Show_Levels", "Garis level profil yang sedang ditampilkan."),
+        _number(
+            "Tick per baris",
+            "Profile_Ticks",
+            str(lp.DEFAULT_TICKS_PER_ROW),
+            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 200 = 20 USDT).",
+        ),
+        _number("Value area (%)", "VA_Percent", str(lp.DEFAULT_VA_PERCENT), "Angka bebas 1 sampai 100. Bawaan 70."),
+        _section("Cara baca"),
+        _note(
+            "Profil bawaan halaman ini: satu profil = satu hari (mulai 08.00 WITA), menempel di tepi kiri harinya. "
+            "Oranye = TPO, hijau dan merah = Volume Profile (candle naik dan turun). Baris paling pekat = POC, agak "
+            "pekat = value area. Profil dengan tata letak tab Research diatur di kartu TPO, Volume Profile, dan "
+            "Volume Delta; matikan profil harian ini bila keduanya bertumpuk."
+        ),
+        rx.cond(S.Profile_Note != "", _note(S.Profile_Note)),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+    return _dock_card(
+        "Umum",
+        "sliders-horizontal",
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in GENERAL_TABS],
+            value=S.General_Tab,
+            size="1",
+            width="100%",
+            on_change=lambda v: Execution_State.set_general_tab(v),
+        ),
+        rx.match(
+            S.General_Tab,
+            (GENERAL_TABS[1], daily_tab),
+            (GENERAL_TABS[2], _save_tab()),
+            level_tab,
+        ),
     )
 
 
-def _flow_card() -> rx.Component:
-    return _card(
-        "Order flow",
-        "arrow-left-right",
-        _section("Per candle"),
-        _switch("Volume delta", "Show_Delta", "Beli agresif dikurangi jual agresif per candle, di panel sendiri."),
-        _switch(
-            "Footprint",
-            "Show_Footprint",
-            "Isi tiap candle per baris harga: jual agresif di kiri, beli agresif di kanan. Dari tiap transaksi.",
+def _set_chip(name) -> rx.Component:
+    return rx.flex(
+        rx.button(name, size="1", variant="soft", title="Muat setting ini", on_click=S.load_set(name)),
+        rx.icon_button(
+            rx.icon("x", size=12),
+            size="1",
+            variant="ghost",
+            color_scheme="gray",
+            title="Hapus setting ini",
+            on_click=S.delete_set(name),
         ),
-        _section("Setting Footprint"),
-        _number(
-            "Tick per baris",
-            "FP_Ticks",
-            str(tf.DEFAULT_TICKS_PER_ROW),
-            "Angka bebas. Tinggi satu baris harga = tick dasar x angka ini (BTCUSDT: 100 = 10 USDT, minimal 10).",
+        align="center",
+        spacing="1",
+        flex_shrink="0",
+    )
+
+
+def _save_tab() -> rx.Component:
+    """Sub-tab Simpan kartu Umum: pola yang sama dengan Simpan di tab Research dan Simulasi, ditambah simpanan bernama.
+
+    Simpan otomatis + Simpan + Reset menyimpan di browser; simpanan bernama ditulis ke `runtime/settings/`.
+    """
+    return rx.vstack(
+        _section("Simpan"),
+        _line(
+            "Simpan otomatis",
+            rx.switch(
+                checked=S.Auto_Save == "True",
+                size="1",
+                aria_label="Simpan otomatis",
+                on_change=lambda v: Execution_State.set_auto_save(v),
+            ),
+            "Tiap perubahan langsung disimpan",
         ),
-        _number(
-            "Imbalance (banding)",
-            "FP_Ratio",
-            f"{tf.DEFAULT_RATIO:g}",
-            "Angka bebas minimal 1. 3 = satu sisi minimal 3 kali sisi lawannya di baris sebelah (diagonal).",
+        rx.flex(
+            rx.button(rx.icon("save", size=14), "Simpan", size="1", variant="soft", on_click=S.save_chart),
+            rx.button(
+                rx.icon("rotate-ccw", size=14),
+                "Reset",
+                size="1",
+                variant="outline",
+                color_scheme="gray",
+                title="Kembalikan semua isi dock ke bawaan. Indikator dari tombol Indikator tidak dihapus.",
+                on_click=S.reset_chart,
+            ),
+            spacing="2",
         ),
-        _section("Cara baca singkat"),
+        rx.cond(S.Save_Notice != "", rx.text(S.Save_Notice, size="1", color_scheme="green")),
         _note(
-            "Delta di atas nol = pembeli lebih agresif. Footprint: kiri merah = jual agresif, kanan hijau = beli "
-            "agresif; makin pekat makin besar volumenya dibanding sel terbesar di candle itu. Kotak kuning = baris "
-            "bervolume terbesar (POC candle). Garis terang di tepi sel dan angka tebal = imbalance. Saat "
-            f"Footprint dinyalakan chart ditinggikan dan menampilkan {FOOTPRINT_VISIBLE_BARS} candle terakhir "
-            "supaya selnya terbaca. Angka muncul bila selnya cukup besar; bila belum, baris Footprint di pojok "
-            "kiri atas chart menyebut angka Tick per baris yang perlu diisi."
+            "Disimpan di browser ini, seperti di tab Research dan Simulasi: semua saklar dan angka di dock ini berikut "
+            "indikator yang terpasang. Saat halaman dibuka lagi, simpanan terakhir dipakai."
         ),
-        rx.cond(S.Show_Footprint & (S.Footprint_Note != ""), _note(S.Footprint_Note)),
+        _section("Simpanan bernama"),
+        rx.flex(
+            rx.input(
+                value=S.Set_Name,
+                placeholder="Nama simpanan",
+                aria_label="Nama simpanan chart live",
+                size="1",
+                width="100%",
+                on_change=lambda v: S.set_set_name(v),
+            ),
+            rx.button(
+                rx.icon("save", size=13),
+                "Simpan",
+                size="1",
+                title="Simpan semua isi dock dan indikator terpasang dengan nama ini",
+                on_click=S.save_set,
+                flex_shrink="0",
+            ),
+            spacing="2",
+            width="100%",
+        ),
+        rx.cond(
+            S.Sets.length() > 0,
+            rx.flex(rx.foreach(S.Sets, _set_chip), wrap="wrap", spacing="2", width="100%"),
+            _note("Belum ada simpanan bernama."),
+        ),
+        rx.cond(S.Set_Notice != "", rx.text(S.Set_Notice, size="1", color_scheme="green")),
+        rx.cond(S.Set_Error != "", rx.text(S.Set_Error, size="1", color_scheme="orange")),
+        _note(
+            "Untuk beberapa susunan berbeda (mis. 'scalping' dan 'harian'): ketik nama lalu Simpan. Klik namanya "
+            "untuk memuat, tanda x untuk menghapus. Disimpan di komputer ini (folder runtime/settings), jadi tetap "
+            "ada walau browser diganti."
+        ),
+        spacing="2",
+        width="100%",
+        align="stretch",
+        custom_attrs={"data-numora-live-sets": "1"},
+    )
+
+
+def settings_dock() -> rx.Component:
+    """Dock kaca di tepi bawah layar, enam kartu seperti Setting chart Simulasi. Hanya dirender saat terbuka."""
+    return rx.cond(
+        S.Dock_Open,
+        rx.box(
+            rx.flex(
+                rx.text("Indikator profil chart live", size="3", weight="bold"),
+                rx.text("hanya tampilan: tidak ada order dan bukan pengujian", size="1", color_scheme="gray"),
+                rx.spacer(),
+                rx.cond(S.Profile_Error != "", rx.text(S.Profile_Error, size="1", color_scheme="orange")),
+                rx.cond(S.Save_Notice != "", rx.text(S.Save_Notice, size="1", color_scheme="green")),
+                rx.button(
+                    rx.icon("save", size=13),
+                    "Simpan",
+                    size="1",
+                    variant="soft",
+                    title="Simpan isi dock dan indikator terpasang di browser. Simpan otomatis, Reset, dan simpanan "
+                    "bernama ada di kartu Umum, sub-tab Simpan.",
+                    on_click=S.save_chart,
+                ),
+                rx.icon_button(
+                    rx.icon("x", size=14), size="1", variant="ghost", title="Tutup setting", on_click=S.toggle_dock
+                ),
+                align="center",
+                spacing="2",
+                width="100%",
+                flex_shrink="0",
+            ),
+            rx.flex(
+                _footprint_card(),
+                _tpo_card(),
+                _volume_card(),
+                _delta_card(),
+                _cvd_card(),
+                _general_card(),
+                direction="row",
+                gap="8px",
+                flex="1",
+                min_height="0",
+                width="100%",
+                overflow_x="auto",
+                overflow_y="hidden",
+                align="stretch",
+            ),
+            id="numora-live-settings-dock",
+            **_DOCK_STYLE,
+        ),
     )
 
 
@@ -860,14 +1408,11 @@ def index() -> rx.Component:
         rx.cond(
             S.Has_View,
             rx.vstack(
-                # Kisi 3 kolom: enam kartu menjadi dua baris berisi tiga, sama lebar (layar sempit: 2 lalu 1 kolom).
+                # Kisi 3 kolom sama lebar (layar sempit: 2 lalu 1 kolom). Setting chart ada di dock (tombol Setting).
                 rx.box(
                     _session_card(),
                     _account_card(),
                     _risk_card(),
-                    _settings_card(),
-                    _indicator_card(),
-                    _flow_card(),
                     display="grid",
                     grid_template_columns=rx.breakpoints(
                         initial="minmax(0, 1fr)", sm="repeat(2, minmax(0, 1fr))", lg="repeat(3, minmax(0, 1fr))"
@@ -881,6 +1426,7 @@ def index() -> rx.Component:
             ),
         ),
         _usage(),
+        settings_dock(),
         spacing="3",
         width="100%",
         padding="4px 16px 32px 0",

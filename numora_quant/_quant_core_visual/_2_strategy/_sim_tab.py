@@ -40,8 +40,9 @@ DRILL_GUIDE = (
     "Cara pakai: pilih satu tanggal di navigator tanggal (tanggal pertama yang diklik dipakai), atau tekan Session "
     "trade ini. Panel per jam menggambar session itu, satu candle per timeframe panel. Klik nomor blok untuk membuka "
     "blok itu di panel per menit; boleh banyak dan boleh tidak berurutan. Indikator dan setting profil (tombol "
-    "Setting: Footprint, TPO, Volume Profile, Delta, CVD) sama dengan chart utama, kecuali garis strategi dan profil "
-    "rentang seretan yang hanya ada di chart utama. Timeframe kedua panel diisi di kartu Umum panel Setting."
+    "Indikator profil: Footprint, TPO, Volume Profile, Delta, CVD) sama dengan chart utama, kecuali garis strategi "
+    "dan profil rentang seretan yang hanya ada di chart utama. Timeframe kedua panel diisi di kartu Umum panel "
+    "Indikator profil."
 )
 NUMBERS = {"font_variant_numeric": "tabular-nums"}
 LEGEND_TEXT = {"text_shadow": "0 0 3px #131722, 0 0 3px #131722", **NUMBERS}
@@ -678,8 +679,9 @@ def _usage_card() -> rx.Component:
             "dasar kotaknya untuk memindahkan."
         ),
         _note(
-            "Tombol Setting membuka panel enam kartu seperti di tab Research: Footprint, TPO, Volume Profile, Volume "
-            "Delta (semuanya untuk profil tiap session di layar), CVD, dan Umum. Saklar berlaku seketika; angka "
+            "Tombol Indikator profil membuka panel enam kartu seperti di tab Research: Footprint, TPO, Volume "
+            "Profile, Volume Delta (semuanya untuk profil tiap session di layar), CVD, dan Umum. Saklar berlaku "
+            "seketika; angka "
             "berlaku saat kotaknya ditinggalkan. Setting profil disimpan di browser lewat tombol Simpan di kartu "
             "Umum. Indikator lain (EMA, RSI, CVD, skrip) bisa disimpan dengan nama di kartu Umum, lalu dimuat lagi "
             "dengan mengeklik namanya."

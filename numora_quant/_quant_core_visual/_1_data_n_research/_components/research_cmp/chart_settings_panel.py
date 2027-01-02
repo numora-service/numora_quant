@@ -25,7 +25,7 @@ def settings_bar(State, prefix: str, label: str = "") -> rx.Component:
 
     return rx.flex(
         rx.button(
-            rx.icon("settings-2", size=14), f"Setting {label}" if label else "Setting",
+            rx.icon("settings-2", size=14), f"Indikator profil {label}" if label else "Indikator profil",
             size="2", variant=rx.cond(State.Settings_Open == prefix, "solid", "surface"),
             on_click=State.toggle_Settings(prefix),
         ),
@@ -270,7 +270,7 @@ def _panel(State, prefix: str) -> rx.Component:
 
     return rx.box(
         rx.flex(
-            rx.text(f"Setting {_TITLES[prefix]}", size="3", weight="bold"),
+            rx.text(f"Indikator profil {_TITLES[prefix]}", size="3", weight="bold"),
             rx.spacer(),
             *[rx.button(t.replace("chart ", "").capitalize(), size="1", variant="solid") if p == prefix else
               rx.button(t.replace("chart ", "").capitalize(), size="1", variant="soft", on_click=State.toggle_Settings(p))

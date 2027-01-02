@@ -3069,6 +3069,106 @@ HTTP 451) dan di Mac pemilik.
 
 Tidak ada pengujian strategi baru (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
 
+## Indikator profil, CVD candle, garis open session, simpan di chart live (2 Jan 2027 dini hari)
+
+Permintaan pemilik (2 Jan 2027 01.13 sampai 01.34 WITA): setting chart live dibuat seperti Simulasi, CVD berupa
+candle (juga di Simulasi), garis open session, setting bisa disimpan, tombol "Setting" diganti nama menjadi
+"Indikator profil" di Research, Simulasi, dan live, baris Setting chart di atas chart, kartu Indikator chart dan
+Order flow dihapus, volatilitas ML menjadi "Indikator ML". Pekerjaan ini hanya tampilan: tidak ada pengujian
+strategi (hitungan tetap 2.646), holdout tidak dibuka, tidak ada order, tidak ada API key.
+
+### Yang dikerjakan
+
+- `chart_indicators.cvd_candles`: OHLC CVD per candle chart. Buka = CVD sebelum candle, tutup = CVD sesudahnya
+  (sama dengan garis lama), tinggi dan rendah dari jalur delta candle 1 menit bila lengkap; bila tidak lengkap
+  sumbu tidak dikarang.
+- `sim_view.session_opens` dan saklar `open_line` di indikator profil session (bawaan mati): garis putus-putus di
+  harga buka tiap session. Warna dihitung chart dari penutupan: hijau bila di atas atau sama dengan buka, merah
+  bila di bawahnya. Profil session yang semua bagiannya mati tidak dihitung, jadi garis ini tidak butuh profil.
+- `assets/numora_live_chart.js` (dipakai chart Simulasi dan live): seri candle untuk CVD dan lapisan garis open
+  session.
+- Halaman Execution: tiga kartu lama (Setting chart, Indikator chart, Order flow) diganti bar tombol + baris Setting
+  chart di atas chart, dock "Indikator profil" enam kartu (Footprint, TPO, Volume Profile, Volume Delta, CVD,
+  Umum), dan panel "Indikator ML". Profil session di live mulai dari semua bagian mati.
+- Simpan di live mengikuti pola Research: Simpan otomatis (bawaan menyala), Simpan, Reset; ditambah simpanan
+  bernama di `runtime/settings/live_chart_sets.json` (modul baru `live_presets.py`).
+- Simulasi: tombol dan judul dock menjadi "Indikator profil", saklar "Garis open session" di kartu Umum, tombol
+  Simpan di kepala dock. Research: tombol dan judul dock menjadi "Indikator profil".
+
+### Bukti
+
+- Tes baru: `_2_strategy/tests/test_cvd_candles.py`, `_4_execution_n_paper_trade/tests/test_live_presets.py`,
+  `_quant_core_visual/_4_execution_n_paper_trade/tests/test_execution_dock.py`, dan tambahan di
+  `test_sim_view.py`. Seluruh rangkaian tes, ruff, dan mypy lulus.
+- Uji browser di sandbox dengan sesi demo (candle buatan): dock enam kartu, CVD candle, garis open session,
+  simpan otomatis bertahan setelah muat ulang, simpanan bernama tersimpan dan dimuat lagi.
+
+### Batasan dan asumsi
+
+- Belum dicoba terhadap Binance asli (sandbox ditolak HTTP 451) dan belum di Mac pemilik.
+- Tabel footprint session belum ada di chart live (ditambahkan di bagian 2 di bawah). Session yang awalnya tidak
+  ada di data tidak bergaris open.
+- Tombol "Setting" di tab ML Research (setting model, bukan setting chart) sengaja tidak diganti nama.
+- "Indikator ML" baru ada di halaman live (sesi berjalan). Area volatilitas per session di chart Simulasi dan
+  Research BELUM dibangun; itu menampilkan tebakan untuk hari historis sehingga harus dipastikan walk-forward dan
+  tidak pernah memuat rentang holdout.
+- Tiket order manual (Long/Short, size, Limit/Market) BELUM dibangun. Halaman Execution hanya penampil; engine
+  belum punya jalur order manual dan tidak ada mode uang asli. Butuh keputusan pemilik: target akun (akun tiruan,
+  Binance Demo Trading, atau uang asli) dan jenis order (NEEDS_OWNER_DECISION).
+
+## Profil berjarak, footprint dinamis, developing Bull dan Bear (2 Jan 2027 dini hari, bagian 2)
+
+Permintaan pemilik (2 Jan 2027 01.42 sampai 01.46 WITA): tabel footprint session menutup candle session
+berikutnya, minta diberi jarak, juga untuk Volume Profile, Delta, dan TPO; saklar menyatu atau berjarak; footprint
+statis atau dinamis seperti Research; developing Volume Profile Bull dan Bear; berlaku di chart Simulasi, live, dan
+demo; setting chart disamakan. Pekerjaan ini hanya tampilan: tidak ada pengujian strategi (hitungan tetap 2.646),
+holdout tidak dibuka, tidak ada order, tidak ada API key.
+
+### Yang dikerjakan
+
+- Indikator profil session (`chart_indicators`) mendapat lima parameter, semuanya bawaan mati: `dev_vp_bull`,
+  `dev_vp_bear`, `fp_dynamic`, `gap`, `gap_bars` (2 sampai 50, bawaan 12). Teks pilihan dan catatan bersama
+  (`SESSION_CHOICES`, `FP_STYLE_NOTE`, `LAYOUT_NOTE`, `DEV_SIDE_NOTE`) ditaruh di sini supaya dock Simulasi dan
+  dock live menjelaskan hal yang sama.
+- `live_profile.range_profile(dev_split=...)` meneruskan ke `Segmented_TPO(dev_split=True)` (kode Research, tidak
+  diubah) dan mengembalikan garis `vpbull_*` dan `vpbear_*`.
+- `sim_view.session_gap` menentukan lebar jarak dan bagian yang menempatinya; payload chart membawa
+  `options.session_gap`, dan tiap profil membawa `show.gap`, `show.gap_parts`, `show.fp_dynamic` hanya bila
+  menyala (payload lama tidak berubah bila semuanya mati).
+- `assets/numora_live_chart.js`: ruang kosong dibuat dari slot tanpa data di sumbu waktu sesudah candle terakhir
+  tiap session (`withGaps`), profil dan tabel footprint digambar di petaknya (`gapSlots`, footprint dua bagian),
+  ruang kanan chart mengikuti lebar jarak (`rightRoom`), gaya footprint dinamis, garis developing Bull dan Bear.
+  Chart live menyusun ulang slot saat candle pertama session baru masuk.
+- Dock Simulasi dan dock live: pilihan Gaya (Statis, Dinamis), saklar Developing Bull dan Developing Bear, bagian
+  Tata letak profil (Menyatu, Berjarak, Lebar jarak). Dock live juga mendapat tabel footprint session (Show
+  Session), yang sebelumnya hanya ada di Simulasi. Tetap enam kartu.
+
+### Bukti
+
+- Tes baru di `test_sim_view.py` (developing Bull dan Bear tanpa look-ahead dan sama dengan hitungan Research,
+  jarak bawaan mati, gaya footprint), `test_strategy_sim.py` (dock Simulasi), `test_execution_dock.py` (dock live,
+  payload, dan fungsi chart lewat node: slot kosong, pembagian petak, ruang kanan). Seluruh rangkaian tes, ruff,
+  dan mypy lulus.
+- Uji browser di sandbox: chart Simulasi (catatan T000023) dan chart live (sesi demo, candle buatan). Mode Berjarak
+  menaruh profil dan tabel footprint berangka di ruang kosong tanpa menutup candle; Menyatu sama dengan tampilan
+  lama; Dinamis tergambar; tombol Tampilkan semua, Perbesar, dan Ke candle terakhir mempertahankan ruang kanan;
+  pergantian session ditiru dengan kiriman buatan dan slotnya tersusun ulang; tidak ada galat JavaScript.
+
+### Batasan dan asumsi
+
+- Belum dicoba terhadap Binance asli (sandbox ditolak HTTP 451) dan belum di Mac pemilik. Pergantian session di
+  chart live hanya diuji dengan kiriman tiruan, bukan dengan menunggu 08.00 WITA.
+- Jarak dalam satuan candle, jadi lebarnya di layar ikut zoom. Bila petaknya sempit, angka footprint tidak ditulis
+  dan muncul petunjuk "perlebar jarak".
+- Footprint bawaan Statis (tampilan yang sudah ada); Research bawaannya dinamis. Satu pilihan gaya untuk segment
+  dan session.
+- Developing Bull dan Bear selalu dari candle 1 menit (arah candle), bukan dari data transaksi.
+- Panel per jam dan per menit, profil rentang buatan sendiri, dan profil harian ringkas di chart live tidak ikut
+  mode berjarak.
+- Dock Simulasi dan dock live masih dua implementasi dengan kartu, label, dan teks yang sama; belum satu komponen.
+- Masih BELUM dibangun dari permintaan malam ini: "Indikator ML" di chart Simulasi dan Research, dan tiket order
+  manual (NEEDS_OWNER_DECISION: target akun dan jenis order).
+
 ## Audit gap penyelesaian (1 Jan 2027 malam)
 
 Cabang `docs/completion-audit`, hanya dokumen. Permintaan pemilik: audit gap pada `main` terbaru tanpa mengulang

@@ -53,8 +53,15 @@ def test_every_indicator_explains_itself_and_sits_in_a_known_group():
     session, dragged = ci.get("session"), ci.get("range")
     assert session.kind == ci.KIND_SESSION and session.single and session.group == "Profil"
     # angka yang sama dengan profil rentang, ditambah tick TPO sendiri (bawaannya = tick Volume Profile)
-    lines = dict.fromkeys(("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median"), False)
+    lines = dict.fromkeys(("imb_zone", "dev_vp", "dev_tpo", "median", "dev_median", "open_line"), False)
+    # Tambahan 2 Jan 2027 (developing Bull dan Bear, footprint dinamis, jarak antar session): semuanya bawaan mati,
+    # jadi chart yang sudah terpasang tidak berubah tampilannya.
+    lines.update(dict.fromkeys(("dev_vp_bull", "dev_vp_bear", "fp_dynamic", "gap"), False), gap_bars=12)
     assert session.defaults() == {**dragged.defaults(), "tpo_ticks": dragged.defaults()["ticks_per_row"], **lines}
+    assert set(ci.SESSION_CHOICES) == {"fp_dynamic", "gap"} and 2 <= session.defaults()["gap_bars"] <= ci.MAX_GAP_BARS
+    assert ci.MAX_GAP_BARS < 60  # slot kosong memakai detik 1-59 sesudah candle terakhir session (chart JS)
+    with pytest.raises(ci.IndicatorError):
+        session.clean({"gap_bars": ci.MAX_GAP_BARS + 1})
     assert "08.00 WITA" in session.use and "arah candle 1 menit" in session.limits
     # Sumber volume: data transaksi dipakai bila ada (bawaan nyala), dan batasannya menyebut kedua sumber.
     assert dragged.defaults()["trades"] is True and not set(lines) & set(dragged.defaults())

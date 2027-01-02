@@ -78,9 +78,10 @@ untuk pewaktu satu detik. Butuh internet sekali.
 | Kartu Sesi & koneksi | Strategi, simbol, timeframe, sumber candle, catatan tracker, keadaan stream |
 | Kartu Akun & posisi | Ekuitas, posisi terbuka, ringkasan trade dan biaya. Di sesi testnet ada bagian "Order testnet (uang mainan)": keadaan cermin order, catatan posisi dibanding akun testnet, jumlah order, order stop di bursa (terpasang di harga berapa dan kapan terakhir dipastikan), selisih harga (lihat `docs/TESTNET.md`) |
 | Kartu Risiko & tombol darurat | Boleh buka posisi atau tidak, pemblokir, batas rugi, tombol KILL |
-| Kartu Setting chart | Timeframe chart, jumlah candle, saklar volume, ekuitas, penanda, garis |
-| Kartu Indikator chart | Sub tab "Profil harian" (saklar Volume Profile, TPO, garis POC/VAH/VAL; tick per baris, value area) dan sub tab "Volatilitas ML" (perkiraan range sesi berjalan dari keluaran M5/tab ML, batas gerak, rezim HMM bila tersimpan, saklar garis batas gerak) |
-| Kartu Order flow | Saklar volume delta dan Footprint; angka tick per baris footprint dan perbandingan imbalance |
+| Bar tombol di atas chart | Tombol Indikator, tombol **Indikator profil** (membuka dock enam kartu), tombol **Indikator ML** (membuka panel prediksi volatilitas), tombol zoom. Lencana hijau di samping tombol = bagian yang sedang tampil |
+| Baris Setting chart (di atas chart, selalu terlihat) | Timeframe chart, jumlah candle, saklar Volume, Ekuitas, Penanda trade, Garis posisi, Hitung mundur candle, Zoom roda mouse |
+| Dock Indikator profil | Enam kartu dengan tata letak dock Simulasi dan Research: Footprint, TPO, Volume Profile, Volume Delta, CVD, Umum (sub tab Level, Harian, Simpan) |
+| Panel Indikator ML | Perkiraan range sesi berjalan dari keluaran M5/tab ML, batas gerak, rezim HMM bila tersimpan, saklar garis batas gerak |
 | Tabel | Sub tab Trade, Order ditolak, Jurnal; tiap tabel punya panduan baca di atasnya |
 | Tentang halaman ini | Ringkasan kegunaan, cara baca, batasan, perintah terminal |
 
@@ -94,7 +95,7 @@ untuk pewaktu satu detik. Butuh internet sekali.
 - Panel bawah = ekuitas akun tiruan. Titik terakhirnya dinilai di harga terakhir, jadi ikut bergerak.
 - Waktu di sumbu chart dan di tabel memakai WITA.
 - Roda mouse di atas chart melebarkan dan menyempitkan candle seperti TradingView (saklar "Zoom roda mouse" di
-  kartu Setting chart, bawaan nyala). Saat kursor di luar chart, roda mouse menggulir halaman seperti biasa.
+  baris Setting chart, bawaan nyala). Saat kursor di luar chart, roda mouse menggulir halaman seperti biasa.
   Saklar dimatikan: roda mouse selalu menggulir halaman. Zoom juga bisa lewat tombol + dan - di pojok chart atau
   dengan menyeret sumbu waktu. Geser chart dengan menyeretnya.
 
@@ -164,7 +165,7 @@ Batasan:
   tidak ada di sesi live; pakai saklar Footprint halaman ini.
 - Tidak disertakan: open interest, perubahan OI, rasio long/short, gamma exposure (butuh arsip unduhan), garis
   strategi (butuh catatan pengujian), dan profil rentang yang ditarik dengan mouse. Volume, volume delta, Volume
-  Profile harian, dan TPO harian sudah ada sebagai saklar di kartu Setting chart.
+  Profile harian, dan TPO harian sudah ada sebagai saklar di dock Indikator profil (kartu Umum, sub tab Harian).
 - Paling banyak 20 indikator.
 - Ini tampilan saja: tidak ada order, bukan pengujian, dan tidak mengubah keputusan engine.
 
@@ -184,7 +185,7 @@ diketahui per transaksi. Bawaan mati, karena saat menyala tampilan candle beruba
 
 Cara memakainya:
 
-- Nyalakan saklar Footprint di kartu Order flow. Chart ditinggikan (520 menjadi 860 piksel) dan menampilkan 12
+- Nyalakan saklar Footprint di dock Indikator profil (kartu Footprint). Chart ditinggikan (520 menjadi 860 piksel) dan menampilkan 12
   candle terakhir, karena sel butuh ruang. Mematikan saklar mengembalikan tampilan biasa.
 - Angka volume ditulis bila selnya cukup besar (lebar minimal 26 piksel, tinggi baris minimal 10 piksel). Bila
   belum, baris "Footprint" di pojok kiri atas chart menyebut sebabnya: candle terlalu rapat (pakai tombol +),
@@ -256,29 +257,93 @@ Kotak posisi (ikut saklar Garis posisi, muncul selama ada posisi terbuka):
   berbeda beberapa bps (lihat bagian "Order testnet" di kartu Akun).
 - Angka dan teks label dihitung di Python (`session_view._position_box`); JavaScript hanya menggambar.
 
-Kartu Indikator chart:
+## Dock Indikator profil
 
-- Saklar Volume Profile, TPO, Garis POC/VAH/VAL. Semuanya bawaan menyala.
-- Tick per baris: angka bebas, bawaan 200. Tinggi satu baris harga = tick dasar simbol x angka ini (BTCUSDT:
-  tick dasar 0,1, jadi 200 = 20 USDT). Angka yang membuat baris di bawah 1 satuan harga ditolak (BTCUSDT:
-  minimal 10) dan chart tetap memakai nilai sah terakhir.
-- Value area: angka bebas 1 sampai 100 persen, bawaan 70. Angka di luar itu ditolak dengan cara yang sama.
-- Angka tick yang sah tetapi membuat satu hari lebih dari 800 baris harga: profil tidak digambar dan
-  pesannya tampil di atas chart. Perbesar angkanya.
+Tombol **Indikator profil** di atas chart membuka dock kaca di tepi bawah layar. Tata letaknya sama dengan dock
+Simulasi dan panel chart tab Research, supaya satu cara pakai berlaku di ketiga tempat. Saklar berlaku seketika;
+angka berlaku saat kotaknya ditinggalkan. Angka di luar batas ditolak dengan pesan oranye di kepala dock.
 
-Kartu Order flow:
+| Kartu | Isinya |
+| --- | --- |
+| Footprint | Footprint per candle (saklar, tick per baris, banding imbalance), tabel footprint session (Show Session, tick, threshold imbalance), dan Gaya (Statis atau Dinamis) |
+| TPO | Show Session, Developing, Median, Developing Median, tick per baris TPO |
+| Volume Profile | Show Session, Developing, Developing Bull, Developing Bear, tick per baris |
+| Volume Delta | Show Session (batang ke kiri) dan saklar panel Volume delta di bawah chart |
+| CVD | Tampilkan CVD (candle di panel bawah), Reset per session, dengan kegunaan, cara baca, dan batasannya |
+| Umum | Sub tab Level (tata letak profil Menyatu atau Berjarak, garis POC/VAH/VAL, garis open session, value area, data transaksi), Harian (profil harian ringkas yang lama), Simpan |
 
-- Saklar Volume delta (bawaan menyala) dan Footprint (bawaan mati).
-- Tick per baris: angka bebas, bawaan 100 (BTCUSDT: 10 USDT per baris), terpisah dari tick profil harian.
-  Aturan penolakannya sama (BTCUSDT: minimal 10). Baris footprint memakai pembulatan yang sama dengan Volume
-  Profile, jadi pada angka tick yang sama barisnya sejajar.
-- Imbalance (banding): angka bebas 1 sampai 100, boleh desimal dengan koma atau titik (2,5). Bawaan 3.
-- Candle yang pada angka tick itu menjadi lebih dari 400 baris harga dilewati (candle lain tetap digambar) dan
-  jumlahnya disebut di catatan kartu. Bila semua candle begitu, muncul pesan di atas chart: perbesar angkanya.
+Catatan isi:
+
+- Profil session (TPO, Volume Profile, Volume Delta, footprint session) adalah indikator "Profil session (tata
+  letak Research)" yang sama dengan chart Simulasi. Di chart live semua bagiannya mulai dari mati; saklar pertama
+  yang dinyalakan memasang indikatornya. Profil butuh candle 1 menit sesi (`base.jsonl`).
+- Sub tab Harian: saklar Volume Profile, TPO, dan garis POC/VAH/VAL profil harian ringkas (ditempel di kanan tiap
+  hari), tick per baris (bawaan 200; BTCUSDT minimal 10), dan value area (1 sampai 100 persen, bawaan 70). Angka
+  tick yang membuat satu hari lebih dari 800 baris harga: profil tidak digambar dan pesannya tampil di atas chart.
+- Footprint per candle: tick per baris bawaan 100, terpisah dari tick profil; banding imbalance 1 sampai 100,
+  boleh desimal (2,5), bawaan 3. Candle yang menjadi lebih dari 400 baris harga dilewati dan jumlahnya disebut di
+  catatan kartu. Dihitung untuk paling banyak 300 candle chart terakhir.
 - Isian angka hanya menerima deretan angka 0 sampai 9, paling banyak 9 digit.
-- Footprint dihitung untuk paling banyak 300 candle chart terakhir.
+- Tabel footprint session tersedia lewat saklar Show Session di kartu Footprint (dihitung dari candle 1 menit).
 
-Keenam kartu disusun tiga kolom dua baris (layar sempit: dua kolom, lalu satu).
+### CVD sebagai candle
+
+CVD (delta kumulatif) digambar sebagai candle di panel sendiri, sama seperti tab Research, bukan garis. Tiap
+candle CVD mencakup satu candle chart:
+
+- Buka = CVD sebelum candle itu; tutup = CVD sesudahnya (sama dengan angka garis CVD yang lama).
+- Tinggi dan rendah = CVD tertinggi dan terendah di dalam candle, dihitung dari delta tiap candle 1 menit. Bila
+  candle 1 menit untuk candle itu tidak lengkap, sumbu tidak dikarang: tinggi dan rendah = buka dan tutup.
+- Hijau = tutup di atas atau sama dengan buka (pembeli agresif lebih banyak di candle itu); merah = sebaliknya.
+- "Reset per session" nyala = CVD mulai lagi dari nol tiap 08.00 WITA.
+- Batasan: sumbernya kolom taker buy di candle, resolusi sumbunya 1 menit, bukan tiap transaksi.
+
+### Garis open session
+
+Saklar "Garis open session" (kartu Umum, sub tab Level; bawaan mati) menggambar garis putus-putus mendatar di harga
+buka tiap session (08.00 WITA), dari candle pertama session itu sampai akhir session, dengan label "Open <harga>"
+di ujung kanan.
+
+- Warna mengikuti posisi harga penutupan: hijau bila penutupan session itu di atas atau sama dengan harga bukanya,
+  merah bila di bawahnya. Untuk session yang sedang berjalan, penutupan = harga saat ini, jadi warnanya bisa
+  berganti tiap detik.
+- Harga buka = harga buka candle yang mulai tepat di awal session (candle chart, atau candle 1 menit bila timeframe
+  chart tidak sejajar). Session yang awalnya tidak ada di data (mis. sesi live baru dimulai siang hari) tidak
+  bergaris, supaya garis tidak pernah berisi harga selain harga buka session yang sebenarnya.
+- Garis ini tidak butuh profil: boleh dinyalakan sendiri tanpa TPO atau Volume Profile.
+
+### Jarak antar session, gaya footprint, developing Bull dan Bear
+
+Ketiganya sama dengan dock Simulasi (penjelasan lengkap di `docs/SIMULATION_CHART.md`, bagian dengan judul yang
+sama) dan bawaannya mati:
+
+- **Tata letak profil** (kartu Umum, sub tab Level): Menyatu atau Berjarak, dan Lebar jarak (2 sampai 50 candle,
+  bawaan 12). Berjarak = ruang kosong sesudah tiap session, tempat Volume Profile, Delta, TPO, dan tabel footprint
+  session digambar, sehingga candle session berikutnya tidak tertutup. Session yang sedang berjalan memakai ruang
+  kosong di kanan chart; tombol "Tampilkan semua" dan "Ke candle terakhir" mempertahankan ruang itu. Saat candle
+  pertama session baru masuk, ruang kosong untuk session yang baru selesai disisipkan tanpa memuat ulang chart.
+- **Show Session** di kartu Footprint: tabel footprint session (Bear dan Bull per baris harga) kini tersedia di
+  chart live, dengan tick per baris session dan threshold imbalance sendiri.
+- **Gaya** di kartu Footprint: Statis atau Dinamis, berlaku untuk footprint per candle dan tabel footprint session.
+- **Developing Bull** dan **Developing Bear** di kartu Volume Profile.
+
+Batasan di chart live: tabel footprint session dan garis developing Bull dan Bear dihitung dari candle 1 menit
+sesi, jadi Bull dan Bear adalah arah candle 1 menit, bukan pembeli dan penjual agresif. Footprint segment dari
+candle 1 menit dan zona imbalance belum ada di chart live. Profil harian ringkas (sub tab Harian) tidak ikut mode
+berjarak.
+
+### Simpan
+
+Sub tab Simpan di kartu Umum (dan tombol Simpan di kepala dock) mengikuti pola tab Research:
+
+- **Simpan otomatis** (bawaan menyala): tiap perubahan saklar, angka, dan indikator langsung disimpan di browser
+  (localStorage) dan dipakai lagi saat halaman dibuka.
+- **Simpan**: menyimpan keadaan saat ini sekali, untuk yang mematikan Simpan otomatis.
+- **Reset**: saklar dan angka kembali ke bawaan, profil session dan CVD dilepas, simpanan browser dihapus.
+  Indikator lain dari tombol Indikator tidak dihapus.
+- **Simpanan bernama**: ketik nama lalu Simpan. Seluruh saklar, angka, dan indikator terpasang disimpan dengan nama
+  itu di `runtime/settings/live_chart_sets.json` (per komputer, tidak ikut git). Klik namanya untuk memuat, tanda
+  silang untuk menghapus. Paling banyak 30 simpanan.
 
 Candle chart yang datanya tidak lengkap (ada candle sesi yang hilang di dalamnya) tidak digambar. Jumlahnya
 ditulis di bawah chart.
@@ -416,9 +481,10 @@ https://www.tradingview.com/. Logo TradingView ditampilkan di chart dan tautanny
 halaman ini", sesuai syarat atribusi pustaka itu. Isi NOTICE pustakanya disalin di
 `assets/lightweight_chart.NOTICE.txt`.
 
-## Prediksi volatilitas sesi ini (Volatilitas ML)
+## Indikator ML: prediksi volatilitas sesi ini
 
-Sub tab "Volatilitas ML" berada di dalam kartu "Indikator chart" (sehingga jumlah kartu halaman tetap 6).
+Tombol **Indikator ML** di atas chart membuka panel ini (dulu sub tab "Volatilitas ML" di kartu "Indikator
+chart"). Lencana "Batas gerak" di samping tombol menyala bila garis batas geraknya sedang digambar.
 Pembacaannya dilakukan fungsi murni di `_4_execution_n_paper_trade/ml_view.py` dari berkas yang sudah
 tersimpan di `_offline_data/<SYMBOL>/analysis/vol/`: `forecasts.parquet` (keluaran M5) dicek lebih dulu,
 lalu jatuh ke `result.parquet` (keluaran tab Machine Learning). Halaman tidak pernah melatih ulang model

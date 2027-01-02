@@ -23,10 +23,11 @@ Setelah itu indikatornya langsung muncul di daftar; layar tidak perlu diubah.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from .._1_data_n_research.features._examples.ema import ema as _ema_frame
@@ -383,6 +384,59 @@ def _cvd(bars: pd.DataFrame, params: Params) -> dict[str, pd.Series]:
     return {"CVD": delta.cumsum()}
 
 
+def cvd_candles(
+    bars: pd.DataFrame, params: Params, minute_rows: Sequence[Mapping[str, Any]] = (), tf_ms: int | None = None
+) -> pd.DataFrame:
+    """CVD sebagai candle, rumusnya sama dengan panel CVD di tab Research.
+
+    Tiap candle chart: open = CVD di awal candle, close = CVD di akhir candle (nilai `compute("cvd", ...)`),
+    high dan low = CVD tertinggi dan terendah yang dicapai di DALAM candle itu, dari delta candle 1 menit.
+
+    Args:
+        bars: Candle chart (kolom `open_time`, `volume`, `taker_buy_base`), urut waktu.
+        params: Setting indikator `cvd` (`reset`).
+        minute_rows: Candle 1 menit (`open_time`, `volume`, `taker_buy_base`), urut waktu. Candle chart yang menit
+            pertamanya tidak ada di sini (atau taker buy-nya kosong) memakai high = max(open, close) dan
+            low = min(open, close), jadi tanpa sumbu.
+        tf_ms: Panjang satu candle chart. Diisi supaya menit di dalam celah data tidak ikut ke candle sebelumnya.
+
+    Mengembalikan tabel `open`, `high`, `low`, `close` sepanjang `bars`.
+
+    Raises:
+        IndicatorError: Kolom taker buy tidak ada.
+    """
+    close = _cvd(bars, params)["CVD"].astype(float).to_numpy()
+    volume = pd.to_numeric(bars["volume"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    taker = pd.to_numeric(bars["taker_buy_base"], errors="coerce").to_numpy(dtype=float)
+    start = close - np.where(np.isnan(taker), 0.0, 2.0 * taker - volume)
+    high, low = np.maximum(start, close), np.minimum(start, close)
+    times = pd.to_numeric(bars["open_time"]).to_numpy(dtype="int64")
+    if len(times) and len(minute_rows):
+        m_time = np.asarray([int(row["open_time"]) for row in minute_rows], dtype="int64")
+        m_volume = np.asarray([float(row["volume"]) for row in minute_rows], dtype=float)
+        m_taker = pd.to_numeric(
+            pd.Series([row.get("taker_buy_base") for row in minute_rows]), errors="coerce"
+        ).to_numpy(dtype=float)
+        bucket = np.searchsorted(times, m_time, side="right") - 1
+        held = bucket >= 0
+        if tf_ms is not None:
+            held &= m_time < times[np.clip(bucket, 0, None)] + int(tf_ms)
+        minute = pd.DataFrame({"bucket": bucket, "time": m_time, "delta": 2.0 * m_taker - m_volume})[held]
+        if not minute.empty:
+            groups = minute.groupby("bucket", sort=True)
+            first = groups["time"].first()
+            # Hanya candle yang menit pertamanya ada dan semua menitnya punya taker buy: jalur CVD-nya utuh.
+            whole = (first.to_numpy() == times[first.index.to_numpy()]) & (
+                groups["delta"].count().to_numpy() == groups.size().to_numpy()
+            )
+            path = groups["delta"].cumsum() + start[minute["bucket"].to_numpy()]
+            peaks = path.groupby(minute["bucket"], sort=True).agg(["max", "min"])[whole]
+            index = peaks.index.to_numpy()
+            high[index] = np.maximum(high[index], peaks["max"].to_numpy())
+            low[index] = np.minimum(low[index], peaks["min"].to_numpy())
+    return pd.DataFrame({"open": start, "high": high, "low": low, "close": close}, index=bars.index)
+
+
 def _oi_series(bars: pd.DataFrame, column: str) -> pd.Series:
     """Kolom open interest yang ditempel `sim_view`; galat yang bisa dibaca bila arsipnya belum diunduh."""
     if column not in bars.columns:
@@ -723,13 +777,18 @@ register(
         key="cvd",
         name="CVD (delta kumulatif)",
         group="Order flow",
-        use="Jumlah berjalan volume beli agresif dikurangi volume jual agresif, sebagai garis di panel sendiri. "
-        "Menunjukkan sisi mana yang lebih agresif sepanjang session, bukan hanya di satu candle.",
-        read="Garis naik: pembeli agresif lebih banyak. Garis turun: penjual agresif lebih banyak. Harga naik "
-        "tetapi CVD turun (atau sebaliknya) = divergensi: gerak harga tidak didukung sisi yang agresif.",
-        limits="Dari kolom taker buy candle 1 menit (sisi agresor yang dicatat bursa), digabung ke timeframe chart; "
-        "digambar sebagai garis, bukan candle seperti di tab Research. Dengan reset per session, nol ada di 08.00 "
-        "WITA. Tanpa reset, nol ada di candle pertama yang dimuat, jadi baca bentuknya, bukan angkanya.",
+        use="Jumlah berjalan volume beli agresif dikurangi volume jual agresif, sebagai candle di panel sendiri "
+        "(seperti di tab Research). Menunjukkan sisi mana yang lebih agresif sepanjang session, bukan hanya di "
+        "satu candle.",
+        read="Satu candle CVD = satu candle chart: buka = CVD di awal candle, tutup = CVD di akhirnya, sumbu = "
+        "titik tertinggi dan terendah yang dicapai di dalam candle itu. Candle hijau (naik): pembeli agresif "
+        "lebih banyak. Candle merah (turun): penjual agresif lebih banyak. Harga naik tetapi CVD turun (atau "
+        "sebaliknya) = divergensi: gerak harga tidak didukung sisi yang agresif.",
+        limits="Dari kolom taker buy candle 1 menit (sisi agresor yang dicatat bursa), digabung ke timeframe chart. "
+        "Sumbu candle dihitung dari candle 1 menit; bila candle 1 menitnya tidak ada (mis. timeframe chart 1 menit, "
+        "atau sesi live tanpa candle dasar 1 menit), candle CVD digambar tanpa sumbu. Dengan reset per session, "
+        "nol ada di 08.00 WITA. Tanpa reset, nol ada di candle pertama yang dimuat, jadi baca bentuknya, bukan "
+        "angkanya.",
         pane=PANE_OWN,
         params=(
             ParamSpec(
@@ -1013,6 +1072,8 @@ _RANGE_PROFILE = "Profil"
 _RANGE_FOOTPRINT = "Footprint"
 _RANGE_SOURCE = "Sumber volume"
 _SESSION_LINES = "Garis developing dan median"
+_SESSION_LAYOUT = "Tata letak"
+MAX_GAP_BARS = 50  # jarak antar session paling lebar, dalam candle (harus di bawah 60 detik; lihat chart JS)
 _RANGE_PARAMS = (
     replace(_PROFILE_PARAMS[0], group=_RANGE_PROFILE),
     replace(_PROFILE_PARAMS[1], group=_RANGE_PROFILE),
@@ -1127,6 +1188,16 @@ _SESSION_PARAMS = (
         "footprint session dan threshold imbalance.",
         group=_RANGE_FOOTPRINT,
     ),
+    ParamSpec(
+        "fp_dynamic",
+        "Footprint dinamis (lebar sel mengikuti volume)",
+        False,
+        BOOL,
+        hint="Mati (Statis): tiap sel footprint berupa kotak penuh, besar volume dibaca dari kepekatan warna. Nyala "
+        "(Dinamis, gaya TradingView): lebar sel mengikuti volumenya dibanding sel terbesar, baris POC putih penuh. "
+        "Angkanya sama; hanya cara gambarnya yang berbeda.",
+        group=_RANGE_FOOTPRINT,
+    ),
     _RANGE_PARAMS[-1],  # sumber volume (data transaksi)
     ParamSpec(
         "dev_vp",
@@ -1134,6 +1205,24 @@ _SESSION_PARAMS = (
         False,
         BOOL,
         hint="Garis POC, VAH, dan VAL Volume Profile yang berjalan: nilainya sampai tiap candle ditutup.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_vp_bull",
+        "Developing Volume Profile Bull",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL yang berjalan dari volume sisi Bull saja (sama dengan Developing Bullish di tab "
+        "Research). Kosong selama session itu belum punya volume sisi Bull.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "dev_vp_bear",
+        "Developing Volume Profile Bear",
+        False,
+        BOOL,
+        hint="Garis POC, VAH, dan VAL yang berjalan dari volume sisi Bear saja (sama dengan Developing Bearish di tab "
+        "Research). Kosong selama session itu belum punya volume sisi Bear.",
         group=_SESSION_LINES,
     ),
     ParamSpec(
@@ -1160,6 +1249,61 @@ _SESSION_PARAMS = (
         hint="Median yang berjalan: (High - Low) / 2 + Low dari awal session sampai tiap candle ditutup.",
         group=_SESSION_LINES,
     ),
+    ParamSpec(
+        "open_line",
+        "Garis open session",
+        False,
+        BOOL,
+        hint="Garis putus-putus mendatar di harga buka tiap session (08.00 WITA). Hijau bila harga penutupan session "
+        "itu (session berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya. "
+        "Tidak butuh candle 1 menit dan tetap digambar walau TPO dan Volume Profile dimatikan.",
+        group=_SESSION_LINES,
+    ),
+    ParamSpec(
+        "gap",
+        "Beri jarak antar session",
+        False,
+        BOOL,
+        hint="Mati (Menyatu): profil digambar di atas candle seperti biasa. Nyala (Berjarak): sesudah tiap session "
+        "disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
+        "itu sehingga tidak menutup candle session berikutnya.",
+        group=_SESSION_LAYOUT,
+    ),
+    ParamSpec(
+        "gap_bars",
+        "Lebar jarak (candle)",
+        12,
+        INT,
+        2,
+        MAX_GAP_BARS,
+        "Lebar ruang kosong sesudah tiap session, dalam jumlah candle. Ruang itu dibagi untuk bagian yang menyala "
+        "(Volume Profile dan Delta, TPO, footprint session dua kali lebih lebar). Perbesar bila angka footprint "
+        "belum muat.",
+        _SESSION_LAYOUT,
+    ),
+)
+# Teks bersama dock Simulasi dan dock live (halaman Execution), supaya kedua chart menjelaskan hal yang sama.
+# Saklar profil session yang ditampilkan sebagai pilihan dua keadaan: (teks saat mati, teks saat nyala).
+SESSION_CHOICES = {"fp_dynamic": ("Statis", "Dinamis"), "gap": ("Menyatu", "Berjarak")}
+FP_STYLE_NOTE = (
+    "Statis: tiap sel kotak penuh, besar volume dibaca dari kepekatan warna, POC kuning. Dinamis (gaya TradingView, "
+    "sama dengan tab Research): lebar sel mengikuti volumenya dibanding sel terbesar, Bear tumbuh ke kiri dan Bull "
+    "ke kanan, baris POC putih. Angkanya sama; hanya cara gambarnya yang berbeda."
+)
+LAYOUT_NOTE = (
+    "Menyatu: profil digambar di atas candle (tampilan lama). Berjarak: sesudah tiap session disisipkan ruang "
+    "kosong selebar angka di atas, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
+    "itu sehingga tidak menutup candle session berikutnya. Ruangnya dibagi untuk bagian yang menyala (tabel footprint "
+    "dua kali lebih lebar karena berisi angka); bila angka footprint belum muat, perbesar lebar jarak atau zoom "
+    "chart. Session terakhir memakai ruang kosong di kanan chart. Jarak ini hanya tampilan: tidak ada candle atau "
+    "waktu yang ditambahkan ke data."
+)
+DEV_SIDE_NOTE = (
+    "Developing Bull dan Bear: garis POC, VAH, VAL berjalan yang dihitung dari volume satu sisi saja (hitungan tab "
+    "Research). Kegunaan: melihat di harga mana pembeli dan penjual masing-masing paling aktif sepanjang session. "
+    "Cara baca: POC oranye (Bull garis utuh, Bear putus-putus), VAH Bull hijau, VAH Bear merah, VAL ungu. "
+    "Batasan: kosong selama sisi itu belum punya volume, dan selalu dihitung dari candle 1 menit. Hanya gambaran, "
+    "bukan sinyal yang teruji."
 )
 PROFILE_KEYS = ("vp", "tpo", "range", "session")  # indikator profil: settingnya tidak ikut setting bernama
 
@@ -1198,14 +1342,21 @@ register(
         "kanan session. Footprint: kiri = Bear, kanan = Bull; makin pekat makin besar, tepi terang atau bintang = "
         "imbalance. Garis developing = garis berundak yang mengikuti POC, VAH, VAL, atau median dari candle ke "
         "candle: garis yang lama datar berarti level itu bertahan, garis yang melompat berarti nilai pindah. Zona "
-        "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar.",
+        "imbalance = kotak merah (Bear) atau hijau (Bull) pada baris harga yang satu sisinya jauh lebih besar. Garis "
+        "open session = garis putus-putus di harga buka session: hijau bila harga penutupan session itu (session "
+        "berjalan: harga saat ini) di atas atau sama dengan harga bukanya, merah bila di bawahnya. Developing Bull "
+        "dan Bear = garis developing dari volume satu sisi saja. Footprint dinamis = lebar sel mengikuti volume "
+        "(statis = kepekatan warna). Beri jarak antar session = profil digambar di ruang kosong sesudah tiap "
+        "session, tidak di atas candle.",
         limits=_SOURCE_LIMIT + "Paling banyak 31 session terakhir di layar. Session di tepi kanan layar dihitung "
         "sampai candle terakhir di layar, jadi belum tentu satu hari penuh. Footprint segment hanya untuk session "
         "yang berisi sampai 300 candle chart. Garis developing = nilai POC, VAH, VAL, atau median yang SUDAH "
         "terbentuk sampai candle itu ditutup (tidak memakai data sesudahnya); garis developing Volume Profile selalu "
         "dihitung dari candle 1 menit, jadi ujung kanannya bisa sedikit berbeda dari garis level bila sumbernya "
         "transaksi. Zona imbalance digambar mulai awal blok 30 menit tempat imbalance terbentuk, padahal baru pasti "
-        "di akhir blok itu, dan paling banyak 400 zona per session.",
+        "di akhir blok itu, dan paling banyak 400 zona per session. Jarak antar session hanya tampilan (slot kosong "
+        "di sumbu waktu, bukan candle), tidak dipakai di panel per jam dan per menit, dan bila ruangnya sempit angka "
+        "footprint session tidak ditulis.",
         kind=KIND_SESSION,
         params=_SESSION_PARAMS,
         single=True,

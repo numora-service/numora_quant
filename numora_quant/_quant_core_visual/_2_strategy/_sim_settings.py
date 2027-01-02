@@ -1,8 +1,8 @@
 """Panel Setting chart Simulasi: dock kaca enam kartu, tata letaknya menyalin panel setting chart di tab Research.
 
 Kartunya sama dengan Research: Footprint, TPO, Volume Profile, Volume Delta, CVD, Umum. Empat kartu pertama mengatur
-profil session (indikator `session` di `chart_indicators.py`); kartu CVD memasang garis CVD; kartu Umum berisi garis
-level, simpan setting profil (di browser, seperti Research), dan setting indikator BERNAMA.
+profil session (indikator `session` di `chart_indicators.py`); kartu CVD memasang candle CVD; kartu Umum berisi garis
+level, garis open session, simpan setting profil (di browser, seperti Research), dan setting indikator BERNAMA.
 
 Hanya pilihan yang benar-benar digambar chart Simulasi yang ditampilkan. Pilihan Research yang belum ada di sini
 (garis developing, zona imbalance di chart, warna kustom, footprint dari aggTrades) ditulis di kartu Umum sebagai
@@ -24,8 +24,8 @@ from ._sim_states import Sim_State
 S = Sim_State
 _SPECS = {spec.key: spec for spec in ci.get("session").params}
 NOT_YET = (
-    "Belum tersedia di chart Simulasi (ada di tab Research): bentuk kotak TPO, warna dan gaya garis kustom, garis "
-    "developing terpisah untuk sisi Bull dan Bear, serta zona imbalance per segment."
+    "Belum tersedia di chart Simulasi (ada di tab Research): bentuk kotak TPO, warna dan gaya garis kustom, serta "
+    "zona imbalance per segment."
 )
 _SIDES = (
     "Bull dan Bear = pembeli agresif dan penjual agresif bila berkas transaksi (aggTrades) tanggal itu ada dan "
@@ -38,10 +38,10 @@ def settings_bar() -> rx.Component:
     return rx.flex(
         rx.button(
             rx.icon("settings-2", size=13),
-            "Setting",
+            "Indikator profil",
             size="1",
             variant=rx.cond(S.Dock_Open, "solid", "surface"),
-            title="Setting profil session (Footprint, TPO, Volume Profile, Delta), CVD, dan setting bernama",
+            title="Indikator profil: Footprint, TPO, Volume Profile, Delta, CVD, dan simpanan bernama",
             on_click=S.toggle_dock,
         ),
         rx.foreach(S.Badges, lambda text: rx.badge(text, color_scheme="green", variant="soft", size="1")),
@@ -77,6 +77,21 @@ def _switch(text: str, key: str, hint: str = "") -> rx.Component:
             size="1",
             aria_label=f"{text} ({_SPECS[key].label})",
             on_change=lambda v: S.set_profile_switch(key, v),
+        ),
+        hint,
+        _SPECS[key].hint,
+    )
+
+
+def _choice(text: str, key: str, labels: tuple[str, str], hint: str = "") -> rx.Component:
+    """Pilihan dua keadaan untuk satu saklar profil session: `labels` = (teks saat mati, teks saat nyala)."""
+    return _line(
+        text,
+        rx.segmented_control.root(
+            *[rx.segmented_control.item(name, value=name) for name in labels],
+            value=rx.cond(S.Profile[key] == "1", labels[1], labels[0]),
+            size="1",
+            on_change=lambda v: S.set_profile_choice(key, v),
         ),
         hint,
         _SPECS[key].hint,
@@ -174,6 +189,9 @@ def _footprint() -> rx.Component:
         _section("Tampil"),
         _switch("Show Segment", "fp_segment", "Di tiap candle; perbesar chart"),
         _switch("Show Session", "fp_session", "Tabel di kanan session"),
+        _section("Visual"),
+        _choice("Gaya", "fp_dynamic", ci.SESSION_CHOICES["fp_dynamic"], "Segment dan session"),
+        _note(ci.FP_STYLE_NOTE),
         _section("Tick per baris"),
         _number("Segment", "fp_ticks", "Baris tiap candle"),
         _number("Session", "fp_session_ticks", "Baris tabel session"),
@@ -216,6 +234,8 @@ def _volume() -> rx.Component:
         _section("Tampil"),
         _switch("Show Session", "vp", "Batang ke kanan"),
         _switch("Developing", "dev_vp", "POC, VAH, VAL berjalan"),
+        _switch("Developing Bull", "dev_vp_bull", "Dari volume sisi Bull saja"),
+        _switch("Developing Bear", "dev_vp_bear", "Dari volume sisi Bear saja"),
         _section("Tick per baris"),
         _number("Session", "ticks_per_row", "Dipakai juga oleh Delta"),
         _section("Cara baca"),
@@ -224,6 +244,7 @@ def _volume() -> rx.Component:
             "area. Bila session menjadi terlalu banyak baris, tick diperbesar otomatis dan ditulis di legenda. Garis "
             "developing Volume Profile selalu dihitung dari candle 1 menit."
         ),
+        _note(ci.DEV_SIDE_NOTE),
     )
 
 
@@ -249,7 +270,7 @@ def _cvd() -> rx.Component:
         "CVD",
         "activity",
         _section("Tampil"),
-        _plain_switch("Tampilkan CVD", S.Cvd_On, lambda v: S.set_cvd(v), "Panel bawah"),
+        _plain_switch("Tampilkan CVD", S.Cvd_On, lambda v: S.set_cvd(v), "Candle di panel bawah"),
         _plain_switch("Reset per session", S.Cvd_Reset, lambda v: S.set_cvd_reset(v), "Nol tiap 08.00 WITA"),
         _section("Kegunaan"),
         _note(about.use),
@@ -264,9 +285,19 @@ def _general() -> rx.Component:
     return _card(
         "Umum",
         "sliders-horizontal",
+        _section("Tata letak profil"),
+        _choice("Profil", "gap", ci.SESSION_CHOICES["gap"], "Di atas candle atau di ruang sendiri"),
+        _number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        _note(ci.LAYOUT_NOTE),
         _section("Level"),
         _switch("Garis POC, VAH, VAL", "levels", "Untuk VP dan TPO"),
         _number("Value area (%)", "va_percent", "Bawaan 70"),
+        _switch("Garis open session", "open_line", "Putus-putus di harga buka session"),
+        _note(
+            "Garis open session: hijau = harga penutupan session itu di atas atau sama dengan harga bukanya (08.00 "
+            "WITA), merah = di bawahnya. Untuk session terakhir di layar dipakai candle terakhir yang terlihat. "
+            "Hanya penanda, bukan sinyal yang teruji."
+        ),
         _section("Sumber volume"),
         _switch("Data transaksi", "trades", "aggTrades, bila berkasnya ada"),
         _section("Panel per jam dan per menit"),
@@ -327,10 +358,20 @@ def settings_dock() -> rx.Component:
         S.Dock_Open,
         rx.box(
             rx.flex(
-                rx.text("Setting chart simulasi", size="3", weight="bold"),
-                rx.text("profil session, CVD, dan setting bernama", size="1", color_scheme="gray"),
+                rx.text("Indikator profil chart simulasi", size="3", weight="bold"),
+                rx.text("profil session, CVD, dan simpanan bernama", size="1", color_scheme="gray"),
                 rx.spacer(),
                 rx.cond(S.Profile_Error != "", rx.text(S.Profile_Error, size="1", color_scheme="orange")),
+                rx.cond(S.Profile_Notice != "", rx.text(S.Profile_Notice, size="1", color_scheme="green")),
+                rx.button(
+                    rx.icon("save", size=13),
+                    "Simpan",
+                    size="1",
+                    variant="soft",
+                    title="Simpan setting profil di browser (sama dengan tombol Simpan di kartu Umum). Simpan "
+                    "otomatis, Reset, dan simpanan bernama ada di kartu Umum.",
+                    on_click=S.save_profile,
+                ),
                 rx.icon_button(
                     rx.icon("x", size=14), size="1", variant="ghost", title="Tutup setting", on_click=S.toggle_dock
                 ),

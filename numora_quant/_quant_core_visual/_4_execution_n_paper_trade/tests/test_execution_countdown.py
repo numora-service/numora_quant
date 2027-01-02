@@ -46,7 +46,7 @@ def test_countdown_switch_turns_it_off_and_rebuilds_the_chart(state, monkeypatch
 
 
 def test_settings_card_has_the_countdown_switch():
-    text = str(page._settings_card())
+    text = str(page._chart_settings())
     assert "Hitung mundur candle" in text and "Mengikuti timeframe chart" in text
 
 

@@ -72,6 +72,8 @@ SOURCE_MIXED = "mixed"  # gabungan beberapa potong 24 jam yang sumbernya berbeda
 TRADE_TOLERANCE = 0.01  # jumlah koin transaksi boleh berbeda paling banyak 1% dari volume candle di rentang yang sama
 MAX_ZONES = 400  # zona imbalance paling banyak per profil yang dikirim ke layar
 _DEV_FIELDS = ("tpo_poc", "tpo_vah", "tpo_val", "tpo_median", "vp_poc", "vp_vah", "vp_val")
+# Garis developing sisi Bull dan Bear (`Segmented_TPO(dev_split=True)`); hanya ada bila diminta.
+_DEV_SPLIT_FIELDS = ("vpbull_poc", "vpbull_vah", "vpbull_val", "vpbear_poc", "vpbear_vah", "vpbear_val")
 _CACHE_MAX = 400
 
 Row = dict[str, Any]
@@ -199,15 +201,16 @@ def _detail(segment: Mapping[str, Any]) -> Row:
     """Isi tambahan satu segmen untuk chart Simulasi: garis developing dan aliran volume per blok TPO.
 
     `dev` = garis developing (`TPO_Developing` milik `Segmented_TPO`, satu baris per candle 1 menit) sebagai larik
-    numpy: `time_ms` dan `_DEV_FIELDS`. `flow` = volume Bear dan Bull tiap baris harga per blok TPO (larik sejajar
-    `row`, `time_ms`, `bear`, `bull`), bahan zona imbalance. Larik numpy dipakai supaya cache profil tetap kecil.
+    numpy: `time_ms`, `_DEV_FIELDS`, dan `_DEV_SPLIT_FIELDS` bila segmen dihitung dengan `dev_split`. `flow` = volume
+    Bear dan Bull tiap baris harga per blok TPO (larik sejajar `row`, `time_ms`, `bear`, `bull`), bahan zona imbalance.
+    Larik numpy dipakai supaya cache profil tetap kecil.
     """
     dev: Row | None = None
     frame = segment.get("TPO_Developing")
     if isinstance(frame, pd.DataFrame) and not frame.empty and "datetime" in frame.columns:
         stamps = pd.to_datetime(frame["datetime"]).to_numpy(dtype="datetime64[ms]").astype("int64")
         dev = {"time_ms": stamps}
-        for name in _DEV_FIELDS:
+        for name in (*_DEV_FIELDS, *_DEV_SPLIT_FIELDS):
             if name in frame.columns:
                 dev[name] = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype="float64")
     memo: dict[Any, int] = {}
@@ -244,6 +247,7 @@ def _compute_day(
     size: int,
     trades: Any = None,
     detail: bool = False,
+    dev_split: bool = False,
 ) -> Row | None:
     """Profil satu hari lewat `Segmented_TPO`. None bila datanya belum cukup (kurang dari 2 candle dasar).
 
@@ -251,6 +255,7 @@ def _compute_day(
         trades: Sumber data transaksi (lihat `window_trades`). None = selalu dari candle (dipakai chart live).
         detail: True = hasil ditambah `source` (`SOURCE_TRADES` atau `SOURCE_CANDLE`), `dev`, dan `flow` (lihat
             `_detail`). Hanya untuk profil rentang chart Simulasi; isi itu tidak dikirim mentah ke layar.
+        dev_split: True = `dev` juga memuat garis developing sisi Bull dan Bear (`_DEV_SPLIT_FIELDS`).
     """
     if len(rows) < 2:
         return None
@@ -264,7 +269,9 @@ def _compute_day(
     frame = pd.DataFrame(rows, columns=["open_time", *_PRICE_FIELDS])  # kolom lain tidak dipakai rumus profil
     frame["datetime"] = pd.to_datetime(frame.pop("open_time"), unit="ms")
     agg = window_trades(trades, rows)
-    segments = Segmented_TPO(frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, hours=24, df_aggTrades=agg)
+    segments = Segmented_TPO(
+        frame, symbol, BLOCK_SIZE, ticks_per_row, va_percent, hours=24, df_aggTrades=agg, dev_split=dev_split
+    )
     if not segments:
         return None
     segment = segments[0]  # semua candle ada di satu hari, jadi hasilnya satu segmen
@@ -436,6 +443,7 @@ def range_profile(
     base_ms: int = 60_000,
     fit_rows: bool = False,
     trades: Any = None,
+    dev_split: bool = False,
 ) -> Row | None:
     """Volume Profile dan TPO untuk rentang waktu bebas `[start_ms, end_ms)`. None bila candle dasarnya kurang dari 2.
 
@@ -452,6 +460,7 @@ def range_profile(
         fit_rows: True = bila rentang ini menjadi lebih dari `MAX_ROWS_PER_DAY` baris harga, tick per baris
             diperbesar otomatis (`fit_ticks`) dan profil tetap dihitung. False (bawaan) = ditolak dengan pesan.
         trades: Sumber data transaksi (lihat `window_trades`); hanya untuk candle dasar 1 menit. None = dari candle.
+        dev_split: True = `dev` juga memuat garis developing sisi Bull dan Bear (hitungan tab Research).
 
     Raises:
         ProfileError: Pengaturan tidak bisa dipakai, rentang terbalik, atau lebih panjang dari `MAX_RANGE_DAYS`.
@@ -494,6 +503,7 @@ def range_profile(
         )
         key = (
             "range",
+            dev_split,
             with_trades,
             symbol,
             ticks_per_row,
@@ -508,8 +518,9 @@ def range_profile(
         body = _DAY_CACHE.get(key)
         if body is None:
             body = _compute_day(
-                chunk, symbol, ticks_per_row, va_percent, size, trades if with_trades else None, detail=True
-            )
+                chunk, symbol, ticks_per_row, va_percent, size, trades if with_trades else None, detail=True,
+                dev_split=dev_split,
+            )  # fmt: skip
             if body is None:
                 continue
             _DAY_CACHE[key] = body

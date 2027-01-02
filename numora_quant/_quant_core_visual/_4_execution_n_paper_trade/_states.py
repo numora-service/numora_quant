@@ -21,6 +21,7 @@ import reflex as rx
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_indicators as li
+from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_presets as presets
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import ml_view as mv
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import session_view as sv
@@ -30,7 +31,17 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade.cli import 
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade.journal import DEFAULT_RUNTIME_DIR
 
 CHART_ID = "numora-live-chart"
-INDICATOR_TABS = ["Profil harian", "Volatilitas ML"]
+GENERAL_TABS = ["Level", "Harian", "Simpan"]  # sub-tab kartu Umum di dock Setting
+SESSION_KEY = "session"
+CVD_KEY = "cvd"
+# Lencana di samping tombol Setting: (teks, saklar profil session yang menyalakannya).
+BADGES = (
+    ("FP session", ("fp_session",)),
+    ("TPO", ("tpo",)),
+    ("VP", ("vp",)),
+    ("Delta", ("delta",)),
+    ("Open", ("open_line",)),
+)
 TABLE_TABS = ["Trade", "Order ditolak", "Jurnal"]
 TAIL_BARS = 3  # candle tutup terakhir yang ikut dikirim tiap detik (menutup celah bila satu detik terlewat)
 VISIBLE_BARS = 150  # candle yang terlihat saat chart dibuka
@@ -86,7 +97,16 @@ class Execution_State(rx.State):
     # Sisa waktu sampai candle berjalan tutup, di bawah label harga terakhir seperti TradingView (permintaan pemilik
     # 2 Jan 2027). Hanya tampil selama proses sesi berjalan.
     Show_Countdown: bool = True
-    Indicator_Tab: str = INDICATOR_TABS[0]
+    # Dock Setting (tata letak sama dengan Setting chart Simulasi): enam kartu di tepi bawah layar.
+    Dock_Open: bool = False
+    ML_Open: bool = False  # panel Indikator ML (tombol di bar atas chart)
+    General_Tab: str = GENERAL_TABS[0]
+    Profile: dict[str, str] = {}  # setting profil session (indikator `session`) sebagai teks, untuk saklar dan kotak
+    Profile_Rev: int = 0  # dinaikkan agar kotak angka dibuat ulang setelah isian ditolak
+    Profile_Error: str = ""
+    Badges: list[str] = []
+    Cvd_On: bool = False
+    Cvd_Reset: bool = True
     FP_Ticks: str = str(tf.DEFAULT_TICKS_PER_ROW)
     FP_Ratio: str = f"{tf.DEFAULT_RATIO:g}"
     Profile_Ticks: str = str(lp.DEFAULT_TICKS_PER_ROW)
@@ -106,6 +126,17 @@ class Execution_State(rx.State):
     Indicator_Error: str = ""
     Chart_Height: str = f"{CHART_HEIGHT}px"
     Saved_Indicators: str = rx.LocalStorage("", name="numora_live_indicators_v1")
+    # Pilihan tampilan chart (saklar dan angka) diingat browser, supaya tidak kembali ke bawaan tiap halaman dibuka.
+    Saved_Chart: str = rx.LocalStorage("", name="numora_live_chart_v1")
+    # Pola Simpan tab Research: Simpan otomatis (bawaan menyala, karena indikator live memang selalu diingat
+    # browser sejak pertama ada), tombol Simpan, dan Reset.
+    Auto_Save: str = rx.LocalStorage("True", name="numora_live_autosave")
+    Save_Notice: str = ""
+    # Setting BERNAMA (permintaan pemilik 2 Jan 2027): seluruh isi dock + indikator, lihat `live_presets`.
+    Sets: list[str] = []
+    Set_Name: str = ""
+    Set_Error: str = ""
+    Set_Notice: str = ""
 
     Watch_Running: bool = False  # proses "pantau pasar" sedang berjalan
     Watch_Starting: bool = False  # tombol sudah ditekan, candle pertama belum sampai
@@ -194,7 +225,9 @@ class Execution_State(rx.State):
 
     def _indicators(self, view: dict, first_pane: int, *, light_only: bool) -> dict[str, Any]:
         """Hitung indikator terpasang. Kegagalan apa pun ditulis sebagai pesan; chart candle tetap jalan."""
-        empty: dict[str, Any] = {"legend": [], "overlays": [], "drawings": [], "ranges": [], "notes": []}
+        empty: dict[str, Any] = {
+            "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+        }  # fmt: skip
         if not self._active:
             self.Indicator_Error = ""
             return empty
@@ -243,29 +276,127 @@ class Execution_State(rx.State):
         self.Edit_Fields = sim.edit_fields(item)
         self.Edit_Error = ""
 
-    def _changed(self):
-        """Daftar indikator berubah: simpan di browser lalu gambar ulang (posisi gulir dipertahankan)."""
-        self.Saved_Indicators = json.dumps(
-            [
-                {"key": item["key"], "params": item["params"], "visible": item.get("visible", True)}
-                for item in self._active
-            ]
-        )
+    def _item(self, key: str) -> dict[str, Any] | None:
+        """Indikator terpasang pertama dengan kunci `key`."""
+        return next((item for item in self._active if item["key"] == key), None)
+
+    def _session_params(self) -> dict[str, Any]:
+        """Setting profil session yang berlaku. Belum terpasang = angka bawaan dengan semua bagian mati, supaya
+        saklar di dock menunjukkan apa yang benar-benar digambar."""
+        session = self._item(SESSION_KEY)
+        if session is not None:
+            return dict(session["params"])
+        return {**ci.get(SESSION_KEY).defaults(), **dict.fromkeys(sim.SESSION_PARTS, False), "open_line": False}
+
+    def _sync_dock(self) -> None:
+        """Isi dock Setting dari indikator terpasang, supaya dock, legenda, dan chart menunjukkan hal yang sama."""
+        session = self._item(SESSION_KEY)
+        fields = sim.edit_fields({"key": SESSION_KEY, "params": self._session_params()})
+        self.Profile = {row["key"]: row["value"] for row in fields}
+        shown = session is not None and bool(session.get("visible", True))
+        badges = [text for text, names in BADGES if shown and any(self.Profile.get(name) == "1" for name in names)]
+        cvd = self._item(CVD_KEY)
+        self.Cvd_On = cvd is not None and bool(cvd.get("visible", True))
+        self.Cvd_Reset = bool(cvd["params"].get("reset", True)) if cvd is not None else True
+        if self.Show_Footprint:
+            badges = ["Footprint", *badges]
+        self.Badges = [*badges, "CVD"] if self.Cvd_On else badges
+
+    def _set_profile(self, key: str, value: Any):
+        """Ganti satu setting profil session lalu gambar ulang. Profil yang belum terpasang dipasang sekalian."""
+        session = self._item(SESSION_KEY)
+        try:
+            params = ci.get(SESSION_KEY).clean({**self._session_params(), key: value})
+            if session is None:
+                self._active = [*self._active, sim.new_item(SESSION_KEY, self._active, params)]
+            else:
+                self._active = [
+                    {**item, "params": params, "visible": True} if item["id"] == session["id"] else item
+                    for item in self._active
+                ]
+        except ci.IndicatorError as exc:
+            self.Profile_Error = str(exc)
+            self.Profile_Rev += 1
+            return None
+        self.Profile_Error = ""
+        self._list()
+        return self._changed()
+
+    def _set_cvd(self, visible: bool, reset: bool):
+        cvd = self._item(CVD_KEY)
+        try:
+            if cvd is None:
+                item = sim.new_item(CVD_KEY, self._active, {"reset": reset})
+                self._active = [*self._active, {**item, "visible": visible}]
+            else:
+                self._active = [{**row, "visible": visible} if row["id"] == cvd["id"] else row for row in self._active]
+                self._active = sim.with_params(self._active, cvd["id"], {"reset": reset})
+        except ci.IndicatorError as exc:
+            self.Profile_Error = str(exc)
+            return None
+        self.Profile_Error = ""
+        self._list()
+        return self._changed()
+
+    def _store_items(self, force: bool = False) -> None:
+        """Dock disamakan dengan indikator terpasang; disimpan di browser bila Simpan otomatis menyala atau `force`."""
+        self._sync_dock()
+        if force or self.Auto_Save == "True":
+            self.Saved_Indicators = json.dumps(presets.pack_items(self._active))
         if not self._active:
             self.Legend = []
+
+    def _changed(self):
+        """Daftar indikator berubah: simpan di browser lalu gambar ulang (posisi gulir dipertahankan)."""
+        self._store_items()
         return self._refresh(full=True, keep_view=True)
 
+    def _snapshot(self) -> dict[str, bool | str]:
+        """Pilihan tampilan chart saat ini: saklar (`FLAGS`) dan isian angka (`VALUES`)."""
+        out: dict[str, bool | str] = {name: bool(getattr(self, name)) for name in FLAGS}
+        out.update({name: str(getattr(self, name)) for name in VALUES})
+        return out
+
+    def _apply_snapshot(self, data: Any) -> None:
+        """Pasang pilihan tampilan dari simpanan. Nama yang tidak dikenal atau bentuknya salah diabaikan."""
+        if not isinstance(data, dict):
+            return
+        for name in FLAGS:
+            if isinstance(data.get(name), bool):
+                setattr(self, name, data[name])
+        for name in VALUES:
+            if isinstance(data.get(name), str):
+                setattr(self, name, data[name])
+
+    def _remember(self, force: bool = False) -> None:
+        """Pilihan tampilan diingat browser bila Simpan otomatis menyala atau `force` (ditulis hanya bila berubah)."""
+        if not force and self.Auto_Save != "True":
+            return
+        text = json.dumps(self._snapshot())
+        if text != self.Saved_Chart:
+            self.Saved_Chart = text
+
     def _restore(self) -> None:
-        """Baca indikator yang disimpan browser (sekali per halaman dibuka)."""
+        """Baca pilihan tampilan dan indikator yang disimpan browser (sekali per halaman dibuka)."""
         if self._restored:
             return
         self._restored = True
+        if self.Saved_Chart:
+            try:
+                self._apply_snapshot(json.loads(self.Saved_Chart))
+            except (ValueError, TypeError):
+                pass
+        try:
+            self.Sets, self.Set_Error = presets.names(), ""
+        except presets.PresetError as exc:
+            self.Sets, self.Set_Error = [], str(exc)
         if self._active or not self.Saved_Indicators:
             return
         try:
             self._active = li.clean_items(json.loads(self.Saved_Indicators))
         except (ValueError, TypeError):
             self._active = []
+        self._sync_dock()
 
     def _numbers(self, identity: dict, has_base: bool) -> str:
         """Baca input angka bebas. Yang tidak sah tidak dipakai: chart tetap di nilai sah terakhir."""
@@ -425,6 +556,7 @@ class Execution_State(rx.State):
                 overlays=drawn["overlays"],
                 drawings=drawn["drawings"],
                 ranges=drawn["ranges"],
+                opens=drawn["opens"],
                 keep_view=keep_view,
                 visible_bars=FOOTPRINT_VISIBLE_BARS if self.Show_Footprint else VISIBLE_BARS,
                 options={
@@ -440,6 +572,10 @@ class Execution_State(rx.State):
                     "footprint_ticks": self._fp_ticks,
                     "wheel": self.Wheel_Zoom,
                     "ranges": profiles_on,  # profil session (indikator) digambar lapis profil rentang
+                    # Mode Berjarak profil session: slot kosong sesudah tiap session (0 = menyatu dengan candle).
+                    "session_gap": int(drawn.get("session_gap", 0)),
+                    # Gaya footprint (Statis atau Dinamis) satu saklar untuk footprint per candle dan session.
+                    "footprint_dynamic": bool(self._session_params().get("fp_dynamic")),
                 },
             )
             call = "setData"
@@ -463,7 +599,7 @@ class Execution_State(rx.State):
                     self._ind_stamp = stamp
                     self._set_legend(drawn["legend"])
                     if profiles_on:
-                        payload.update(ranges=drawn["ranges"])
+                        payload.update(ranges=drawn["ranges"], opens=drawn["opens"])
             call = "update"
         script = (
             f"(window.NumoraLive ? window.NumoraLive.{call}({json.dumps(CHART_ID)}, "
@@ -479,6 +615,7 @@ class Execution_State(rx.State):
         self._watch_poll()
         self._restored = False
         self._restore()
+        self._sync_dock()
         return self._refresh(full=True)
 
     @rx.event
@@ -547,6 +684,7 @@ class Execution_State(rx.State):
         """Input angka bebas (timeframe chart, jumlah candle, tick per baris, value area, footprint)."""
         if name in VALUES:
             setattr(self, name, str(value))
+            self._remember()
             return self._refresh()
         return None
 
@@ -554,10 +692,149 @@ class Execution_State(rx.State):
     def set_flag(self, name: str, value: bool):
         if name in FLAGS:
             setattr(self, name, bool(value))
+            self._sync_dock()
+            self._remember()
             # Footprint butuh candle lebar: saat dinyalakan atau dimatikan, jumlah candle terlihat ikut diatur
             # ulang. Pilihan lain mempertahankan posisi gulir.
             return self._refresh(full=True, keep_view=name != "Show_Footprint")
         return None
+
+    # ------------------------------------------------------------------ kejadian: simpan (pola tab Research)
+    @rx.event
+    def set_auto_save(self, value: bool):
+        """Simpan otomatis: tiap perubahan isi dock dan indikator langsung disimpan di browser."""
+        self.Auto_Save = "True" if value else "False"
+        self.Save_Notice = ""
+        if value:
+            self._remember(force=True)
+            self._store_items(force=True)
+            self.Save_Notice = "Simpan otomatis menyala: tersimpan di browser."
+
+    @rx.event
+    def save_chart(self):
+        """Tombol Simpan: isi dock dan indikator terpasang disimpan di browser, dipakai lagi saat halaman dibuka."""
+        self._remember(force=True)
+        self._store_items(force=True)
+        self.Save_Notice = "Tersimpan di browser."
+
+    @rx.event
+    def reset_chart(self):
+        """Tombol Reset: isi dock kembali ke bawaan dan simpanan browser dihapus.
+
+        Profil session dan CVD dilepas (bawaan: mati); indikator lain dari tombol Indikator dibiarkan.
+        """
+        fields = type(self).get_fields()
+        for name in (*FLAGS, *VALUES):
+            setattr(self, name, fields[name].default)
+        self._active = [item for item in self._active if item["key"] not in (SESSION_KEY, CVD_KEY)]
+        self.Saved_Chart = ""
+        self.Edit_Id, self.Profile_Error = "", ""
+        self.Profile_Rev += 1
+        self._list()
+        self._store_items(force=True)
+        self.Save_Notice = "Dikembalikan ke bawaan."
+        return self._refresh(full=True)
+
+    # ------------------------------------------------------------------ kejadian: simpanan bernama
+    @rx.event
+    def set_set_name(self, value: str):
+        self.Set_Name = str(value)
+
+    @rx.event
+    def save_set(self):
+        """Tombol Simpan: seluruh isi dock dan indikator terpasang disimpan dengan nama yang diketik."""
+        self.Set_Notice = ""
+        try:
+            self.Sets = presets.save_set(self.Set_Name, self._snapshot(), self._active)
+        except presets.PresetError as exc:
+            self.Set_Error = str(exc)
+            return
+        self.Set_Error = ""
+        self.Set_Notice = f"Simpanan '{presets.clean_name(self.Set_Name)}' tersimpan."
+
+    @rx.event
+    def load_set(self, name: str):
+        """Klik nama setting: pilihan tampilan dan indikator diganti isi setting itu, lalu chart digambar ulang."""
+        self.Set_Notice = ""
+        try:
+            data = presets.load_set(name)
+        except presets.PresetError as exc:
+            self.Set_Error = str(exc)
+            return None
+        self._apply_snapshot(data["settings"])
+        self._active = li.clean_items(data["items"])
+        skipped = len(data["items"]) - len(self._active)
+        self.Edit_Id, self.Profile_Error, self.Set_Error = "", "", ""
+        self.Set_Name = str(name)
+        self.Set_Notice = f"Simpanan '{name}' dimuat." + (
+            f" {skipped} indikator dilewati karena sudah tidak tersedia." if skipped else ""
+        )
+        self._list()
+        self._remember()
+        self._store_items()
+        self.Profile_Rev += 1
+        return self._refresh(full=True)
+
+    @rx.event
+    def delete_set(self, name: str):
+        self.Set_Notice = ""
+        try:
+            self.Sets = presets.delete_set(name)
+        except presets.PresetError as exc:
+            self.Set_Error = str(exc)
+            return
+        self.Set_Error = ""
+        self.Set_Notice = f"Simpanan '{name}' dihapus."
+
+    # ------------------------------------------------------------------ kejadian: dock Setting
+    @rx.event
+    def toggle_dock(self):
+        """Tombol Setting: buka atau tutup dock setting di tepi bawah layar."""
+        self.Dock_Open = not self.Dock_Open
+        if self.Dock_Open:
+            self._sync_dock()
+
+    @rx.event
+    def toggle_ml(self):
+        """Tombol Indikator ML: buka atau tutup panel hasil penelitian ML di atas chart."""
+        self.ML_Open = not self.ML_Open
+
+    @rx.event
+    def set_general_tab(self, value: str):
+        if value in GENERAL_TABS:
+            self.General_Tab = value
+
+    @rx.event
+    def set_profile_switch(self, key: str, value: bool):
+        """Saklar profil session di dock (Show Session, Developing, garis level, garis open session)."""
+        return self._set_profile(key, bool(value))
+
+    @rx.event
+    def set_profile_choice(self, key: str, value: str):
+        """Pilihan dua keadaan di dock (gaya footprint Statis atau Dinamis, profil Menyatu atau Berjarak)."""
+        labels = ci.SESSION_CHOICES.get(key)
+        if labels is None or value not in labels:
+            return None
+        return self._set_profile(key, value == labels[1])
+
+    @rx.event
+    def set_profile_number(self, key: str, value: str):
+        """Angka di dock, diterapkan saat kotaknya ditinggalkan. Yang di luar batas ditolak dengan pesan."""
+        if str(value).strip() == self.Profile.get(key, "") and self._item(SESSION_KEY) is not None:
+            return None  # tidak berubah: chart tidak perlu disusun ulang
+        return self._set_profile(key, str(value))
+
+    @rx.event
+    def set_cvd(self, value: bool):
+        """Saklar Tampilkan CVD: pasang (atau tampilkan lagi) candle CVD di panel bawah; mati = disembunyikan."""
+        if not value and self._item(CVD_KEY) is None:
+            return None
+        return self._set_cvd(bool(value), self.Cvd_Reset)
+
+    @rx.event
+    def set_cvd_reset(self, value: bool):
+        """Saklar Reset per session. CVD yang belum terpasang dipasang sekalian."""
+        return self._set_cvd(True, bool(value))
 
     # ------------------------------------------------------------------ kejadian: indikator chart
     @rx.event
@@ -652,11 +929,6 @@ class Execution_State(rx.State):
     def reset_edit(self):
         """Tombol Bawaan: kembalikan semua angka indikator ini ke nilai bawaan."""
         return self._apply({})
-
-    @rx.event
-    def set_indicator_tab(self, value: str):
-        if value in INDICATOR_TABS:
-            self.Indicator_Tab = value
 
     @rx.event
     def set_table_tab(self, value: str):
