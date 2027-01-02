@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._1_data_n_research.io import metrics_store as ms
 from numora_quant._quant_core_calculation._1_data_n_research.io import option_store as ops
 from numora_quant._quant_core_calculation._1_data_n_research.io import trade_store as ts
@@ -1278,6 +1279,20 @@ def test_gamma_per_strike_sends_one_profile_per_snapshot_and_never_uses_a_later_
 def free(store, **kwargs):
     kwargs.setdefault("bars", 60)
     return sv.build([], sv.FREE_ID, data_dir=store, **kwargs)
+
+
+def test_free_chart_follows_the_active_coin(store, minute_bars, tmp_path):
+    other = tmp_path / "store"
+    write_klines(other, rows_to_frame(raw_klines(minute_bars)), "ETHUSDT", "1m")
+    assert free(other, free_symbol="ETHUSDT")["head"]["symbol"] == "ETHUSDT (futures)"
+    with pytest.raises(sv.SimError):  # coin aktif bawaan (BTCUSDT) tidak punya candle di folder ini
+        free(other)
+    coin_store.add("ETHUSDT")
+    coin_store.set_active("ETHUSDT")
+    shown = free(other)  # tanpa `free_symbol`: coin aktif dari pemilih coin
+    assert shown["head"]["symbol"] == "ETHUSDT (futures)" and len(shown["payload"]["candles"]) == 60
+    with pytest.raises(sv.SimError):
+        free(store)  # folder yang hanya berisi BTCUSDT
 
 
 def test_free_chart_needs_no_record_and_opens_on_the_newest_candles(store, minute_bars):

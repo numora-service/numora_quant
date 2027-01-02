@@ -8,6 +8,7 @@ yang hanya menampilkan pasar saat ini (tanpa strategi, tanpa order). Sesi paper 
 
 import reflex as rx
 
+from numora_quant._components.coin.coin_picker import Coin_State
 from numora_quant._components.template.terminal_template import terminal_template
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import live_profile as lp
@@ -123,11 +124,13 @@ def _watch_button() -> rx.Component:
         ),
         rx.button(
             rx.icon("radio", size=13),
-            "Pantau pasar live",
+            "Pantau pasar live ",
+            Coin_State.Active,
             size="1",
             variant="solid",
             color_scheme="green",
-            title="Tampilkan candle dan transaksi BTCUSDT futures yang sedang berjalan. Data publik Binance; tanpa "
+            title="Tampilkan candle dan transaksi futures coin aktif (pilih di kanan atas) yang sedang berjalan. Data "
+            "publik Binance; tanpa "
             "strategi, tanpa posisi, tanpa order, dan tidak dihitung sebagai pengujian.",
             on_click=S.start_watch,
         ),
@@ -1288,7 +1291,7 @@ def _usage() -> rx.Component:
             line(
                 "Pantau pasar live",
                 _note(
-                    "Apa: tombol di baris atas yang menampilkan candle dan transaksi BTCUSDT futures yang sedang "
+                    "Apa: tombol di baris atas yang menampilkan candle dan transaksi futures coin aktif yang sedang "
                     "berjalan (sesi bernama 'pasar'). Guna: melihat pasar saat ini dengan Volume Profile, TPO, "
                     "volume delta, dan Footprint tanpa mengetik perintah. Cara baca: sama dengan sesi lain; kartu "
                     "Akun tidak berubah karena tidak ada posisi. Batasan: tanpa strategi, tanpa posisi, tanpa order, "

@@ -37,7 +37,7 @@ import pandas as pd
 from .._1_data_n_research.features._tpo_compute import session_median
 from .._1_data_n_research.features.kit import render as kit_render
 from .._1_data_n_research.features.kit import script as kit_script
-from .._1_data_n_research.io import metrics_store, option_store
+from .._1_data_n_research.io import coin_store, metrics_store, option_store
 from .._1_data_n_research.io.kline_store import kline_folder, read_klines
 from .._1_data_n_research.io.trade_store import TradeDays
 from .._2_strategy import chart_indicators as ci
@@ -71,7 +71,7 @@ NOT_A_TEST = (
 
 # Chart bebas: tidak terikat catatan pengujian. Hanya candle, indikator, skrip, dan profil; tidak ada trade.
 FREE_ID = "BEBAS"
-FREE_SYMBOL = "BTCUSDT"
+FREE_SYMBOL = "BTCUSDT"  # bawaan lama; chart Bebas sekarang memakai coin aktif (`coin_store.active`)
 FREE_MARKET = "futures"
 FREE_TIMEFRAME = 60
 TRADE_HEAD = ("trade", "trade_entry", "trade_exit", "trade_stop", "trade_result", "trade_cost", "trade_fold")
@@ -1579,6 +1579,7 @@ def build(
     spans: Sequence[tuple[int, int]] | None = None,
     runs_root: str | Path | None = None,
     data_dir: str | Path | None = None,
+    free_symbol: str | None = None,
 ) -> Row:
     """Semua yang dibutuhkan layar untuk satu jendela simulasi.
 
@@ -1597,6 +1598,7 @@ def build(
         spans: Untuk panel per jam dan per menit (`block_spans`): hanya candle di dalam rentang-rentang ini yang
             digambar (rentang boleh tidak berurutan), profil session dihitung per rentang, dan `window` diabaikan.
             Indikator tetap dihitung dari riwayat penuh sebelum candle itu, sama seperti chart utama.
+        free_symbol: Coin chart Bebas. None = coin aktif dari pemilih coin (`coin_store.active`).
 
     Mengembalikan dict: `payload` (kiriman ke `NumoraLive.setData`), `head` (ringkasan teks), `legend` (baris
     indikator di chart), `rows` (tabel trade di layar), `notes`, `trade_no`, `total`, `bars`.
@@ -1609,7 +1611,8 @@ def build(
     own: Any
     if free:
         own = FREE_TIMEFRAME if timeframe is None else timeframe  # tidak ada catatan: timeframe chart yang berlaku
-        record = {"id": FREE_ID, "symbol": FREE_SYMBOL, "market": FREE_MARKET, "strategy": ""}
+        coin = (free_symbol or coin_store.active()).upper()
+        record = {"id": FREE_ID, "symbol": coin, "market": FREE_MARKET, "strategy": ""}
     else:
         records = list(records)
         record = _record(records, run_id)
@@ -1643,7 +1646,7 @@ def build(
                 raise SimError("Belum ada blok yang dipilih.")
             start_ms, end_ms, cuts = _free_window((spans[0][0], spans[-1][1]), tf_ms, MAX_BARS)
         elif window is None:
-            newest = _newest_ms(FREE_SYMBOL, FREE_MARKET, data_dir) // tf_ms * tf_ms
+            newest = _newest_ms(symbol, FREE_MARKET, data_dir) // tf_ms * tf_ms
             start_ms, end_ms, cuts = _free_window((newest - bars * tf_ms, newest), tf_ms, limit)
         else:
             start_ms, end_ms, cuts = _free_window(window, tf_ms, limit)

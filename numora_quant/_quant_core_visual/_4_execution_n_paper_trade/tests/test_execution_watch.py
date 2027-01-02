@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import watch as wt
 from numora_quant._quant_core_visual._4_execution_n_paper_trade import _states as states
 from numora_quant._quant_core_visual._4_execution_n_paper_trade import index as page
@@ -16,16 +17,23 @@ from numora_quant._quant_core_visual._4_execution_n_paper_trade._states import W
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr(states, "DEFAULT_RUNTIME_DIR", tmp_path / "live")
     calls: list[str] = []
-    box = {"running": False, "log": "", "started": True}
+    box = {"running": False, "log": "", "started": True, "symbol": ""}
 
     def status(runtime_dir, session):
         assert session == WATCH_SESSION
-        return {"running": box["running"], "pid": 7 if box["running"] else None, "log": box["log"]}
+        return {
+            "running": box["running"],
+            "pid": 7 if box["running"] else None,
+            "log": box["log"],
+            "symbol": box["symbol"] if box["running"] else "",
+        }
 
-    def start(runtime_dir, session):
+    def start(runtime_dir, session, *, symbol="BTCUSDT"):
         calls.append("start")
         was = box["running"]
         box["running"] = True
+        if not was:
+            box["symbol"] = symbol
         return {"running": True, "pid": 7, "log": "", "started": box["started"] and not was}
 
     def stop(runtime_dir, session):
@@ -97,7 +105,7 @@ def test_stop_button_stops_only_the_watch_process(state):
 def test_start_failure_is_shown_and_page_load_reads_the_process_state(state, monkeypatch):
     obj, box, calls, root = state
 
-    def broken(runtime_dir, session):
+    def broken(runtime_dir, session, *, symbol="BTCUSDT"):
         raise wt.WatchError("Proses pantau pasar tidak bisa dimulai: python tidak ada")
 
     monkeypatch.setattr(wt, "start", broken)
@@ -105,6 +113,18 @@ def test_start_failure_is_shown_and_page_load_reads_the_process_state(state, mon
     box["running"] = True
     obj.on_load()
     assert obj.Watch_Running
+
+
+def test_watch_follows_the_active_coin_and_restarts_when_the_coin_changes(state):
+    obj, box, calls, _ = state
+    obj.start_watch()
+    assert calls == ["start"] and box["symbol"] == "BTCUSDT"
+    obj.start_watch()  # coin sama: proses yang sudah jalan dibiarkan
+    assert calls == ["start", "start"] and box["symbol"] == "BTCUSDT"
+    coin_store.add("ETHUSDT")
+    coin_store.set_active("ETHUSDT")
+    obj.start_watch()  # coin diganti: pantauan BTCUSDT dihentikan, lalu ETHUSDT dimulai
+    assert calls == ["start", "start", "stop", "start"] and box["symbol"] == "ETHUSDT"
 
 
 def test_page_builds_with_the_watch_button_and_its_explanation():

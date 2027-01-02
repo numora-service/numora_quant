@@ -78,12 +78,21 @@ def _tail(path: Path) -> str:
 
 
 def status(runtime_dir: str | Path, session: str = WATCH_SESSION) -> dict[str, Any]:
-    """Keadaan proses pantau: `running`, `pid`, dan beberapa baris terakhir keluarannya (`log`)."""
+    """Keadaan proses pantau: `running`, `pid`, beberapa baris terakhir keluarannya (`log`), dan `symbol`."""
     name = _name(session)
     folder = control_dir(runtime_dir)
     pid = _pid(folder / f"{name}.pid")
     running = pid is not None and _alive(pid)
-    return {"running": running, "pid": pid if running else None, "log": _tail(folder / f"{name}.log")}
+    try:
+        symbol = (folder / f"{name}.symbol").read_text(encoding="utf-8").strip().upper()
+    except OSError:
+        symbol = ""
+    return {
+        "running": running,
+        "pid": pid if running else None,
+        "log": _tail(folder / f"{name}.log"),
+        "symbol": symbol if running else "",
+    }
 
 
 def command(runtime_dir: str | Path, session: str, symbol: str, market: str) -> list[str]:
@@ -139,7 +148,8 @@ def start(
         raise WatchError(f"Proses pantau pasar tidak bisa dimulai: {exc}") from exc
     _CHILDREN[int(child.pid)] = child
     (folder / f"{name}.pid").write_text(str(int(child.pid)), encoding="utf-8")
-    return {"running": True, "pid": int(child.pid), "log": "", "started": True}
+    (folder / f"{name}.symbol").write_text(symbol.upper(), encoding="utf-8")
+    return {"running": True, "pid": int(child.pid), "log": "", "started": True, "symbol": symbol.upper()}
 
 
 def stop(

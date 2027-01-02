@@ -3330,7 +3330,8 @@ pengujian". Tidak ada strategi yang dijalankan, holdout tidak dibuka, hitungan p
 
 - Muat otomatis saat chart digeser dengan mouse belum ada; pindah waktu lewat panah, tombol Cari, atau navigator
   tanggal. Satu layar paling banyak 2.000 candle (untuk timeframe kecil lebih sedikit, batas lama).
-- Simbol chart Bebas tetap BTCUSDT futures; belum ada pilihan simbol atau pasar spot.
+- Simbol chart Bebas tetap BTCUSDT futures; belum ada pilihan simbol atau pasar spot. (Pembaruan 3 Jan 2027:
+  chart Bebas mengikuti coin aktif dari pemilih coin; pasar spot tetap belum ada.)
 - Belum dicek di Mac pemilik.
 
 ### Keputusan dan asumsi
@@ -3384,6 +3385,53 @@ Hanya One-way, hanya Market dan Limit, stop loss dan take profit selalu menutup 
 tanpa pemicu mark price) dan dari tiket hanya untuk order Market, leverage mengikuti akun Binance, tanpa
 pembaruan otomatis. Perilaku order `closePosition` yang tertinggal setelah posisi tertutup belum terdokumentasi
 di Binance; Numora menampilkannya dan menyediakan tombol batal. Risk engine sesi tidak memeriksa order manual. Rincian: `docs/LIVE_UI.md`.
+
+## Pemilih coin (3 Jan 2027)
+
+Permintaan pemilik: "fitur agar aku bisa memilih coin coin yang ingin aku teliti, simulasi dan live trade, ketika
+aku ganti coin dia mencari kan juga data dan diubah ke parquete".
+
+### Yang selesai
+
+- `io/coin_store.py` (baru): daftar coin, coin aktif, bulan awal unduhan, dan aturan bursa per coin, disimpan di
+  `runtime/app/coins.json` (tidak masuk git). Paling banyak 20 coin.
+- `_components/coin/coin_picker.py` (baru): pemilih coin di kanan atas SETIAP halaman, dengan dialog "Kelola
+  coin" (tambah, pakai, unduh, keluarkan, isian "Unduh sejak"). Dialog memuat keterangan apa, cara pakai, batas.
+- Ganti coin = coin disimpan, candle 1 menit futures coin itu diunduh ke parquet lewat jalur yang sudah ada
+  (`/fast_api/download_vision`, berkas harian data.binance.vision, dari bulan "Unduh sejak" sampai kemarin UTC),
+  halaman dimuat ulang, kemajuan unduhan tampil di bawah pemilih. Candle harian dibentuk dari 1 menit lokal.
+- Yang mengikuti coin aktif: chart Research (hari, per jam, per menit, navigator bulan), chart Bebas Simulasi,
+  simbol bawaan form Backtest beserta aturan bursanya, tombol "Pantau pasar live", dan tiket order manual bila
+  tidak ada sesi yang dibuka.
+- Tick dasar: kamus lama di `get_row_size` (BTC, ETH, HYPE, SOL) tetap menang. Coin lain memakai `tickSize` dari
+  `exchangeInfo` publik yang disimpan saat coin ditambahkan; bila Binance tidak bisa dihubungi, diperkirakan
+  dari jumlah desimal candle lokal sesudah unduhan dan ditandai "perkiraan".
+- Logika TPO, Volume Profile, Aggression, dan Footprint tidak diubah. `GLASS_STYLE` tidak diubah.
+- 20 tes baru. Suite penuh: 3.735 lulus, 1 dilewati.
+
+### Status verifikasi
+
+TESTED_IN_SANDBOX untuk unduhan dan tampilan: di browser sandbox ETHUSDT ditambahkan, dipakai, 133.920 candle
+1 menit (2026-10-01 s.d. 2027-01-01) diunduh sungguhan dari data.binance.vision, lalu chart Research menampilkan
+ETHUSDT. TESTED_WITH_MOCK untuk pemeriksaan simbol: `fapi.binance.com` menolak sandbox (HTTP 451), jadi
+`exchangeInfo` hanya diuji dengan jawaban tiruan; di browser yang teruji adalah jalur "belum bisa diperiksa".
+Belum dicek di Mac pemilik.
+
+### Yang TIDAK dilakukan
+
+Tidak ada pengujian strategi baru; hitungan pengujian tetap 2.646. Holdout tidak dibuka. Tidak ada order
+terkirim. Tidak ada indikator baru.
+
+### Batasan
+
+- Transaksi (aggTrades) untuk Footprint dan Delta VP tidak diunduh otomatis; unduh dari tab Data.
+- Tab Seasonal dan Machine Learning masih menghitung BTCUSDT.
+- Mesin TPO, VP, dan Footprint memakai baris bilangan bulat (minimal 1 satuan harga). Coin berharga kecil
+  (di bawah kira-kira 200) profilnya kasar; dialog menampilkan peringatannya per coin. Mengubahnya berarti
+  menyentuh inti TPO milik pemilik (NEEDS_OWNER_DECISION).
+- Menguji strategi di coin baru menambah hitungan pengujian, dan tanggal holdout tetap terkunci untuk semua coin.
+- Pantau pasar live hanya satu proses: memulai untuk coin lain menghentikan yang sedang berjalan.
+- Sesi strategi yang sudah ada tetap memakai simbol sesinya sendiri, bukan coin aktif.
 
 ## Temuan riset BTCUSDT perpetual
 

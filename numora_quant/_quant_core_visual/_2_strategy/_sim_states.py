@@ -20,6 +20,7 @@ from typing import Any
 
 import reflex as rx
 
+from numora_quant._quant_core_calculation._1_data_n_research.io import coin_store
 from numora_quant._quant_core_calculation._2_strategy import chart_indicators as ci
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_presets as presets
 from numora_quant._quant_core_calculation._3_backtest_n_optimizing import sim_view as sim
@@ -164,6 +165,7 @@ class Sim_State(rx.State):
     _parked: list[Any] = [0, [], sim.DEFAULT_BARS]  # timeframe, jendela, jumlah candle mode yang sedang tidak tampil
     _view: list[int] = []  # [awal, akhir) ms layar yang sedang tampil (dipakai panah geser chart bebas)
     _started: bool = False
+    _coin: str = ""  # coin aktif saat terakhir digambar; berubah = jendela chart Bebas kembali ke data terbaru
 
     # ------------------------------------------------------------------ bantuan
     def _list(self) -> None:
@@ -399,6 +401,15 @@ class Sim_State(rx.State):
         """Sub-tab dibuka (kotak chart baru terpasang): baca catatan lalu gambar."""
         readable = self._read()
         self._hour_sig, self._minute_sig = "", ""  # kotak chart baru terpasang: panel digambar ulang
+        coin = coin_store.active()
+        if coin != self._coin:  # coin diganti lewat pemilih coin: tanggal chart Bebas coin lama belum tentu ada
+            if self._coin:
+                if self.Free:
+                    self._window = []
+                else:
+                    self._parked = [self._parked[0], [], self._parked[2]]
+                self._drill_day, self.Drill_Day, self.Blocks = 0, "", []
+            self._coin = coin
         self._list()
         try:
             self.Sets, self.Set_Error = presets.names(), ""

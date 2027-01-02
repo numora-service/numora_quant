@@ -62,7 +62,8 @@ GUIDE = (
     "hasil bersih sudah dikurangi fee dan funding."
 )
 FREE_GUIDE = (
-    "Chart bebas: candle BTCUSDT futures yang sudah diunduh, tanpa trade. Isi timeframe dan jumlah candle lalu tekan "
+    "Chart bebas: candle futures coin aktif (pilih di kanan atas halaman) yang sudah diunduh, tanpa trade. Isi "
+    "timeframe dan jumlah candle lalu tekan "
     "Tampilkan; panah menggeser satu layar ke kiri atau kanan; Cari membuka layar mulai tanggal yang diisi; tab "
     "tanggal di tepi bawah layar membuka session pilihan. Pasang indikator, skrip, dan profil sesukamu."
 )

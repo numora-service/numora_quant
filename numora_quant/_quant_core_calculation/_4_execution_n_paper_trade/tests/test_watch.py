@@ -40,15 +40,16 @@ def test_command_is_the_terminal_command_without_strategy_or_keys(runtime):
 
 def test_start_status_stop_of_a_real_process(runtime, monkeypatch):
     sleeper(monkeypatch)
-    assert wt.status(runtime) == {"running": False, "pid": None, "log": ""}
-    first = wt.start(runtime)
-    assert first["running"] and first["started"] and first["pid"] > 0
+    assert wt.status(runtime) == {"running": False, "pid": None, "log": "", "symbol": ""}
+    first = wt.start(runtime, symbol="ethusdt")
+    assert first["running"] and first["started"] and first["pid"] > 0 and first["symbol"] == "ETHUSDT"
+    assert wt.status(runtime)["symbol"] == "ETHUSDT"  # coin yang dipantau diingat selama prosesnya hidup
     assert wt.control_dir(runtime) == runtime.parent / "watch"
     assert wait_until(lambda: wt.status(runtime)["log"] == "hidup")
     again = wt.start(runtime)  # tombol ditekan dua kali: tidak ada proses kedua
     assert again["running"] and not again["started"] and again["pid"] == first["pid"]
     assert wt.stop(runtime) is True
-    assert wt.status(runtime)["running"] is False
+    assert wt.status(runtime)["running"] is False and wt.status(runtime)["symbol"] == ""
     assert not (wt.control_dir(runtime) / "pasar.pid").exists()
     assert wt.stop(runtime) is False  # sudah berhenti
 
