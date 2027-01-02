@@ -1264,9 +1264,9 @@ _SESSION_PARAMS = (
         "Beri jarak antar session",
         False,
         BOOL,
-        hint="Mati (Menyatu): profil digambar di atas candle seperti biasa. Nyala (Berjarak): sesudah tiap session "
-        "disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
-        "itu sehingga tidak menutup candle session berikutnya.",
+        hint="Mati (Menyatu): profil digambar di atas candle seperti biasa. Nyala (Berjarak): di awal dan di akhir "
+        "tiap session disisipkan ruang kosong, dan Volume Profile, Delta, TPO, serta tabel footprint session "
+        "digambar di ruang itu sehingga tidak menutup candle.",
         group=_SESSION_LAYOUT,
     ),
     ParamSpec(
@@ -1276,27 +1276,65 @@ _SESSION_PARAMS = (
         INT,
         2,
         MAX_GAP_BARS,
-        "Lebar ruang kosong sesudah tiap session, dalam jumlah candle. Ruang itu dibagi untuk bagian yang menyala "
-        "(Volume Profile dan Delta, TPO, footprint session dua kali lebih lebar). Perbesar bila angka footprint "
-        "belum muat.",
+        "Lebar ruang kosong untuk TIAP bagian profil yang menyala, dalam jumlah candle: Volume Profile dan Delta "
+        "satu bagian, TPO satu bagian, tabel footprint session dua kali lebih lebar. Perbesar bila profil terlihat "
+        "sempit atau angka footprint belum muat.",
         _SESSION_LAYOUT,
     ),
+    ParamSpec(
+        "gap_lanes_end",
+        "Volume Profile dan Delta di akhir session",
+        False,
+        BOOL,
+        hint="Hanya untuk mode Berjarak. Mati (Awal): Volume Profile dan Delta digambar di ruang kosong sebelum "
+        "candle pertama session. Nyala (Akhir): di ruang kosong sesudah candle terakhirnya.",
+        group=_SESSION_LAYOUT,
+    ),
+    ParamSpec(
+        "gap_tpo_end",
+        "TPO di akhir session",
+        True,
+        BOOL,
+        hint="Hanya untuk mode Berjarak. Mati (Awal): TPO digambar di ruang kosong sebelum candle pertama session. "
+        "Nyala (Akhir): di ruang kosong sesudah candle terakhirnya.",
+        group=_SESSION_LAYOUT,
+    ),
+    ParamSpec(
+        "gap_fp_end",
+        "Footprint session di akhir session",
+        True,
+        BOOL,
+        hint="Hanya untuk mode Berjarak. Mati (Awal): tabel footprint session digambar di ruang kosong sebelum candle "
+        "pertama session. Nyala (Akhir): di ruang kosong sesudah candle terakhirnya.",
+        group=_SESSION_LAYOUT,
+    ),
 )
+# Mode Berjarak: saklar posisi tiap bagian profil session (nyala = akhir session), dan lebar tiap bagian dalam
+# kelipatan "Lebar jarak". Pembagian yang sama dipakai chart (`GAP_SHARE` di assets/numora_live_chart.js).
+GAP_POSITION = {"fp": "gap_fp_end", "tpo": "gap_tpo_end", "lanes": "gap_lanes_end"}
+GAP_SHARE = {"fp": 2, "tpo": 1, "lanes": 1}
 # Teks bersama dock Simulasi dan dock live (halaman Execution), supaya kedua chart menjelaskan hal yang sama.
 # Saklar profil session yang ditampilkan sebagai pilihan dua keadaan: (teks saat mati, teks saat nyala).
-SESSION_CHOICES = {"fp_dynamic": ("Statis", "Dinamis"), "gap": ("Menyatu", "Berjarak")}
+SESSION_CHOICES = {
+    "fp_dynamic": ("Statis", "Dinamis"),
+    "gap": ("Menyatu", "Berjarak"),
+    "gap_lanes_end": ("Awal", "Akhir"),
+    "gap_tpo_end": ("Awal", "Akhir"),
+    "gap_fp_end": ("Awal", "Akhir"),
+}
 FP_STYLE_NOTE = (
     "Statis: tiap sel kotak penuh, besar volume dibaca dari kepekatan warna, POC kuning. Dinamis (gaya TradingView, "
     "sama dengan tab Research): lebar sel mengikuti volumenya dibanding sel terbesar, Bear tumbuh ke kiri dan Bull "
     "ke kanan, baris POC putih. Angkanya sama; hanya cara gambarnya yang berbeda."
 )
 LAYOUT_NOTE = (
-    "Menyatu: profil digambar di atas candle (tampilan lama). Berjarak: sesudah tiap session disisipkan ruang "
-    "kosong selebar angka di atas, dan Volume Profile, Delta, TPO, serta tabel footprint session digambar di ruang "
-    "itu sehingga tidak menutup candle session berikutnya. Ruangnya dibagi untuk bagian yang menyala (tabel footprint "
-    "dua kali lebih lebar karena berisi angka); bila angka footprint belum muat, perbesar lebar jarak atau zoom "
-    "chart. Session terakhir memakai ruang kosong di kanan chart. Jarak ini hanya tampilan: tidak ada candle atau "
-    "waktu yang ditambahkan ke data."
+    "Menyatu: profil digambar di atas candle (tampilan lama). Berjarak: tiap bagian profil mendapat ruang kosong "
+    "sendiri selebar angka di atas (tabel footprint dua kali lebih lebar karena berisi angka), jadi tidak ada yang "
+    "bertumpuk dengan candle. Posisi tiap bagian bisa dipilih: Awal = sebelum candle pertama session, Akhir = "
+    "sesudah candle terakhirnya. Bila awal session sudah tergulir keluar layar, bagian yang di Awal ditempel di "
+    "tepi kiri layar di atas latar gelap supaya tetap terbaca. Session terakhir memakai ruang kosong di kanan "
+    "chart untuk bagian yang di Akhir. Bila profil terlihat sempit, perbesar lebar jarak atau zoom chart. Jarak "
+    "ini hanya tampilan: tidak ada candle atau waktu yang ditambahkan ke data."
 )
 DEV_SIDE_NOTE = (
     "Developing Bull dan Bear: garis POC, VAH, VAL berjalan yang dihitung dari volume satu sisi saja (hitungan tab "

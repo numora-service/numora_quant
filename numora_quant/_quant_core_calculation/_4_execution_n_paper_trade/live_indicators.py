@@ -127,6 +127,7 @@ def draw(
     bars = frame(view)
     empty: Row = {
         "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+        "session_gap_start": 0, "session_gap_end": 0,
     }  # fmt: skip
     if not active:
         return empty

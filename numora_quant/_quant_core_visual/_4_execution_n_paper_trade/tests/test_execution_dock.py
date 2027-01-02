@@ -293,6 +293,9 @@ def test_live_dock_has_the_same_profile_controls_as_the_simulasi_dock():
         assert needle in volume and needle in sim_volume, needle
     for needle in ("Tata letak profil", "Menyatu", "Berjarak", "Lebar jarak (candle)"):
         assert needle in general and needle in sim_general, needle
+    # Posisi tiap bagian di mode Berjarak (permintaan pemilik 3 Jan 2027): pilihan Awal atau Akhir session.
+    for needle in ("Volume Profile + Delta", "Footprint session", "Awal", "Akhir", "data-numora-gap-positions"):
+        assert needle in general and needle in sim_general, needle
     assert "arah candle 1 menit" in footprint  # batasan footprint session di chart live ditulis
 
 
@@ -305,11 +308,22 @@ def test_gap_and_footprint_style_reach_the_live_chart_and_default_to_the_old_loo
     call, payload = sent(obj.set_profile_choice("gap", "Berjarak"))
     assert call == "setData" and payload["keep_view"] is True  # chart dibangun ulang, layar dipertahankan
     assert payload["options"]["session_gap"] == 12 and payload["ranges"]
-    assert all(row["show"]["gap"] == 12 and row["show"]["gap_parts"] == ["lanes"] for row in payload["ranges"])
+    assert all(row["show"]["gap"] == 12 and row["show"]["gap_start"] == ["lanes"] for row in payload["ranges"])
+    assert all(row["show"]["gap_end"] == [] for row in payload["ranges"])
+    assert (payload["options"]["session_gap_start"], payload["options"]["session_gap_end"]) == (12, 0)
     call, payload = sent(obj.set_profile_number("gap_bars", "20"))
     assert payload["options"]["session_gap"] == 20 and obj.Profile["gap_bars"] == "20"
     call, payload = sent(obj.set_profile_switch("fp_session", True))
-    assert all(row["show"]["gap_parts"] == ["lanes", "fp"] for row in payload["ranges"])
+    assert all((row["show"]["gap_start"], row["show"]["gap_end"]) == (["lanes"], ["fp"]) for row in payload["ranges"])
+    assert (payload["options"]["session_gap_start"], payload["options"]["session_gap_end"]) == (20, 40)
+    call, payload = sent(obj.set_profile_choice("gap_lanes_end", "Akhir"))
+    assert call == "setData" and obj.Profile["gap_lanes_end"] == "1"
+    assert all((row["show"]["gap_start"], row["show"]["gap_end"]) == ([], ["fp", "lanes"]) for row in payload["ranges"])
+    assert (payload["options"]["session_gap_start"], payload["options"]["session_gap_end"]) == (0, 60)
+    call, payload = sent(obj.set_profile_choice("gap_fp_end", "Awal"))
+    assert all((row["show"]["gap_start"], row["show"]["gap_end"]) == (["fp"], ["lanes"]) for row in payload["ranges"])
+    sent(obj.set_profile_choice("gap_fp_end", "Akhir"))
+    sent(obj.set_profile_choice("gap_lanes_end", "Awal"))
     assert any(row.get("fp_session") for row in payload["ranges"]) and "FP session" in obj.Badges
     call, payload = sent(obj.set_profile_choice("fp_dynamic", "Dinamis"))
     assert payload["options"]["footprint_dynamic"] is True
@@ -334,7 +348,10 @@ def test_live_developing_bull_and_bear_lines_are_sent_with_the_session_profile(s
 def test_chart_script_knows_gaps_dynamic_footprints_and_side_lines():
     code = CHART_JS.read_text(encoding="utf-8")
     needles = ("withGaps", "gapSlots", "gapArea", "tickMarkFormatter: gapTick", "fp_dynamic", "footprint_dynamic")
-    assert "rightOffset: rightRoom(gapCount(options.session_gap))" in code
+    assert 'rightOffset: rightRoom(gapCount(options.session_gap) ? gapZone(options, "end") : 0)' in code
+    assert "var GAP_SHARE = { fp: 2 };" in code  # pembagian lebar yang sama dengan ci.GAP_SHARE (bawaan 1)
+    for needle in ("gap_start", "gap_end", "gapStart", "gapEnd", 'mode === "front"', "pinned"):
+        assert needle in code, needle
     for needle in needles:
         assert needle in code, needle
     for needle in ("vpbull_poc", "vpbull_vah", "vpbull_val", "vpbear_poc", "vpbear_vah", "vpbear_val"):
@@ -394,3 +411,56 @@ def test_gaps_are_empty_slots_between_sessions_and_never_after_the_last_candle()
     # Ruang kosong di kanan candle terakhir: bawaan 6 candle, atau cukup untuk profil session terakhir. Dipakai
     # juga oleh tombol "Tampilkan semua" dan "Ke candle terakhir" (rightOffset), jadi profilnya tidak terpotong.
     assert out["room"] == [6, 6, 6, 12.5, 50.5]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node tidak terpasang")
+def test_gaps_have_a_start_room_and_an_end_room_and_shrink_together_on_one_minute_candles():
+    day, tz = 86400, 8 * 3600
+    times = [tz + day - 3600, tz + day, tz + day + 3600, tz + 2 * day]
+    candles = [{"time": time, "close": index} for index, time in enumerate(times)]
+    minute = [{"time": tz + day - 60, "close": 1}, {"time": tz + day, "close": 2}]  # timeframe 1 menit
+    script = (
+        "global.window = {}; global.document = {};"
+        f"require({json.dumps(str(CHART_JS))});"
+        "const N = window.NumoraLive;"
+        f"const candles = {json.dumps(candles)}; const minute = {json.dumps(minute)};"
+        f"const both = N.withGaps(candles, {{start: 2, end: 3}}, {tz});"
+        f"const again = N.withGaps(both, {{start: 2, end: 3}}, {tz});"
+        f"const startOnly = N.withGaps(candles, {{start: 2, end: 0}}, {tz});"
+        f"const tight = N.withGaps(minute, {{start: 60, end: 120}}, {tz});"
+        f"const wide = N.withGaps(candles, {{start: 130, end: 0}}, {tz});"
+        "console.log(JSON.stringify({both: both, same: JSON.stringify(again) === JSON.stringify(both), "
+        f"startOnly: startOnly, tight: tight, back: N.withGaps(both, 0, {tz}), "
+        "wideLabels: wide.filter(r => r.gap && N.gapTick(r.time) !== '').length, "
+        "wideGaps: wide.filter(r => r.gap).length, "
+        "fake: [N.fakeTimes(118, 1, 4), N.fakeTimes(122, -1, 4)]}));"
+    )
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True)
+    out = json.loads(done.stdout)
+    shape = [(row.get("side", "bar"), row["time"]) for row in out["both"]]
+    assert shape == [
+        ("start", times[0] - 2),  # candle pertama chart juga diberi ruang awal
+        ("start", times[0] - 1),
+        ("bar", times[0]),
+        *[("end", times[0] + step) for step in (1, 2, 3)],  # ruang akhir session lama ...
+        ("start", times[1] - 2),  # ... lalu ruang awal session baru
+        ("start", times[1] - 1),
+        ("bar", times[1]),
+        ("bar", times[2]),
+        *[("end", times[2] + step) for step in (1, 2, 3)],
+        ("start", times[3] - 2),
+        ("start", times[3] - 1),
+        ("bar", times[3]),  # candle terakhir: tidak ada ruang akhir (memakai ruang kosong di kanan chart)
+    ]
+    for rows in (out["both"], out["startOnly"], out["tight"]):
+        assert [row["time"] for row in rows] == sorted({row["time"] for row in rows})  # urut dan unik
+    assert out["same"] and out["back"] == candles
+    assert [row.get("side", "bar") for row in out["startOnly"]].count("end") == 0
+    # Timeframe 1 menit: di antara dua candle hanya muat 59 slot, jadi ruang akhir dan awal dikecilkan sebanding.
+    sides = [row.get("side", "bar") for row in out["tight"]]
+    between = sides[sides.index("bar") + 1 : len(sides) - 1]
+    assert len(between) == 59 and between.count("end") == 39 and between.count("start") == 20
+    assert between == ["end"] * 39 + ["start"] * 20
+    # Waktu palsu melewati kelipatan 60 detik, jadi sumbu waktu tidak memberi label pada slot kosong.
+    assert out["fake"] == [[118, 119, 121, 122], [122, 121, 119, 118]]
+    assert out["wideGaps"] == 3 * 130 and out["wideLabels"] == 0

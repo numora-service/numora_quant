@@ -229,6 +229,7 @@ class Execution_State(rx.State):
         """Hitung indikator terpasang. Kegagalan apa pun ditulis sebagai pesan; chart candle tetap jalan."""
         empty: dict[str, Any] = {
             "legend": [], "overlays": [], "drawings": [], "ranges": [], "opens": [], "notes": [], "session_gap": 0,
+            "session_gap_start": 0, "session_gap_end": 0,
         }  # fmt: skip
         if not self._active:
             self.Indicator_Error = ""
@@ -576,6 +577,8 @@ class Execution_State(rx.State):
                     "ranges": profiles_on,  # profil session (indikator) digambar lapis profil rentang
                     # Mode Berjarak profil session: slot kosong sesudah tiap session (0 = menyatu dengan candle).
                     "session_gap": int(drawn.get("session_gap", 0)),
+                    "session_gap_start": int(drawn.get("session_gap_start", 0)),
+                    "session_gap_end": int(drawn.get("session_gap_end", 0)),
                     # Gaya footprint (Statis atau Dinamis) satu saklar untuk footprint per candle dan session.
                     "footprint_dynamic": bool(self._session_params().get("fp_dynamic")),
                 },

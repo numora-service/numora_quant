@@ -950,7 +950,19 @@ def _general_card() -> rx.Component:
     level_tab = rx.vstack(
         _section("Tata letak profil"),
         _session_choice("Profil", "gap", "Di atas candle atau di ruang sendiri"),
-        _session_number("Lebar jarak (candle)", "gap_bars", "Bebas 2-50; bawaan 12"),
+        rx.cond(
+            S.Profile["gap"] == "1",
+            rx.vstack(
+                _session_number("Lebar jarak (candle)", "gap_bars", "Per bagian; bebas 2-50, bawaan 12"),
+                _session_choice("Volume Profile + Delta", "gap_lanes_end", "Posisi di session"),
+                _session_choice("TPO", "gap_tpo_end", "Posisi di session"),
+                _session_choice("Footprint session", "gap_fp_end", "Posisi di session"),
+                spacing="2",
+                width="100%",
+                align="stretch",
+                custom_attrs={"data-numora-gap-positions": "1"},
+            ),
+        ),
         _note(ci.LAYOUT_NOTE),
         _section("Open session"),
         _session_switch("Garis open session", "open_line", "Putus-putus di harga buka session"),
