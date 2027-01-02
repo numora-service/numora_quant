@@ -374,6 +374,27 @@ Cara pakai:
 5. Kartu Posisi & saldo dan kartu Order dibaca ulang setelah tiap aksi, atau lewat tombol "Muat ulang". Tidak
    ada pembaruan otomatis tiap detik.
 
+Stop loss dan take profit:
+
+- Bersama order Market: isi "Stop loss (harga)" dan/atau "Take profit (harga)" di kartu Tiket order sebelum
+  klik Tinjau. Keduanya opsional. Layar tinjau menampilkan taksiran rugi dan untung. Begitu order market terisi,
+  Numora memasang keduanya di bursa.
+- Untuk posisi yang sudah ada (termasuk hasil order Limit): isi bagian "Stop loss & take profit posisi" di kartu
+  Posisi & saldo, lalu klik "Pasang / ganti SL & TP". Kolom kosong berarti tidak diubah. Mengganti = order lama
+  dibatalkan lalu order baru dipasang (bursa tidak mendukung ubah harga).
+- Long: stop loss di bawah harga sekarang, take profit di atas. Short kebalikannya. Pemicu di sisi yang salah
+  ditolak sebelum dikirim karena akan langsung terpicu.
+- Tab "SL / TP" di kartu Order memuat order bersyarat yang menunggu, dengan tombol "Batalkan" per baris dan
+  "Batalkan semua SL / TP".
+- Keduanya order bersyarat Binance (`STOP_MARKET` dan `TAKE_PROFIT_MARKET`, `closePosition=true`): tinggal di
+  bursa, jadi tetap bekerja walau Numora atau komputer mati. Saat harga terakhir (last price) menyentuh pemicu,
+  SELURUH posisi simbol itu ditutup dengan order market, jadi harga isi bisa meleset dari pemicu.
+- Bila pemasangan gagal, hasilnya ditampilkan merah dengan kalimat "posisi terbuka tanpa pelindung". Numora
+  tidak mengirim ulang; pasang lagi dari kartu Posisi setelah klik Muat ulang.
+- "Tutup posisi (market)" ikut membatalkan stop loss dan take profit yang tersisa. Bila posisi tertutup karena
+  salah satunya terpicu, pasangannya bisa masih tertinggal: kartu Posisi menampilkan peringatan, dan order itu
+  perlu dibatalkan di tab SL / TP supaya tidak menutup posisi berikutnya.
+
 Kunci API tidak pernah diketik di layar dan tidak disimpan di state halaman. Kunci dibaca dari environment
 variable di terminal yang menjalankan `reflex run`:
 
@@ -396,14 +417,21 @@ Pengaman:
   bursa tidak jelas (jaringan putus), Numora menanyakan nasib order itu satu kali lewat nomor order dan TIDAK
   pernah mengirim ulang. Periksa Binance sebelum mengirim lagi.
 - Tombol KILL di kartu Posisi & saldo membuat `runtime/manual/KILL`. Selama file ada, order pembuka posisi
-  ditahan. Order reduce only, tutup posisi, dan batalkan order tetap bisa. Posisi yang terbuka TIDAK ditutup
+  ditahan. Order reduce only, tutup posisi, batalkan order, serta pasang dan batalkan stop loss/take profit
+  tetap bisa. Posisi yang terbuka TIDAK ditutup
   otomatis.
 - "Tutup posisi (market)" meminta konfirmasi kedua, lalu mengirim order market reduce only sebesar posisi.
 
 Batasan versi ini:
 
 - Hanya mode posisi One-way. Akun Hedge Mode ditolak dengan pesan.
-- Hanya Market dan Limit (GTC atau post only). Belum ada stop loss, take profit, atau trailing.
+- Hanya Market dan Limit (GTC atau post only), ditambah stop loss dan take profit penutup seluruh posisi. Belum
+  ada stop loss sebagian posisi, trailing stop, atau pemicu mark price.
+- Stop loss dan take profit dari tiket hanya untuk order Market pembuka posisi. Untuk Limit, pasang dari kartu
+  Posisi setelah order terisi; sampai saat itu posisi tanpa pelindung.
+- Belum dipastikan dari dokumentasi Binance: apakah order `closePosition` batal sendiri saat posisi ditutup
+  dengan cara lain, dan apakah bursa menolak dua order `closePosition` sejenis. Numora membatalkan sendiri order
+  lama dan menampilkan sisa order di tab SL / TP.
 - Leverage dan jenis margin mengikuti setelan akun di Binance; Numora tidak mengubahnya.
 - Nilai order market hanya taksiran dari mark price; harga isian sebenarnya ditentukan pasar.
 - Tiket ini terpisah dari sesi `run_live`: risk engine sesi (batas rugi harian, drawdown) TIDAK memeriksa order

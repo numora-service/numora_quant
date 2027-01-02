@@ -275,6 +275,9 @@ Demo Trading tetap `https://demo-fapi.binance.com`. Jalur dan parameternya sama 
 | Batal order | `DELETE /fapi/v1/order` | Bobot 1; `orderId` atau `origClientOrderId`. [Cancel Order](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Cancel-Order) |
 | Order terbuka | `GET /fapi/v1/openOrders` | Bobot 1 dengan simbol, 40 tanpa simbol; selalu dipanggil dengan simbol. [Current All Open Orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Current-All-Open-Orders) |
 | Posisi | `GET /fapi/v3/positionRisk` | Bobot 5; kolom `positionAmt`, `entryPrice`, `markPrice`, `unRealizedProfit`, `liquidationPrice`, `notional`. [Position Information V3](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Position-Information-V3) |
+| Stop loss dan take profit | `POST /fapi/v1/algoOrder` | `algoType=CONDITIONAL`, `type` `STOP_MARKET` atau `TAKE_PROFIT_MARKET`, `triggerPrice`, `closePosition=true` (tanpa `quantity` dan `reduceOnly`), `workingType=CONTRACT_PRICE`, `clientAlgoId`. Rincian di bagian Algo Order di atas |
+| Batal stop loss atau take profit | `DELETE /fapi/v1/algoOrder` | Lewat `clientAlgoId` |
+| Order bersyarat terbuka | `GET /fapi/v1/openAlgoOrders` | Bobot 1 dengan simbol, 40 tanpa simbol; selalu dipanggil dengan simbol. Kolom yang dipakai: `clientAlgoId`, `orderType`, `side`, `triggerPrice`, `closePosition`, `quantity`, `createTime`. [Current All Algo Open Orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Current-All-Algo-Open-Orders) |
 | Harga acuan | `GET /fapi/v1/premiumIndex` | Publik, bobot 1 dengan simbol. [Mark Price](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Mark-Price) |
 
 Pagar kode: `SignedClient` hanya menerima testnet futures. `RealMoneyClient` kelas terpisah, hanya pasar
@@ -284,6 +287,11 @@ tidak memakai `RealMoneyClient`.
 Asumsi yang belum dipastikan dari dokumentasi: apakah order `reduceOnly` dikecualikan dari nilai minimum
 (`MIN_NOTIONAL`). Numora tidak menolaknya di sisi sendiri dan menyerahkan keputusan ke bursa; penolakan bursa
 ditampilkan apa adanya. Belum diverifikasi terhadap server asli (sandbox ditolak HTTP 451).
+
+Untuk stop loss dan take profit tiket manual, dokumentasi tidak menyebut: apakah order `closePosition` batal
+sendiri saat posisi ditutup dengan cara lain, apa yang terjadi bila terpicu tanpa posisi, dan apakah dua order
+`closePosition` sejenis ditolak. Karena itu `manual_orders.py` membatalkan order lama sebelum memasang yang baru,
+membatalkan sisa order setelah "Tutup posisi", dan menampilkan order yang tertinggal di tab SL / TP.
 
 ## Pipeline data
 

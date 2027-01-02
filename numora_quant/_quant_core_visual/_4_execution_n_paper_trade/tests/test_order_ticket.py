@@ -12,6 +12,7 @@ from numora_quant._quant_core_calculation._1_data_n_research.io.binance_signed i
     ENV_SECRET,
     CredentialsError,
     OrderResult,
+    StopResult,
 )
 from numora_quant._quant_core_calculation._2_strategy.risk.models import SymbolFilters
 from numora_quant._quant_core_calculation._4_execution_n_paper_trade import manual_orders as mo
@@ -37,6 +38,7 @@ class FakeClient:
     def __init__(self):
         self.sent: list[tuple[str, dict]] = []
         self.amount = "0"
+        self.stops: list[dict] = []
 
     def hedge_mode(self):
         return False
@@ -70,6 +72,29 @@ class FakeClient:
     def cancel_order(self, *, symbol, order_id):
         self.sent.append(("cancel", {"order_id": order_id}))
         return OrderResult("x", order_id, "CANCELED", Decimal(0), 0.0, 1)
+
+    def open_stops(self, symbol):
+        return [dict(row) for row in self.stops]
+
+    def find_stop(self, *, client_id):
+        return None
+
+    def _stop(self, kind, params):
+        self.sent.append((kind, params))
+        name = "STOP_MARKET" if kind == "stop" else "TAKE_PROFIT_MARKET"
+        row = {"clientAlgoId": params["client_id"], "orderType": name, "side": params["side"], "closePosition": True}
+        self.stops.append({**row, "triggerPrice": params["trigger_price"], "createTime": 1_798_850_000_000})
+        return StopResult(params["client_id"], 7, "NEW", Decimal(params["trigger_price"]), "", 0.0, 1, params["side"])
+
+    def place_stop(self, **params):
+        return self._stop("stop", params)
+
+    def place_take_profit(self, **params):
+        return self._stop("take", params)
+
+    def cancel_stop(self, *, client_id):
+        self.sent.append(("cancel_stop", {"client_id": client_id}))
+        self.stops = [row for row in self.stops if row["clientAlgoId"] != client_id]
 
 
 @pytest.fixture
@@ -274,6 +299,50 @@ def test_tutup_posisi_butuh_konfirmasi_dan_batal_order_memuat_ulang(state, desk)
     assert client.sent[-1] == ("cancel", {"order_id": 9}) and "dibatalkan" in state.Result_Text
 
 
+def test_stop_dan_take_dari_tiket_ikut_ditinjau_dikirim_dan_tampil_di_tabel(state, desk):
+    client, _, _ = desk
+    state.set_field("Stop_Price", "94000")
+    state.set_field("Take_Price", "97000")
+    run(Order_Ticket_State.review, state, "BUY")
+    assert state.Has_Review and "stop loss 94,000.00, take profit 97,000.00" in state.Review["summary"]
+    assert (state._pending["stop_price"], state._pending["take_price"]) == ("94000", "97000")
+    run(Order_Ticket_State.send, state)
+    assert [name for name, _ in client.sent] == ["market", "stop", "take"] and state.Result_State == "sent"
+    assert (state.Summary["stop"], state.Summary["take"]) == ("94,000.00", "97,000.00")
+    assert [row["kind"] for row in state.Stops] == ["Stop loss", "Take profit"]
+    run(Order_Ticket_State.cancel_stop, state, state.Stops[0]["id"])
+    assert [row["kind"] for row in state.Stops] == ["Take profit"] and state.Summary["stop"] == "-"
+    run(Order_Ticket_State.cancel_stops, state)
+    assert state.Stops == [] and "tanpa pelindung" in state.Result_Text
+
+
+def test_stop_di_sisi_salah_menjadi_pesan_dan_isian_stop_diabaikan_untuk_limit(state, desk):
+    client, _, _ = desk
+    state.set_field("Stop_Price", "96000")
+    run(Order_Ticket_State.review, state, "BUY")
+    assert not state.Has_Review and "DI BAWAH" in state.Error
+    state.set_kind("Limit")
+    state.set_field("Price", "94000")
+    run(Order_Ticket_State.review, state, "BUY")  # kolom stop tidak tampil untuk Limit, jadi isinya tidak dikirim
+    assert state.Has_Review and state._pending["stop_price"] is None
+    run(Order_Ticket_State.send, state)
+    assert [name for name, _ in client.sent] == ["limit"]
+
+
+def test_pasang_stop_untuk_posisi_yang_sudah_ada_dan_tanpa_posisi_ditolak(state, desk):
+    client, _, _ = desk
+    state.set_field("Pos_Stop", "94000")
+    run(Order_Ticket_State.protect, state)
+    assert state.Result_State == "blocked" and "Tidak ada posisi" in state.Result_Text and client.sent == []
+    client.amount = "0.004"
+    run(Order_Ticket_State.protect, state)
+    assert state.Result_State == "sent" and client.sent[-1][0] == "stop" and state.Summary["stop"] == "94,000.00"
+    state.Busy = True
+    run(Order_Ticket_State.protect, state)
+    run(Order_Ticket_State.cancel_stops, state)
+    assert len(client.sent) == 1 and len(state.Stops) == 1
+
+
 def test_muat_ulang_menampilkan_galat_bursa_tanpa_menghapus_riwayat(state, desk, monkeypatch):
     run(Order_Ticket_State.review, state, "BUY")
     run(Order_Ticket_State.send, state)
@@ -295,3 +364,6 @@ def test_panel_ada_di_halaman_dengan_penjelasan_kegunaan_dan_peringatan_akun_asl
     assert "uang sungguhan" in panel.REAL_WARNING
     shown = str(panel.order_ticket().render())
     assert "Tutup posisi (market)" in shown and "Batas nilai per order (USDT)" in shown
+    for phrase in ("Stop loss (harga)", "Take profit (harga)", "Pasang / ganti SL", "Batalkan semua SL / TP"):
+        assert phrase in shown, phrase
+    assert "Kegunaan:" in panel.GUARD_NOTE and "Batasan:" in panel.GUARD_NOTE and "SL / TP" in os_.ORDER_TABS

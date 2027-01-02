@@ -26,6 +26,8 @@ from numora_quant._quant_core_calculation._1_data_n_research.io.binance_signed i
     OrderRejected,
     OrderResult,
     OrderUnknown,
+    SignedClient,
+    StopResult,
 )
 from numora_quant._quant_core_calculation._1_data_n_research.tests._binance_fakes import FakeResponse
 from numora_quant._quant_core_calculation._1_data_n_research.tests.test_binance_signed import SignedFakeSession
@@ -73,6 +75,10 @@ class FakeClient:
         self.cancel_error: Exception | None = None
         self.journal = journal
         self.journal_at_send: list[dict] = []
+        self.stops: list[dict] = []
+        self.stop_error: dict[str, Exception] = {}  # per jenis: "STOP_MARKET" / "TAKE_PROFIT_MARKET" / "cancel"
+        self.stop_found: StopResult | None = None
+        self.fills = True  # order market mengubah posisi
 
     def hedge_mode(self):
         self.calls.append(("hedge_mode", {}))
@@ -131,6 +137,9 @@ class FakeClient:
             raise self.send_error
         filled = params["quantity"] if name == "market_order" else "0"
         status = "FILLED" if name == "market_order" else "NEW"
+        if name == "market_order" and self.fills:
+            signed = Decimal(params["quantity"]) * (1 if params["side"] == "BUY" else -1)
+            self.amount = str(Decimal(self.amount) + signed)
         return OrderResult(params["client_id"], 501, status, Decimal(filled), 0.0, 1)
 
     def market_order(self, **params):
@@ -145,8 +154,52 @@ class FakeClient:
             raise self.cancel_error
         return OrderResult("x", order_id, "CANCELED", Decimal(0), 0.0, 1)
 
+    def open_stops(self, symbol):
+        self.calls.append(("open_stops", {"symbol": symbol}))
+        if "read" in self.stop_error:
+            raise self.stop_error["read"]
+        return [dict(row) for row in self.stops]
+
+    def find_stop(self, *, client_id):
+        self.calls.append(("find_stop", {"client_id": client_id}))
+        return self.stop_found
+
+    def _stop(self, kind, params):
+        self.calls.append((kind, params))
+        if self.journal is not None and self.journal.exists():
+            self.journal_at_send = [json.loads(line) for line in self.journal.read_text().splitlines()]
+        if kind in self.stop_error:
+            raise self.stop_error[kind]
+        row = {
+            "clientAlgoId": params["client_id"],
+            "orderType": kind,
+            "side": params["side"],
+            "triggerPrice": params["trigger_price"],
+            "closePosition": True,
+            "quantity": "0",
+            "algoStatus": "NEW",
+            "createTime": 1_798_850_000_000,
+        }
+        self.stops.append(row)
+        return StopResult(params["client_id"], 7, "NEW", Decimal(params["trigger_price"]), "", 0.0, 1, params["side"])
+
+    def place_stop(self, **params):
+        return self._stop("STOP_MARKET", params)
+
+    def place_take_profit(self, **params):
+        return self._stop("TAKE_PROFIT_MARKET", params)
+
+    def cancel_stop(self, *, client_id):
+        self.calls.append(("cancel_stop", {"client_id": client_id}))
+        if "cancel" in self.stop_error:
+            raise self.stop_error["cancel"]
+        self.stops = [row for row in self.stops if row["clientAlgoId"] != client_id]
+
     def names(self):
         return [name for name, _ in self.calls]
+
+    def sent(self, name):
+        return [params for called, params in self.calls if called == name]
 
 
 @pytest.fixture
@@ -374,8 +427,8 @@ def test_tutup_posisi_mengirim_market_reduce_only_sebesar_posisi_walau_kill_akti
     client.amount = amount
     out = made.close_position("btcusdt")
     assert out.ok
-    name, sent = client.calls[-2] if client.names()[-1] == "find_order" else client.calls[-1]
-    assert name == "market_order" and (sent["side"], sent["quantity"], sent["reduce_only"]) == (side, qty, True)
+    (sent,) = client.sent("market_order")
+    assert (sent["side"], sent["quantity"], sent["reduce_only"]) == (side, qty, True)
     assert [row["event"] for row in journal(made)] == ["close_intent", "close_result"]
 
 
@@ -405,6 +458,12 @@ def test_potret_akun_menyalin_angka_bursa_sebagai_teks(desk):
     empty = made.snapshot("BTCUSDT")
     assert empty.summary["position"] == "Tidak ada posisi" and empty.summary["has_position"] == ""
     assert empty.summary["balance"] == "1,234.57 USDT" and empty.summary["mode"].startswith("One-way")
+    assert (empty.summary["stop"], empty.summary["take"], empty.summary["stale_stops"], empty.stops) == (
+        "-",
+        "-",
+        "",
+        [],
+    )
     client.amount = "-0.002"
     snap = made.snapshot("btcusdt")
     assert snap.summary["position"] == "SHORT 0.002 BTCUSDT" and snap.summary["has_position"] == "1"
@@ -440,6 +499,207 @@ def test_riwayat_tiket_terbaru_di_atas_dan_baris_rusak_dilewati(desk, tmp_path):
 
 
 # ---------------------------------------------------------------------- akun dan pagar uang asli
+# ---------------------------------------------------------------------- stop loss dan take profit
+def test_pemicu_di_sisi_yang_salah_ditolak_dan_harga_dibulatkan_ke_tick():
+    check = mo.check_protection
+    stop, take, notes = check(
+        long=True, stop_text="94000.04", take_text=" 96500 ", ref_price=MARK, tick=RULES.tick_size
+    )
+    assert (stop, take) == (Decimal("94000.0"), Decimal("96500")) and "dibulatkan" in notes[0] and len(notes) == 1
+    assert check(long=False, stop_text="", take_text="", ref_price=MARK, tick=RULES.tick_size) == (None, None, [])
+    cases = [(True, "95000", ""), (True, "96000", ""), (True, "", "94000"), (False, "94000", ""), (False, "", "96000")]
+    for long, stop_text, take_text in cases:
+        with pytest.raises(mo.TicketError, match="langsung terpicu"):
+            check(long=long, stop_text=stop_text, take_text=take_text, ref_price=MARK, tick=RULES.tick_size)
+    with pytest.raises(mo.TicketError):
+        check(long=True, stop_text="94,000", take_text="", ref_price=MARK, tick=RULES.tick_size)
+    with pytest.raises(mo.TicketError, match="kelipatan harga terkecil"):
+        check(long=True, stop_text="0.01", take_text="", ref_price=MARK, tick=RULES.tick_size)
+
+
+def test_tiket_market_membawa_stop_dan_take_serta_taksiran_rugi_dan_limit_menolaknya():
+    made = ticket(stop_price="94000", take_price="97000")
+    assert (made.stop_price, made.take_price) == (Decimal("94000"), Decimal("97000"))
+    assert "stop loss 94,000.00, take profit 97,000.00" in made.summary()
+    text = " ".join(made.notes)
+    assert "rugi bila stop loss kena: 2.00 USDT" in text and "untung bila take profit kena: 4.00 USDT" in text
+    assert "SELURUH posisi BTCUSDT" in text
+    assert (made.to_record()["stop_price"], made.to_record()["take_price"]) == ("94000", "97000")
+    assert ticket().stop_price is None and ticket().to_record()["stop_price"] is None
+    for changes in ({"kind": "LIMIT", "price": "94000"}, {"reduce_only": True}):
+        with pytest.raises(mo.TicketError, match="hanya untuk order Market pembuka"):
+            ticket(stop_price="94000", **changes)
+    with pytest.raises(mo.TicketError, match="DI ATAS"):
+        ticket(side="SELL", stop_price="94000")
+
+
+def test_stop_dan_take_dipasang_setelah_order_market_terisi_dan_niatnya_dijurnal_dulu(desk):
+    made, client, _ = desk
+    out = made.submit(ticket(stop_price="94000", take_price="97000"))
+    assert (
+        out.state == "sent" and "Stop loss terpasang di 94,000.00" in out.text and "Take profit terpasang" in out.text
+    )
+    names = client.names()
+    assert names.index("market_order") < names.index("STOP_MARKET") < names.index("TAKE_PROFIT_MARKET")
+    (stop,), (take,) = client.sent("STOP_MARKET"), client.sent("TAKE_PROFIT_MARKET")
+    assert (stop["symbol"], stop["side"], stop["trigger_price"]) == ("BTCUSDT", "SELL", "94000")
+    assert (take["side"], take["trigger_price"]) == ("SELL", "97000")
+    assert stop["client_id"].endswith("-s") and take["client_id"].endswith("-t") and len(stop["client_id"]) <= 36
+    events = [row["event"] for row in journal(made)]
+    assert events == ["order_intent", "order_result", "protect_intent", "protect_result"] * 1 + [
+        "protect_intent",
+        "protect_result",
+    ]
+    assert client.journal_at_send[-1]["event"] == "protect_intent"  # niat sudah tertulis saat order dikirim
+    short = made.submit(ticket(side="SELL", size="0.004", stop_price="96000"))
+    assert short.state == "sent" and client.sent("STOP_MARKET")[-1]["side"] == "BUY"
+
+
+def test_tanpa_isian_stop_tidak_ada_order_bersyarat_yang_dikirim(desk):
+    made, client, _ = desk
+    assert made.submit(ticket()).state == "sent"
+    assert not {"STOP_MARKET", "TAKE_PROFIT_MARKET", "open_stops"} & set(client.names())
+
+
+@pytest.mark.parametrize(
+    ("error", "phrase", "event"),
+    [
+        (
+            OrderRejected("Order would immediately trigger.", code=-2021, status=400),
+            "DITOLAK bursa",
+            "protect_rejected",
+        ),
+        (OrderUnknown("timeout"), "JANGAN pasang lagi", "protect_unknown"),
+    ],
+)
+def test_stop_yang_gagal_dilaporkan_keras_dan_tidak_dikirim_ulang(desk, error, phrase, event):
+    made, client, _ = desk
+    client.stop_error["STOP_MARKET"] = error
+    out = made.submit(ticket(stop_price="94000", take_price="97000"))
+    assert out.state == "partial" and not out.ok and phrase in out.text and "tanpa pelindung" in out.text
+    assert "Take profit terpasang" in out.text  # yang satu gagal, yang lain tetap dipasang
+    assert len(client.sent("STOP_MARKET")) == 1 and len(client.sent("market_order")) == 1
+    assert event in [row["event"] for row in journal(made)]
+
+
+def test_nasib_stop_tidak_jelas_tetapi_ternyata_terpasang_dianggap_terpasang(desk):
+    made, client, _ = desk
+    client.stop_error["STOP_MARKET"] = OrderUnknown("timeout")
+    client.stop_found = StopResult("x", 7, "NEW", Decimal("94000"), "", 0.0, 1, "SELL")
+    out = made.submit(ticket(stop_price="94000"))
+    assert out.state == "sent" and len(client.sent("find_stop")) == 1 and len(client.sent("STOP_MARKET")) == 1
+    client.stop_found = StopResult("x", 7, "EXPIRED", Decimal("94000"), "", 0.0, 1, "SELL")
+    assert made.submit(ticket(stop_price="94000")).state == "partial"
+
+
+def test_order_yang_tidak_terisi_atau_membalik_posisi_lama_tidak_dipasangi_stop(desk):
+    made, client, _ = desk
+    client.send_error = OrderRejected("Margin is insufficient.", code=-2019, status=400)
+    assert made.submit(ticket(stop_price="94000")).state == "rejected" and "STOP_MARKET" not in client.names()
+    client.send_error = OrderUnknown("timeout")
+    out = made.submit(ticket(stop_price="94000"))
+    assert out.state == "unknown" and "TIDAK dipasang" in out.text and "STOP_MARKET" not in client.names()
+    client.send_error, client.amount = None, "-0.010"  # sudah Short 0.010; beli 0.002 hanya mengurangi
+    out = made.submit(ticket(stop_price="94000"))
+    assert out.state == "partial" and "tidak searah" in out.text and "STOP_MARKET" not in client.names()
+
+
+def test_memasang_stop_baru_membatalkan_yang_lama_dan_hanya_yang_sejenis(desk):
+    made, client, _ = desk
+    client.amount = "0.002"
+    assert made.protect("btcusdt", "94000", "97000").state == "sent"
+    old_stop, old_take = (row["clientAlgoId"] for row in client.stops)
+    out = made.protect("BTCUSDT", "94500.04", "")
+    assert out.state == "sent" and "menggantikan yang lama" in out.text and "dibulatkan" in out.text
+    assert client.sent("cancel_stop") == [{"client_id": old_stop}]
+    assert sorted(row["triggerPrice"] for row in client.stops) == ["94500.0", "97000"]
+    assert old_take in [row["clientAlgoId"] for row in client.stops]
+    client.stop_error["cancel"] = OrderUnknown("timeout")
+    out = made.protect("BTCUSDT", "94600", "")
+    assert out.state == "partial" and "TIDAK dipasang" in out.text and len(client.sent("STOP_MARKET")) == 2
+
+
+def test_pasang_stop_posisi_butuh_posisi_isian_dan_sisi_yang_benar_walau_kill_aktif(desk):
+    made, client, _ = desk
+    assert "Isi harga" in made.protect("BTCUSDT", " ", "").text
+    assert "Tidak ada posisi" in made.protect("BTCUSDT", "94000", "").text
+    client.amount = "-0.002"
+    assert "DI ATAS" in made.protect("BTCUSDT", "94000", "").text and "STOP_MARKET" not in client.names()
+    made.set_kill(True)
+    out = made.protect("BTCUSDT", "96000", "93000")
+    assert out.state == "sent" and [row["side"] for row in client.stops] == ["BUY", "BUY"]
+    client.hedge = True
+    assert "Hedge" in made.protect("BTCUSDT", "96000", "").text
+    client.hedge, client.stop_error["read"] = False, DataSourceError("putus")
+    out = made.protect("BTCUSDT", "96000", "")
+    assert out.state == "partial" and "tidak terbaca" in out.text and len(client.sent("STOP_MARKET")) == 1
+
+
+def test_batal_satu_dan_batal_semua_order_bersyarat(desk):
+    made, client, _ = desk
+    client.amount = "0.002"
+    made.protect("BTCUSDT", "94000", "97000")
+    first = client.stops[0]["clientAlgoId"]
+    assert made.cancel_protection(first).state == "sent" and len(client.stops) == 1
+    assert made.cancel_protection(" ").state == "blocked"
+    client.stop_error["cancel"] = OrderRejected("Unknown order sent.", code=-2011, status=400)
+    assert "sudah terpicu atau sudah batal" in made.cancel_protection(first).text
+    assert made.cancel_all_protection("BTCUSDT").state == "partial"
+    client.stop_error["cancel"] = OrderUnknown("timeout")
+    assert made.cancel_protection(first).state == "unknown"
+    client.stop_error.clear()
+    out = made.cancel_all_protection("btcusdt")
+    assert out.state == "sent" and "tanpa pelindung" in out.text and client.stops == []
+    assert made.cancel_all_protection("BTCUSDT").state == "blocked"
+    client.stop_error["read"] = DataSourceError("putus")
+    assert made.cancel_all_protection("BTCUSDT").state == "unknown"
+    assert journal(made)[-1]["event"] == "protect_cancel"
+
+
+def test_tutup_posisi_ikut_membatalkan_stop_dan_take_yang_tersisa(desk):
+    made, client, _ = desk
+    made.submit(ticket(stop_price="94000", take_price="97000"))
+    assert len(client.stops) == 2
+    out = made.close_position("BTCUSDT")
+    assert out.state == "sent" and "2 order stop loss/take profit ikut dibatalkan" in out.text and client.stops == []
+    made.submit(ticket(stop_price="94000"))
+    client.stop_error["cancel"] = OrderUnknown("timeout")
+    out = made.close_position("BTCUSDT")
+    assert out.state == "partial" and "belum pasti batal" in out.text
+
+
+def test_potret_akun_memuat_order_bersyarat_dan_peringatan_sisa_tanpa_posisi(desk):
+    made, client, _ = desk
+    made.submit(ticket(stop_price="94000.5", take_price="97000"))
+    snap = made.snapshot("BTCUSDT")
+    assert (snap.summary["stop"], snap.summary["take"], snap.summary["stale_stops"]) == ("94,000.50", "97,000.00", "")
+    assert [(row["kind"], row["side"], row["trigger"], row["scope"]) for row in snap.stops] == [
+        ("Stop loss", "Menutup Long", "94,000.50", "Seluruh posisi"),
+        ("Take profit", "Menutup Long", "97,000.00", "Seluruh posisi"),
+    ]
+    assert snap.stops[0]["id"] == client.stops[0]["clientAlgoId"] and snap.stops[0]["time"] != "-"
+    client.amount = "0"  # posisi tertutup oleh take profit; stop loss tertinggal
+    client.stops.pop()
+    assert made.snapshot("BTCUSDT").summary["stale_stops"] == "1"
+    events = mo.recent_events(made.journal_path.parent.parent, "demo")
+    assert (
+        events[0]["event"] == "Stop loss/take profit terpasang"
+        and "Take profit BTCUSDT pemicu 97000" in events[0]["detail"]
+    )
+
+
+def test_klien_membaca_order_bersyarat_terbuka_per_simbol():
+    rows = [{"clientAlgoId": "nm-d-1-s", "orderType": "STOP_MARKET", "closePosition": True}, "rusak"]
+    session = SignedFakeSession({("GET", "/fapi/v1/openAlgoOrders"): [FakeResponse(200, rows)]})
+    client = SignedClient(Credentials("k", "s"), session=session, sleep=lambda _s: None, now=lambda: NOW)
+    assert client.open_stops("BTCUSDT") == [rows[0]]
+    _, url, _ = session.calls[-1]
+    assert dict(parse_qsl(urlsplit(url).query))["symbol"] == "BTCUSDT"
+    session.routes[("GET", "/fapi/v1/openAlgoOrders")] = [FakeResponse(200, {"code": 0})]
+    with pytest.raises(DataSourceError):
+        client.open_stops("BTCUSDT")
+
+
 def test_akun_asli_hanya_muncul_bila_saklar_pemilik_menyala():
     demo_env = {ENV_KEY: "k", ENV_SECRET: "s"}
     assert mo.account_choices({}) == ["demo"]

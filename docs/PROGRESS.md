@@ -3357,11 +3357,19 @@ asli secara eksplisit pada 2 Jan 2027 09.03 WITA, khusus untuk tiket order manua
   batal order.
 - Halaman Execution: tombol "Tiket order manual" dengan tiga kartu (`_order_states.py`, `_order_ticket.py`).
 - 79 tes baru. Suite penuh: 3.698 lulus, 1 dilewati.
+- Tambahan 2 Jan 2027 09.43 WITA (permintaan pemilik "stopp loss sama take profir kok blmada?"): stop loss dan
+  take profit. Dari tiket untuk order Market pembuka posisi, atau dari kartu Posisi untuk posisi yang sudah ada.
+  Order bersyarat `closePosition` dengan pemicu harga terakhir; ganti = batalkan lama lalu pasang baru; gagal
+  pasang dilaporkan dengan status `partial` dan kalimat "posisi terbuka tanpa pelindung"; tutup posisi ikut
+  membatalkan sisanya; tab "SL / TP" di kartu Order. `io/binance_signed.py` mendapat `open_stops`.
+  17 tes baru untuk bagian ini. Suite penuh: 3.715 lulus, 1 dilewati.
 
 ### Status verifikasi
 
 TESTED_WITH_MOCK. Jalur order diuji dengan transport tiruan (tes unit) dan bursa tiruan di browser (tinjau,
-kirim Market, Limit lalu batal, KILL, tutup posisi, batas nilai, akun asli). Belum pernah menyentuh server
+kirim Market, Limit lalu batal, KILL, tutup posisi, batas nilai, akun asli; untuk stop loss dan take profit:
+pemicu di sisi salah ditolak, pasang bersama order Market, ganti dari kartu Posisi, batal satu, tutup posisi
+ikut membatalkan sisanya). Belum pernah menyentuh server
 Binance: sandbox ditolak HTTP 451 dan tidak ada kunci. Verifikasi pertama harus dilakukan pemilik di Mac, mulai
 dari Demo Trading.
 
@@ -3372,8 +3380,10 @@ Holdout tidak dibuka. Engine sesi (`scripts/run_live.py`) tidak diubah dan tetap
 
 ### Batasan
 
-Hanya One-way, hanya Market dan Limit, tanpa stop atau take profit, leverage mengikuti akun Binance, tanpa
-pembaruan otomatis. Risk engine sesi tidak memeriksa order manual. Rincian: `docs/LIVE_UI.md`.
+Hanya One-way, hanya Market dan Limit, stop loss dan take profit selalu menutup seluruh posisi (tanpa trailing,
+tanpa pemicu mark price) dan dari tiket hanya untuk order Market, leverage mengikuti akun Binance, tanpa
+pembaruan otomatis. Perilaku order `closePosition` yang tertinggal setelah posisi tertutup belum terdokumentasi
+di Binance; Numora menampilkannya dan menyediakan tombol batal. Risk engine sesi tidak memeriksa order manual. Rincian: `docs/LIVE_UI.md`.
 
 ## Temuan riset BTCUSDT perpetual
 

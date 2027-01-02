@@ -1,7 +1,8 @@
 """Panel tiket order manual di halaman Execution: kirim Long/Short sendiri, seperti panel order Binance.
 
-Tiga kartu: Tiket order (isian, tinjau, kirim), Posisi & saldo (dibaca dari bursa, tutup posisi, tombol KILL), dan
-Order (order terbuka dengan tombol batal, serta riwayat tiket). Aturan dan teks penjelasnya dari `manual_orders`.
+Tiga kartu: Tiket order (isian, stop loss/take profit, tinjau, kirim), Posisi & saldo (dibaca dari bursa, stop
+loss/take profit posisi, tutup posisi, tombol KILL), dan Order (order terbuka, SL / TP, riwayat tiket). Aturan dan
+teks penjelasnya dari `manual_orders`.
 """
 
 import reflex as rx
@@ -115,8 +116,16 @@ def _account_button(account: str) -> rx.Component:
     )
 
 
+GUARD_NOTE = (
+    "Kegunaan: stop loss membatasi rugi, take profit mengunci untung. Keduanya order bersyarat di Binance yang menutup "
+    "SELURUH posisi simbol ini saat harga terakhir menyentuh pemicu, walau Numora atau komputer mati. Batasan: "
+    "penutupannya order market, jadi harga isi bisa meleset dari pemicu saat pasar bergerak cepat."
+)
+
+
 def _ticket_card() -> rx.Component:
     is_limit = T.Kind == "Limit"
+    can_guard = (T.Kind == "Market") & ~T.Reduce_Only
     return _card(
         "Tiket order",
         "send",
@@ -179,6 +188,30 @@ def _ticket_card() -> rx.Component:
             "Reduce_Only",
             "Order hanya boleh mengurangi posisi yang ada, tidak bisa membuka posisi baru atau membalik arah.",
         ),
+        _section("Stop loss & take profit"),
+        rx.cond(
+            can_guard,
+            rx.fragment(
+                _input(
+                    "Stop loss (harga)",
+                    "Stop_Price",
+                    "kosong = tanpa",
+                    "Long: di bawah harga sekarang. Short: di atas harga sekarang. Kosongkan bila tidak dipakai.",
+                ),
+                _input(
+                    "Take profit (harga)",
+                    "Take_Price",
+                    "kosong = tanpa",
+                    "Long: di atas harga sekarang. Short: di bawah harga sekarang. Kosongkan bila tidak dipakai.",
+                ),
+                _note("Dipasang otomatis setelah order market terisi, dan menutup seluruh posisi saat terpicu."),
+            ),
+            _note(
+                "Untuk order Limit atau reduce only, pasang stop loss dan take profit dari kartu Posisi setelah "
+                "posisinya ada."
+            ),
+        ),
+        _section("Pagar"),
         _input(
             "Batas nilai per order (USDT)",
             "Max_Notional",
@@ -251,7 +284,9 @@ def _ticket_card() -> rx.Component:
             rx.callout(
                 T.Result_Text,
                 icon="info",
-                color_scheme=rx.match(T.Result_State, ("sent", "green"), ("unknown", "red"), "orange"),
+                color_scheme=rx.match(
+                    T.Result_State, ("sent", "green"), ("unknown", "red"), ("partial", "red"), "orange"
+                ),
                 size="1",
                 width="100%",
             ),
@@ -289,6 +324,44 @@ def _position_card() -> rx.Component:
                 _row("Nilai posisi", s["notional"]),
                 _row("Belum direalisasi", s["unrealized"], "Angka dari bursa; belum termasuk biaya keluar."),
                 _row("Harga likuidasi", s["liquidation"]),
+                _row("Stop loss", s["stop"], "Pemicu stop loss yang sedang terpasang di bursa."),
+                _row("Take profit", s["take"], "Pemicu take profit yang sedang terpasang di bursa."),
+                rx.cond(
+                    s["stale_stops"] == "1",
+                    rx.callout(
+                        "Tidak ada posisi, tetapi masih ada stop loss/take profit terbuka. Order itu akan menutup "
+                        "posisi berikutnya begitu harganya tersentuh. Batalkan di tab SL / TP bila tidak disengaja.",
+                        icon="triangle-alert",
+                        color_scheme="orange",
+                        size="1",
+                    ),
+                ),
+                rx.cond(
+                    s["has_position"] == "1",
+                    rx.fragment(
+                        _section("Stop loss & take profit posisi"),
+                        _input(
+                            "Stop loss (harga)",
+                            "Pos_Stop",
+                            "kosong = tidak diubah",
+                            "Mengganti stop loss yang ada. Long: di bawah harga sekarang. Short: di atas.",
+                        ),
+                        _input(
+                            "Take profit (harga)",
+                            "Pos_Take",
+                            "kosong = tidak diubah",
+                            "Mengganti take profit yang ada. Long: di atas harga sekarang. Short: di bawah.",
+                        ),
+                        rx.button(
+                            "Pasang / ganti SL & TP",
+                            size="1",
+                            variant="soft",
+                            disabled=T.Busy,
+                            on_click=Order_Ticket_State.protect,
+                        ),
+                        _note(GUARD_NOTE),
+                    ),
+                ),
                 _section("Akun"),
                 _row("Saldo bisa dipakai", s["balance"]),
                 _row("Mode posisi", s["mode"]),
@@ -383,6 +456,58 @@ def _orders_table() -> rx.Component:
     )
 
 
+def _stops_table() -> rx.Component:
+    def line(row) -> rx.Component:
+        return rx.table.row(
+            rx.table.cell(row["time"]),
+            rx.table.cell(row["kind"]),
+            rx.table.cell(row["side"]),
+            rx.table.cell(row["trigger"]),
+            rx.table.cell(row["scope"]),
+            rx.table.cell(
+                rx.button(
+                    "Batalkan",
+                    size="1",
+                    variant="soft",
+                    color_scheme="orange",
+                    disabled=T.Busy,
+                    on_click=Order_Ticket_State.cancel_stop(row["id"]),
+                )
+            ),
+        )
+
+    headers = ["Waktu (WITA)", "Jenis", "Arah", "Pemicu", "Ukuran", ""]
+    return rx.cond(
+        T.Stops.length() > 0,
+        rx.vstack(
+            rx.box(
+                rx.table.root(
+                    rx.table.header(rx.table.row(*[rx.table.column_header_cell(text) for text in headers])),
+                    rx.table.body(rx.foreach(T.Stops, line)),
+                    size="1",
+                    variant="surface",
+                    width="100%",
+                ),
+                max_height="320px",
+                overflow="auto",
+                width="100%",
+            ),
+            rx.button(
+                "Batalkan semua SL / TP",
+                size="1",
+                variant="soft",
+                color_scheme="orange",
+                disabled=T.Busy,
+                on_click=Order_Ticket_State.cancel_stops,
+            ),
+            spacing="2",
+            width="100%",
+            align="start",
+        ),
+        _note("Tidak ada stop loss atau take profit terbuka untuk simbol ini (atau belum dimuat)."),
+    )
+
+
 def _events_table() -> rx.Component:
     def line(row) -> rx.Component:
         return rx.table.row(rx.table.cell(row["time"]), rx.table.cell(row["event"]), rx.table.cell(row["detail"]))
@@ -416,11 +541,24 @@ def _orders_card() -> rx.Component:
             size="1",
             on_change=Order_Ticket_State.set_tab,
         ),
-        rx.cond(
-            T.Tab == ORDER_TABS[0],
-            rx.fragment(
-                _note("Order limit yang masih menunggu di bursa. Daftar ini berubah setelah Muat ulang."),
-                _orders_table(),
+        rx.match(
+            T.Tab,
+            (
+                ORDER_TABS[0],
+                rx.fragment(
+                    _note("Order limit yang masih menunggu di bursa. Daftar ini berubah setelah Muat ulang."),
+                    _orders_table(),
+                ),
+            ),
+            (
+                ORDER_TABS[1],
+                rx.fragment(
+                    _note(
+                        "Cara baca: stop loss dan take profit yang menunggu di bursa. Bila salah satu terpicu, "
+                        "pasangannya bisa masih tertinggal: klik Muat ulang lalu batalkan sisanya."
+                    ),
+                    _stops_table(),
+                ),
             ),
             rx.fragment(
                 _note(

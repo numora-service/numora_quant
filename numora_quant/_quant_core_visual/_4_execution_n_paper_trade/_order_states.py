@@ -1,4 +1,4 @@
-"""State tiket order manual di halaman Execution (Long/Short, Market/Limit, tutup posisi, batalkan order).
+"""State tiket order manual di halaman Execution (Long/Short, Market/Limit, stop loss/take profit, tutup posisi).
 
 Semua aturan ada di `manual_orders` (`_quant_core_calculation`); di sini hanya isian layar dan teks hasil. Kunci
 API TIDAK PERNAH masuk ke state: kunci dibaca dari environment variable di dalam proses server tiap kali sebuah
@@ -26,10 +26,10 @@ from numora_quant._quant_core_calculation._4_execution_n_paper_trade import manu
 
 from ._states import Execution_State
 
-ORDER_TABS = ["Order terbuka", "Riwayat tiket"]
+ORDER_TABS = ["Order terbuka", "SL / TP", "Riwayat tiket"]
 KIND_LABELS = {"Market": "MARKET", "Limit": "LIMIT"}
 UNIT_LABELS = {"Koin": mo.UNIT_BASE, "USDT": mo.UNIT_QUOTE}
-FIELDS = ("Symbol", "Size", "Price", "Max_Notional")
+FIELDS = ("Symbol", "Size", "Price", "Max_Notional", "Stop_Price", "Take_Price", "Pos_Stop", "Pos_Take")
 FLAGS = ("Post_Only", "Reduce_Only")
 _READ_ERRORS = (mo.TicketError, CredentialsError, LiveTradingBlocked, DataSourceError, OSError)
 
@@ -56,7 +56,8 @@ def accounts_view() -> dict[str, Any]:
 
 def read_account(account: str, symbol: str) -> dict[str, Any]:
     """Baca posisi, saldo, order terbuka, dan riwayat tiket. Tidak pernah melempar: galat jadi teks."""
-    out: dict[str, Any] = {"error": "", "summary": {}, "orders": [], "events": [], "read_at": "", "kill": False}
+    out: dict[str, Any] = {"error": "", "summary": {}, "orders": [], "stops": [], "events": [], "read_at": ""}
+    out["kill"] = False
     out["events"] = mo.recent_events(None, account)
     out["kill"] = (mo.DEFAULT_DESK_DIR / mo.KILL_NAME).exists()
     try:
@@ -64,7 +65,7 @@ def read_account(account: str, symbol: str) -> dict[str, Any]:
     except Exception as exc:
         out["error"] = _problem(exc)
         return out
-    out.update(summary=snap.summary, orders=snap.orders, read_at=snap.read_at, kill=snap.kill)
+    out.update(summary=snap.summary, orders=snap.orders, stops=snap.stops, read_at=snap.read_at, kill=snap.kill)
     return out
 
 
@@ -99,6 +100,8 @@ def _ticket(pending: dict[str, Any]) -> mo.Ticket:
         notional=Decimal(str(pending["notional"])),
         client_id=str(pending["client_id"]),
         created_s=float(pending["created_s"]),
+        stop_price=None if pending.get("stop_price") is None else Decimal(str(pending["stop_price"])),
+        take_price=None if pending.get("take_price") is None else Decimal(str(pending["take_price"])),
     )
 
 
@@ -129,6 +132,28 @@ def close_position(account: str, symbol: str) -> dict[str, str]:
         return {"state": "blocked", "text": f"Order penutup tidak dikirim. {_problem(exc)}"}
 
 
+def protect_position(account: str, symbol: str, stop: str, take: str) -> dict[str, str]:
+    """Pasang atau ganti stop loss dan take profit posisi yang sudah ada."""
+    try:
+        return _outcome(open_desk(account).protect(symbol, stop, take))
+    except Exception as exc:
+        return {"state": "blocked", "text": f"Stop loss/take profit tidak dipasang. {_problem(exc)}"}
+
+
+def cancel_stop(account: str, client_id: str) -> dict[str, str]:
+    try:
+        return _outcome(open_desk(account).cancel_protection(client_id))
+    except Exception as exc:
+        return {"state": "blocked", "text": f"Pembatalan tidak dikirim. {_problem(exc)}"}
+
+
+def cancel_all_stops(account: str, symbol: str) -> dict[str, str]:
+    try:
+        return _outcome(open_desk(account).cancel_all_protection(symbol))
+    except Exception as exc:
+        return {"state": "blocked", "text": f"Pembatalan tidak dikirim. {_problem(exc)}"}
+
+
 class Order_Ticket_State(rx.State):
     """Isian dan hasil tiket order manual."""
 
@@ -145,6 +170,10 @@ class Order_Ticket_State(rx.State):
     Price: str = ""
     Post_Only: bool = False
     Reduce_Only: bool = False
+    Stop_Price: str = ""
+    Take_Price: str = ""
+    Pos_Stop: str = ""
+    Pos_Take: str = ""
     Max_Notional: str = mo.show(mo.DEFAULT_MAX_NOTIONAL)
     Busy: bool = False
     Busy_Text: str = ""
@@ -156,6 +185,7 @@ class Order_Ticket_State(rx.State):
     Result_Text: str = ""
     Summary: dict[str, str] = {}
     Orders: list[dict[str, str]] = []
+    Stops: list[dict[str, str]] = []
     Events: list[dict[str, str]] = []
     Read_At: str = ""
     Read_Error: str = ""
@@ -176,7 +206,13 @@ class Order_Ticket_State(rx.State):
             "post_only": self.Post_Only,
             "reduce_only": self.Reduce_Only,
             "max_notional": self.Max_Notional,
+            # kolom ini hanya tampil untuk order Market pembuka posisi; di luar itu isinya tidak ikut dikirim
+            "stop_price": self.Stop_Price if self._can_guard() else "",
+            "take_price": self.Take_Price if self._can_guard() else "",
         }
+
+    def _can_guard(self) -> bool:
+        return self.Kind == "Market" and not self.Reduce_Only
 
     def _drop_review(self) -> None:
         self._pending = {}
@@ -188,13 +224,14 @@ class Order_Ticket_State(rx.State):
     def _set_account(self, account: str) -> None:
         self.Account = account
         self.Account_Ready, self.Account_Note = mo.account_status(account)
-        self.Summary, self.Orders, self.Read_At, self.Read_Error = {}, [], "", ""
+        self.Summary, self.Orders, self.Stops, self.Read_At, self.Read_Error = {}, [], [], "", ""
         self.Events = mo.recent_events(None, account)
         self._drop_review()
 
     def _apply_read(self, data: dict[str, Any]) -> None:
         self.Summary = dict(data["summary"])
         self.Orders = list(data["orders"])
+        self.Stops = list(data["stops"])
         self.Events = list(data["events"])
         self.Read_At = str(data["read_at"])
         self.Read_Error = str(data["error"])
@@ -372,3 +409,37 @@ class Order_Ticket_State(rx.State):
             self.Result_State, self.Result_Text = result["state"], result["text"]
             if self.Account == account:
                 self._apply_read(data)
+
+    async def _act(self, text: str, call: Any, *args: str) -> None:
+        """Pola bersama tindakan ke bursa: tandai sibuk, jalankan di thread, baca ulang akun, tampilkan hasil."""
+        async with self:
+            if not self._begin(text):
+                return
+            self._drop_review()
+            account, symbol = self.Account, self.Symbol
+        result = await asyncio.to_thread(call, account, *args)
+        data = await asyncio.to_thread(read_account, account, symbol)
+        async with self:
+            self._end()
+            self.Result_State, self.Result_Text = result["state"], result["text"]
+            if self.Account == account:
+                self._apply_read(data)
+
+    @rx.event(background=True)
+    async def protect(self):
+        """Pasang atau ganti stop loss dan take profit untuk posisi yang sudah ada."""
+        async with self:
+            symbol, stop, take = self.Symbol, self.Pos_Stop, self.Pos_Take
+        await self._act("Memasang stop loss / take profit.", protect_position, symbol, stop, take)
+
+    @rx.event(background=True)
+    async def cancel_stop(self, client_id: str):
+        """Batalkan satu order stop loss atau take profit."""
+        await self._act("Membatalkan order bersyarat.", cancel_stop, str(client_id))
+
+    @rx.event(background=True)
+    async def cancel_stops(self):
+        """Batalkan semua stop loss dan take profit simbol ini."""
+        async with self:
+            symbol = self.Symbol
+        await self._act("Membatalkan semua stop loss / take profit.", cancel_all_stops, symbol)

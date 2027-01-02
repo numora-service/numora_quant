@@ -495,6 +495,17 @@ class SignedClient:
             raise DataSourceError("Jawaban order bersyarat terbuka Binance bukan daftar")
         return [str(row.get("clientAlgoId", "")) if isinstance(row, dict) else "" for row in algo]
 
+    def open_stops(self, symbol: str) -> list[dict[str, Any]]:
+        """Order bersyarat yang terbuka untuk satu simbol, baris mentah (`GET /fapi/v1/openAlgoOrders`, bobot 1).
+
+        Kolom yang dipakai pemanggil: `clientAlgoId`, `orderType`, `side`, `triggerPrice`, `closePosition`,
+        `quantity`, `algoStatus`, `createTime`.
+        """
+        algo = self._call("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+        if not isinstance(algo, list):
+            raise DataSourceError("Jawaban order bersyarat terbuka Binance bukan daftar")
+        return [row for row in algo if isinstance(row, dict)]
+
     def available_balance(self, asset: str = "USDT") -> Decimal | None:
         """Saldo yang bisa dipakai untuk satu aset (`GET /fapi/v3/balance`). None bila aset tidak ada."""
         data = self._call("GET", "/fapi/v3/balance", {})
