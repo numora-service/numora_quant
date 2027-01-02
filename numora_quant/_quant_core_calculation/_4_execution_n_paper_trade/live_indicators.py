@@ -9,12 +9,14 @@ Batasan yang perlu diketahui pemakai:
 
 - Indikator dihitung dari candle yang dimuat chart ("Jumlah candle"), termasuk candle yang sedang berjalan. Periode
   yang lebih panjang dari jumlah candle itu belum terisi; nilai di candle berjalan berubah sampai candle tutup.
-- Profil session dihitung dari candle dasar 1 menit sesi (`base.jsonl`), diperbarui tiap candle dasar tutup.
+- Profil session dan profil rentang dihitung dari candle dasar 1 menit sesi (`base.jsonl`), diperbarui tiap candle
+  dasar tutup (bukan tiap detik).
   Footprint di dalam profil session butuh arsip transaksi, yang tidak ada di sesi live: pakai saklar Footprint
   halaman ini (dari stream aggTrade).
-- Indikator yang butuh arsip unduhan (open interest, rasio long/short, gamma exposure), garis strategi, dan profil
-  rentang tidak tersedia di chart live. Volume, volume delta, Volume Profile harian, dan TPO harian sudah ada
-  sebagai saklar halaman ini, jadi tidak diulang di daftar.
+- Indikator yang butuh arsip unduhan (open interest, rasio long/short, gamma exposure) dan garis strategi tidak
+  tersedia di chart live. Volume dan volume delta sudah ada sebagai saklar halaman ini, jadi tidak diulang di
+  daftar. Volume Profile harian dan TPO harian tidak ditawarkan: profil di chart live hanya dari profil session
+  (Indikator profil) dan profil rentang, sesuai permintaan pemilik 3 Jan 2027.
 """
 
 from __future__ import annotations
@@ -33,13 +35,13 @@ Row = dict[str, Any]
 
 MINUTE_MS = 60_000
 MAX_ITEMS = 20  # indikator terpasang paling banyak (tiap detik semuanya dihitung ulang)
-# Sudah ada sebagai saklar halaman Execution.
+# Sudah ada sebagai saklar halaman Execution (volume, delta) atau digantikan profil session (vp, tpo harian).
 BUILT_IN = ("volume", "delta", "vp", "tpo")
-# Butuh arsip unduhan, catatan pengujian, atau alat seret yang tidak ada di chart live.
-NO_LIVE_DATA = ("strategy", "range", *ci.METRICS_KEYS, *ci.GEX_KEYS, ci.GEX_STRIKES)
+# Butuh arsip unduhan atau catatan pengujian yang tidak ada di chart live.
+NO_LIVE_DATA = ("strategy", *ci.METRICS_KEYS, *ci.GEX_KEYS, ci.GEX_STRIKES)
 EXCLUDED = frozenset((*BUILT_IN, *NO_LIVE_DATA))
 # Dihitung ulang hanya saat candle bertambah (bukan tiap detik): profil dari candle dasar dan skrip pemilik.
-HEAVY_KINDS = (ci.KIND_SESSION, ci.KIND_SCRIPT)
+HEAVY_KINDS = (ci.KIND_SESSION, ci.KIND_RANGE, ci.KIND_SCRIPT)
 LIGHT_BARS = 8  # candle chart terakhir yang candle 1 menitnya ikut dipakai kiriman tiap detik
 NO_MINUTE_NOTE = "tidak digambar: sesi ini tidak menyimpan candle dasar 1 menit"
 
@@ -62,6 +64,8 @@ def clean_items(raw: Any) -> list[Row]:
         return out
     for row in raw[:MAX_ITEMS]:
         if not isinstance(row, Mapping) or not isinstance(row.get("key"), str) or not available(row["key"]):
+            continue
+        if row["key"] == "range":  # profil rentang terikat tanggal yang sedang tampil: tidak dipulihkan dari simpanan
             continue
         try:
             item = sim.new_item(row["key"], out, row.get("params") if isinstance(row.get("params"), Mapping) else None)

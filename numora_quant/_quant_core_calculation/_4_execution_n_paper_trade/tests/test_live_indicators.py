@@ -52,8 +52,12 @@ def items(*keys):
 def test_catalog_for_the_live_chart_leaves_out_what_the_live_session_cannot_feed():
     keys = {row["key"] for row in li.listing()}
     assert {"ema", "vwap", "rsi", "aggression", "cvd", "session", "session_levels"} <= keys
-    for key in ("strategy", "range", "volume", "delta", "vp", "tpo", "open_interest", "gex", "gex_strikes"):
+    for key in ("strategy", "volume", "delta", "vp", "tpo", "open_interest", "gex", "gex_strikes"):
         assert key not in keys and not li.available(key)
+    assert "range" in keys and li.available("range")  # profil rentang: diseret di chart live seperti di Simulasi
+    assert li.ci.KIND_RANGE in li.HEAVY_KINDS  # dihitung ulang tiap candle dasar tutup, bukan tiap detik
+    saved = [{"key": "range", "params": {}}, {"key": "ema", "params": {}}]
+    assert [row["key"] for row in li.clean_items(saved)] == ["ema"]  # rentang tidak dipulihkan dari simpanan
     assert li.listing("ema")[0]["key"] == "ema"
     assert all(row["use"] for row in li.listing())  # tiap indikator membawa kegunaannya
 

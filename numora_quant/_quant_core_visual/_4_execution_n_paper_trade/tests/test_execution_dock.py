@@ -235,7 +235,9 @@ def test_dock_has_six_cards_like_research_and_a_save_tab():
     assert "numora-live-settings-dock" in dock and "Indikator profil chart live" in dock
     for card in cards:
         assert str(card()) in dock  # tepat enam kartu, tidak lebih (aturan maks 6 kartu)
-    assert states.GENERAL_TABS == ["Level", "Harian", "Simpan"]
+    assert states.GENERAL_TABS == ["Level", "Simpan"]  # tab Harian (profil harian bawaan) dihapus 3 Jan 2027
+    general = str(page._general_card())
+    assert "Profil harian" not in general and "Tick per baris" not in general
     cvd = str(page._cvd_card())
     assert "Tampilkan CVD" in cvd and "candle" in cvd
     assert "Garis open session" in str(page._general_card())

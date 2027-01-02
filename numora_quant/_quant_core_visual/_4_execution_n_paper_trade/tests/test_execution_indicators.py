@@ -53,7 +53,9 @@ def sent(script):
 def test_adding_an_indicator_rebuilds_the_chart_once_then_only_tails_follow(state):
     obj, folder = state
     call, payload = sent(obj._refresh(full=True))
-    assert call == "setData" and payload["overlays"] == [] and payload["options"]["ranges"] is False
+    # lapis profil rentang selalu terpasang (alat seret butuh lapis ini); isinya kosong sampai ada profil
+    assert call == "setData" and payload["overlays"] == [] and payload["options"]["ranges"] is True
+    assert payload["ranges"] == [] and payload["profiles"] == []
     assert obj.Chart_Height == f"{states.CHART_HEIGHT}px"
 
     call, payload = sent(obj.add("ema"))
