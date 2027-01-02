@@ -64,7 +64,8 @@ NEEDS_OWNER_DECISION = menunggu jawaban pemilik.
   dari Mac pemilik; panduannya di `docs/OWNER_VERIFICATION.md`.
 - Portofolio gabungan dan forward test: tidak ada strategi LAYAK; bukti baru hanya dari data sesudah 25 Des 2026.
 - Gamma exposure, VPIN, order book imbalance sebagai sinyal: datanya tidak cukup (status katalog BLOCKED).
-- Mode uang sungguhan: tidak ada di engine dan tidak dikerjakan tanpa izin eksplisit.
+- Mode uang sungguhan di engine sesi: tidak ada dan tidak dikerjakan tanpa izin eksplisit. (Tiket order manual
+  untuk akun asli ada sejak 2 Jan 2027; lihat bagian "Tiket order manual".)
 
 ### NEEDS_OWNER_DECISION
 
@@ -3341,6 +3342,39 @@ pengujian". Tidak ada strategi yang dijalankan, holdout tidak dibuka, hitungan p
   evaluasi final sudah termasuk membukanya.
 - Mode bawaan saat tab dibuka tetap Pengujian, supaya perilaku lama tidak berubah.
 
+## Tiket order manual, termasuk akun asli (2 Jan 2027)
+
+Permintaan pemilik: panel order Long/Short, ukuran, Limit/Market di terminal sendiri. Pemilik memberi izin uang
+asli secara eksplisit pada 2 Jan 2027 09.03 WITA, khusus untuk tiket order manual.
+
+### Yang selesai
+
+- `io/binance_signed.py`: order LIMIT, batal order, order terbuka, posisi, mark price. Pagar testnet tidak berubah.
+- `io/binance_real.py` (baru): `RealMoneyClient` ke `https://fapi.binance.com`, hanya pasar futures, hanya bisa
+  dibuat bila `NUMORA_REAL_MONEY=1`; kunci dari `BINANCE_API_KEY` dan `BINANCE_API_SECRET`.
+- `_4_execution_n_paper_trade/manual_orders.py` (baru): validasi tiket terhadap aturan bursa, tinjau lalu kirim,
+  jurnal niat sebelum kirim, satu kali kirim tanpa kirim ulang, batas nilai per order, file KILL, tutup posisi,
+  batal order.
+- Halaman Execution: tombol "Tiket order manual" dengan tiga kartu (`_order_states.py`, `_order_ticket.py`).
+- 79 tes baru. Suite penuh: 3.698 lulus, 1 dilewati.
+
+### Status verifikasi
+
+TESTED_WITH_MOCK. Jalur order diuji dengan transport tiruan (tes unit) dan bursa tiruan di browser (tinjau,
+kirim Market, Limit lalu batal, KILL, tutup posisi, batas nilai, akun asli). Belum pernah menyentuh server
+Binance: sandbox ditolak HTTP 451 dan tidak ada kunci. Verifikasi pertama harus dilakukan pemilik di Mac, mulai
+dari Demo Trading.
+
+### Yang TIDAK dilakukan
+
+Tidak ada order terkirim ke bursa mana pun. Tidak ada pengujian strategi baru; hitungan pengujian tetap 2.646.
+Holdout tidak dibuka. Engine sesi (`scripts/run_live.py`) tidak diubah dan tetap tanpa order sungguhan.
+
+### Batasan
+
+Hanya One-way, hanya Market dan Limit, tanpa stop atau take profit, leverage mengikuti akun Binance, tanpa
+pembaruan otomatis. Risk engine sesi tidak memeriksa order manual. Rincian: `docs/LIVE_UI.md`.
+
 ## Temuan riset BTCUSDT perpetual
 
 Sumber: penelitian harian dan 1 jam, data 2020 sampai 25 Des 2026 (2.551 session harian, 61.222 candle 1 jam),
@@ -3556,6 +3590,11 @@ Area harga (jarak terjauh dari harga awal session): area dalam 50% berisi 50% se
   riwayat trade, bukan API key.
 - 28 Des 2026: HAR biasa, HMM, DTW, dan GARCH dikeluarkan dari halaman Prediksi Volatilitas.
 - GMM dan HMM memakai range dan volume yang sudah dinormalisasi terhadap nama hari.
+
+- 2 Jan 2027, 09.03 WITA (pemilik): "uang asli, tolong segera dibuat ordernya, aku memberikan kamu izin". Izin
+  ini berlaku untuk tiket order MANUAL di halaman Execution saja. Engine sesi, strategi, dan skrip otomatis tetap
+  tidak boleh mengirim order sungguhan tanpa izin baru. Mode uang asli hanya hidup bila pemilik menyetel
+  `NUMORA_REAL_MONEY=1` dan kunci akun asli di terminalnya sendiri; kunci tidak pernah diminta atau disimpan.
 
 ## Utang dan risiko yang diketahui
 

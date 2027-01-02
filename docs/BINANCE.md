@@ -262,6 +262,29 @@ Sumber: [General Info USD-M](https://developers.binance.com/en/docs/products/der
 [FAQ Demo Trading](https://www.binance.com/en/support/faq/detail/9be58f73e5e14338809e3b705b9687dd),
 [FAQ kunci API Demo Trading](https://www.binance.com/en/support/faq/detail/ab78f9a1b8824cf0a106b4229c76496d).
 
+## Order manual dan akun asli (diperiksa 2 Januari 2027)
+
+Dipakai tiket order manual di halaman Execution (`manual_orders.py`, `binance_real.py`). Alamat produksi
+`https://fapi.binance.com`
+([General Info](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info));
+Demo Trading tetap `https://demo-fapi.binance.com`. Jalur dan parameternya sama di kedua alamat.
+
+| Keperluan | Jalur | Catatan |
+| --- | --- | --- |
+| Kirim order | `POST /fapi/v1/order` | MARKET wajib `quantity`; LIMIT wajib `timeInForce`, `quantity`, `price`. `timeInForce` yang dipakai: `GTC`, `GTX` (post only). `newClientOrderId` pola `^[\.A-Z\:/a-z0-9_-]{1,36}$`. `reduceOnly` tidak boleh di Hedge Mode. [New Order](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Order) |
+| Batal order | `DELETE /fapi/v1/order` | Bobot 1; `orderId` atau `origClientOrderId`. [Cancel Order](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Cancel-Order) |
+| Order terbuka | `GET /fapi/v1/openOrders` | Bobot 1 dengan simbol, 40 tanpa simbol; selalu dipanggil dengan simbol. [Current All Open Orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Current-All-Open-Orders) |
+| Posisi | `GET /fapi/v3/positionRisk` | Bobot 5; kolom `positionAmt`, `entryPrice`, `markPrice`, `unRealizedProfit`, `liquidationPrice`, `notional`. [Position Information V3](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/Position-Information-V3) |
+| Harga acuan | `GET /fapi/v1/premiumIndex` | Publik, bobot 1 dengan simbol. [Mark Price](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Mark-Price) |
+
+Pagar kode: `SignedClient` hanya menerima testnet futures. `RealMoneyClient` kelas terpisah, hanya pasar
+`futures`, dan menolak dibuat kecuali `NUMORA_REAL_MONEY` bernilai persis `1`. Engine sesi (`scripts/run_live.py`)
+tidak memakai `RealMoneyClient`.
+
+Asumsi yang belum dipastikan dari dokumentasi: apakah order `reduceOnly` dikecualikan dari nilai minimum
+(`MIN_NOTIONAL`). Numora tidak menolaknya di sisi sendiri dan menyerahkan keputusan ke bursa; penolakan bursa
+ditampilkan apa adanya. Belum diverifikasi terhadap server asli (sandbox ditolak HTTP 451).
+
 ## Pipeline data
 
 ```

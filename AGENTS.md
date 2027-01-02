@@ -152,7 +152,11 @@ Satu pekerjaan selesai bila semuanya terpenuhi:
   (`tests/test_order_at_open.py`).
 - `scripts/run_live.py --mode replay` adalah pengujian strategi (1 pengujian, hipotesis wajib). `--mode paper`
   dicatat 1 pengujian saat sesi dimulai. `--mode parity` adalah pemeriksaan mesin (hitungan 0, tidak mencetak
-  untung rugi). Tidak ada mode LIVE; order sungguhan butuh izin eksplisit pemilik. Panduan: `docs/LIVE_ENGINE.md`.
+  untung rugi). Tidak ada mode LIVE di engine sesi; order sungguhan butuh izin eksplisit pemilik. Panduan:
+  `docs/LIVE_ENGINE.md`.
+- Satu-satunya jalur uang asli adalah tiket order MANUAL di halaman Execution (`manual_orders.py`,
+  `io/binance_real.py`; izin pemilik 2 Jan 2027). `RealMoneyClient` hanya bisa dibuat bila `NUMORA_REAL_MONEY=1`.
+  Jangan memakainya dari engine sesi, strategi, atau skrip otomatis tanpa izin baru dari pemilik.
 - `--mode testnet` adalah sesi paper yang kejadian masuk dan keluarnya dicerminkan sebagai order MARKET ke
   Binance Demo Trading (`exchange_mirror.py`), dicatat 1 pengujian saat mulai. Permintaan bertanda tangan hanya
   lewat `io/binance_signed.py`, yang menolak pasar selain `futures_testnet`; jangan menambah jalan pintas ke

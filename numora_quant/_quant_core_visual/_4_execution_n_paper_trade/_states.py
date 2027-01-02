@@ -1,6 +1,7 @@
 """State halaman Execution: penampil sesi paper yang sedang (atau pernah) dijalankan `scripts/run_live.py`.
 
-Halaman ini TIDAK mengirim order. Ia membaca folder `runtime/live/<sesi>/` sekali per detik dan mengirim
+State ini TIDAK mengirim order (tiket order manual punya state sendiri di `_order_states.py`). Ia membaca
+folder `runtime/live/<sesi>/` sekali per detik dan mengirim
 selisihnya ke chart (TradingView Lightweight Charts lewat `assets/numora_live_chart.js`). Yang ditulis dari sini
 hanya file `KILL` (tombol darurat): selama file itu ada, engine menolak order pembuka posisi. Semua angka berasal
 dari `session_view` di `_quant_core_calculation`; tidak ada rumus di sini.

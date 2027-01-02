@@ -1,7 +1,9 @@
 """Halaman Execution: chart live sesi paper (TradingView Lightweight Charts) beserta status akun dan risiko.
 
-Halaman ini penampil. Tombol "Pantau pasar live" memulai sesi yang hanya menampilkan pasar saat ini (tanpa
-strategi, tanpa order). Sesi paper dan testnet dijalankan `scripts/run_live.py` di terminal; lihat `docs/LIVE_UI.md`.
+Halaman ini penampil, kecuali panel "Tiket order manual" (`_order_ticket.py`): order yang diklik pemilik sendiri,
+ke Demo Trading atau, bila dinyalakan pemilik di mesinnya, ke akun asli. Tombol "Pantau pasar live" memulai sesi
+yang hanya menampilkan pasar saat ini (tanpa strategi, tanpa order). Sesi paper dan testnet dijalankan
+`scripts/run_live.py` di terminal; lihat `docs/LIVE_UI.md`.
 """
 
 import reflex as rx
@@ -17,6 +19,7 @@ from numora_quant._quant_core_visual._1_data_n_research._components.research_cmp
 )
 from numora_quant._quant_core_visual._2_strategy._sim_tab import indicator_legend, indicator_picker, indicator_settings
 
+from ._order_ticket import order_ticket
 from ._states import (
     CHART_ID,
     FOOTPRINT_VISIBLE_BARS,
@@ -1405,6 +1408,7 @@ def index() -> rx.Component:
             S.Error != "", rx.callout(S.Error, icon="triangle-alert", color_scheme="orange", size="1", width="100%")
         ),
         _chart(),
+        order_ticket(),
         rx.cond(
             S.Has_View,
             rx.vstack(
